@@ -21,12 +21,12 @@
 
 Popek 与 Goldberg 在 1974 年给出了可虚拟化 ISA 的形式条件：特权指令在用户态执行时行为必须发生可察觉的变化（良性陷阱）。x86 恰好是最著名的反例——十余条敏感指令（`SGDT`、`SIDT`、`POPF` 等）在 ring3 执行时静默失败而非触发异常，Guest 内核会立刻发现异常。在硬件扩展落地前，工业界用两条绕行路线撑起了虚拟机市场：二进制动态翻译（VMware Workstation，Sugerman 等，OSDI 2002）与环压缩技巧（Xen 早期用任务门在 ring1 跑客户机内核、用户模式 Linux 用系统调用替代特权指令，见第 3 章）。共同点是软件替 CPU 补课，性能与正确性都打了折扣。
 
-硬件辅助虚拟化把补课改成了改教材。x86 的做法是在 ring 模型之外再加一个维度：**根模式（VMX root）与非根模式（VMX non-root）**。Intel VT-x（2005 年随 Pentium 4 桌面型号出货，AMD-V/SVM 同年跟进）引入 `VMXON`/`VMLAUNCH`/`VMRESUME` 指令；AMD SVM 用 `VMRUN`/`VMEXIT`。核心数据结构是一份 4 KiB 的硬件状态包：Intel 称 VMCS，AMD 称 VMCB。它包含四个逻辑区域：Guest 状态区（寄存器、控制寄存器、段描述符缓存）、Host 状态区、控制区与只读退出信息区。VMM 在根模式执行 `VMLAUNCH`（首次）或 `VMRESUME`（之后），CPU 从 VMCS 装载 Guest 状态、切入非根模式直接跑在物理核上——**Guest 的绝大多数指令没有任何开销，它就是在裸硬件上执行**。当 Guest 触到控制区里设定的拦截条件时，CPU 硬件自动完成现场保存（Guest 状态写回 VMCS、Host 状态从 VMCS 装载）、切回根模式并从固定的入口地址继续执行——这就是 VM-Exit。控制区里的每一位都是一次「是否拦截」的交易，这也是 VM-Exit 触发源的完整清单（Intel 手册列出的基本退出原因有 60 余种）：
+硬件辅助虚拟化把补课改成了改教材。x86 的做法是在 ring 模型之外再加一个维度：**根模式（VMX root）与非根模式（VMX non-root）**。Intel VT-x（2005 年末随 Pentium 4 出货，AMD-V/SVM 于次年 2006 年随 Opteron/Athlon 64 跟进）引入 `VMXON`/`VMLAUNCH`/`VMRESUME` 指令；AMD SVM 用 `VMRUN`/`VMEXIT`。核心数据结构是一份 4 KiB 的硬件状态包：Intel 称 VMCS，AMD 称 VMCB。它包含四个逻辑区域：Guest 状态区（寄存器、控制寄存器、段描述符缓存）、Host 状态区、控制区与只读退出信息区。VMM 在根模式执行 `VMLAUNCH`（首次）或 `VMRESUME`（之后），CPU 从 VMCS 装载 Guest 状态、切入非根模式直接跑在物理核上——**Guest 的绝大多数指令没有任何开销，它就是在裸硬件上执行**。当 Guest 触到控制区里设定的拦截条件时，CPU 硬件自动完成现场保存（Guest 状态写回 VMCS、Host 状态从 VMCS 装载）、切回根模式并从固定的入口地址继续执行——这就是 VM-Exit。控制区里的每一位都是一次「是否拦截」的交易，这也是 VM-Exit 触发源的完整清单（Intel 手册列出的基本退出原因有 60 余种）：
 
 | 触发源类别 | 典型指令/事件 | 退出原因（Intel 命名） | 处理方 | 高频代价与缓解 |
 | --- | --- | --- | --- | --- |
 | 显式拦截指令 | `CPUID` | `CPUID` | KVM 内核态 | 每次约数千周期；Guest 通常只在启动期执行 |
-| MSR 访问 | `RDMSR`/`WRMSR`（按 MSR bitmap 拦截） | `MSR_READ`/`MSR_WRITE` | 多数内核态；可用 MSR filter/`KVM_CAP_EXIT_ON_MSR` 收紧 | 虚拟化 TSC/定时器类 MSR 高频，KVM 在软件里模拟 |
+| MSR 访问 | `RDMSR`/`WRMSR`（按 MSR bitmap 拦截） | `MSR_READ`/`MSR_WRITE` | 多数内核态；可用 MSR filter（`KVM_CAP_X86_MSR_FILTER` + `KVM_X86_SET_MSR_FILTER`，见 8.2）收紧 | 虚拟化 TSC/定时器类 MSR 高频，KVM 在软件里模拟 |
 | 停机/等待 | `HLT` | `HLT` | 有内核态 irqchip 时内核调度让出；无 irqchip 时交给用户态 | halt-polling 让宿主机自旋数百微秒避免睡醒开销 |
 | 自旋锁 | `PAUSE` | `PAUSE`（pause-loop exiting） | 内核态 | 防止 Guest 自旋钉死物理核 |
 | 端口 I/O | `IN`/`OUT`（按 I/O bitmap） | `IO_IN`/`IO_OUT` | 用户态设备模拟 | 每字节一次退出；用 virtio 共享内存环摊薄（8.2 节） |
@@ -39,7 +39,7 @@ Popek 与 Goldberg 在 1974 年给出了可虚拟化 ISA 的形式条件：特�
 
 值得单独记住三个「主动让步」的退出：`KVM_EXIT_HLT`、`KVM_EXIT_IO`、`KVM_EXIT_MMIO`——它们分别对应 8.4 节 Lab 里的 Guest 输出通道、遗留设备访问和 virtio-pci 通知。一次退出+重入的固定开销在现代 x86 上是数千时钟周期量级，且 Spectre/L1TF 等漏洞的缓解措施（retpoline、进入前刷缓存/微架构状态）进一步加重了它——KVM Forum 2019 上 Andrea Arcangeli 的 VM-Exit 微优化工作正是为此。因此虚拟化性能工程的主旋律从来不是「让退出更快」，而是**消灭退出**：virtio 批量传输摊薄 I/O 退出、halt-polling 摊薄 HLT、in-kernel irqchip（`KVM_CREATE_IRQ_CHIP`）让中断注入完全不出内核、`KVM_CAP_X86_DISABLE_EXITS`（Linux 5.0+）甚至允许对可信 Guest 关闭 HLT/PAUSE/MWAIT 拦截。
 
-AMD-V 的对应物：VMCB + 两张拦截位图（MSRPM、IOPM）+ ASID（给 TLB 项打虚拟机上下文标签）。ARM 没有补丁可打：它本来就有 Exception Level 体系，虚拟化扩展（ARMv7-A 2011 年引入；ARMv8-A 起 EL2 成为标配）在 EL1（Guest 内核）之上加了 EL2——Hypervisor 运行于此，通过 `HCR_EL2` 的陷阱控制位把 EL1/EL0 的敏感系统寄存器与异常路由到 EL2 的向量表；ARMv8.1-VHE 进一步允许宿主机内核自身直接运行在 EL2，省掉模式切换。SMMU（ARM 的 IOMMU）为设备 DMA（直接内存访问，Direct Memory Access）提供同样的地址翻译与拦截，透传场景下它的页表同样是 TCB 的一部分（见第 9 章 VFIO/GPU 直通）。
+AMD-V 的对应物：VMCB + 两张拦截位图（MSRPM、IOPM）+ ASID（给 TLB 项打虚拟机上下文标签）。ARM 没有补丁可打：它本来就有 Exception Level 体系，虚拟化扩展（ARMv7-A 2011 年引入；ARMv8-A 起 EL2 成为标配）在 EL1（Guest 内核）之上加了 EL2——Hypervisor 运行于此，通过 `HCR_EL2` 的陷阱控制位把 EL1/EL0 的敏感系统寄存器与异常路由到 EL2 的向量表；ARMv8.1-VHE 进一步允许宿主机内核自身直接运行在 EL2，省掉模式切换。SMMU（ARM 的 IOMMU）为设备 DMA（直接内存访问，Direct Memory Access）提供同样的地址翻译与拦截，透传场景下它的页表同样是 TCB 的一部分（详见第 9 章 VFIO/GPU 直通）。
 
 嵌套虚拟化下的退出代价还要再乘一个系数：L2 的一次退出要先由 L1 的 VMM 看到、再由 L0 的 VMM 处理，KVM Forum 2017 对嵌套 KVM 的剖析显示热点几乎全部堆在退出路径的模拟上——这也是本章不把嵌套展开的原因：它把每个概念都放大一遍，却几乎不产生新概念。做退出画像的实用手段就是 Lab 降级方案里的 `kvm_stat`/`perf` tracepoint 组合：先测退出速率，再按 8.1.1 的清单归因，最后用 8.2 节的武器（virtio 化、halt-polling、in-kernel irqchip、ioeventfd）逐类消灭。
 
@@ -48,9 +48,9 @@ AMD-V 的对应物：VMCB + 两张拦截位图（MSRPM、IOPM）+ ASID（给 TLB
 内存是虚拟化里最难白拿的一块，因为 x86 有两套页表体系叠加的先天负担：段式+页式混合的 GVA→GPA 翻译本来就由 Guest 内核独立掌管，而 Guest 以为的「物理地址」（GPA）在宿主机上根本不存在——它只是宿主机进程地址空间里一段 `mmap` 区域的偏移（8.2 节的内存槽位注册正是登记这张映射表）。完整翻译链条是三段式：
 
 ```mermaid
-flowchart LR
+flowchart TD
     A["GVA<br/>Guest 虚拟地址"] -->|"Guest 页表<br/>CR3 指向"| B["GPA<br/>Guest 物理地址"]
-    B -->|"第二阶段: EPT 或 NPT<br/>或影子页表一步到位"| C["HPA<br/>宿主机物理地址"]
+    B -->|"第二阶段：EPT/NPT<br/>或影子页表"| C["HPA<br/>宿主机物理地址"]
     C --> D[("DRAM")]
 ```
 
@@ -94,7 +94,7 @@ loop {
         KVM_EXIT_HLT  => 无 irqchip 时的停机语义: 本 VMM 的关机/退出路径;
         KVM_EXIT_SHUTDOWN => triple fault: 记录并销毁 VM;
         KVM_EXIT_FAIL_ENTRY => VM-Entry 被硬件拒绝: 状态不合法, 通常是 VMM 的 bug;
-        KVM_EXIT_MEMORY_FAULT => 私有/共享内存转换(SEV-SNP/TDX 机密计算, 见第 10 章);
+        KVM_EXIT_MEMORY_FAULT => 私有/共享内存转换(SEV-SNP/TDX 机密计算, 详见第 10 章);
     }
 }
 ```
@@ -128,7 +128,7 @@ virtqueue 与传输层（transport）解耦，部署中常见两种：
 | 典型采用 | Firecracker（配合裁剪固件直启内核） | QEMU、Cloud Hypervisor、crosvm |
 | 对固件的要求 | 几乎为零 | 需要 PCI 枚举固件（BIOS/UEFI/内核 ACPI 解析） |
 
-传输层之下还有数据面的位置问题。**vhost-net** 把 virtio-net 的数据面从用户态 VMM 搬进内核线程（`/dev/vhost-net`，VMM 经 ioctl 交出 TAP fd 与内存表，此后收发包不再经过 VMM 主循环）；**vhost-user** 把数据面搬进独立守护进程（DPDK/OVS/SPDK），经 Unix 套接字传递共享内存 fd。注意「搬出 VMM」改变的是性能与 VMM 代码量，**不自动扩大或收紧安全边界**：vhost 数据面要么在内核（扩大了内核 TCB），要么在另一个进程（需要独立的沙箱与鉴权，见第 15 章）。多租户不可信场景下，Firecracker 式的「全在 VMM 进程内、进程本身被 seccomp 锁死」反而是更简单的答案。
+传输层之下还有数据面的位置问题。**vhost-net** 把 virtio-net 的数据面从用户态 VMM 搬进内核线程（`/dev/vhost-net`，VMM 经 ioctl 交出 TAP fd 与内存表，此后收发包不再经过 VMM 主循环）；**vhost-user** 把数据面搬进独立守护进程（DPDK/OVS/SPDK），经 Unix 套接字传递共享内存 fd。注意「搬出 VMM」改变的是性能与 VMM 代码量，**不自动扩大或收紧安全边界**：vhost 数据面要么在内核（扩大了内核 TCB），要么在另一个进程（需要独立的沙箱与鉴权，详见第 15 章）。多租户不可信场景下，Firecracker 式的「全在 VMM 进程内、进程本身被 seccomp 锁死」反而是更简单的答案。
 
 ### 8.2.3 全设备模拟的代价：兼容性的两个账单
 
@@ -146,22 +146,20 @@ QEMU 是 2003 年起历经二十余年、数百万行级别的 C 代码，支持
 
 ```mermaid
 flowchart TD
-    subgraph 组件层["rust-vmm 组件(独立发布, 独立测试)"]
-        M["vm-memory<br/>Guest 内存抽象"]
-        K["kvm-ioctls + kvm-bindings<br/>KVM API 封装"]
-        V["virtio-queue<br/>virtqueue 状态机"]
-        VD["virtio-device<br/>设备抽象层"]
-        VH["vhost<br/>vhost-user/net 客户端"]
-        LL["linux-loader<br/>bzImage/ELF 装载+e820"]
-        AC["acpi_tables<br/>固件表生成"]
-        SU["vmm-sys-util<br/>eventfd/epoll/FamStruct"]
-        EM["event-manager<br/>事件循环"]
+    subgraph 组件层["rust-vmm 组件层"]
+        M["vm-memory<br/>Guest 内存抽象"] ~~~ K["kvm-ioctls<br/>kvm-bindings<br/>KVM API 封装"]
+        K ~~~ V["virtio-queue<br/>virtqueue 状态机"]
+        V ~~~ VD["virtio-device<br/>设备抽象层"]
+        VD ~~~ VH["vhost<br/>vhost-user/net"]
+        VH ~~~ LL["linux-loader<br/>bzImage/ELF 装载"]
+        LL ~~~ AC["acpi_tables<br/>固件表生成"]
+        AC ~~~ SU["vmm-sys-util<br/>eventfd/epoll"]
+        SU ~~~ EM["event-manager<br/>事件循环"]
     end
     subgraph VMM 层["各自演化的 VMM"]
-        FC["Firecracker<br/>极简 MMIO 设备集"]
-        CH["Cloud Hypervisor<br/>PCI/热插拔/VFIO"]
-        CR["crosvm<br/>进程级设备沙箱"]
-        DB["Dragonball<br/>Kata 内置沙箱"]
+        DB["Dragonball<br/>Kata 内置沙箱"] ~~~ FC["Firecracker<br/>极简 MMIO 设备集"]
+        FC ~~~ CH["Cloud Hypervisor<br/>PCI/热插拔/VFIO"]
+        CH ~~~ CR["crosvm<br/>进程级设备沙箱"]
     end
     FC --> K
     FC --> M
@@ -373,7 +371,7 @@ sudo kvm_stat -c -d 5        # 每 5 秒一轮直方图
 
 | 场景 | 推荐 | 理由（对应本章内容） |
 | --- | --- | --- |
-| 多租户不可信代码/AI Agent 执行（第 17 章主责） | Firecracker 系 MicroVM，virtio-mmio 最小设备集 | 启动账（8.2.3）+ 攻击面账（8.5）同时最优；jailer 纵深见第 9 章 |
+| 多租户不可信代码/AI Agent 执行（第 17 章主责） | Firecracker 系 MicroVM，virtio-mmio 最小设备集 | 启动账（8.2.3）+ 攻击面账（8.5）同时最优；jailer 纵深详见第 9 章 |
 | 需要 GPU/网卡直通、热插拔的「正经云 VM」 | Cloud Hypervisor（或 QEMU 成熟栈） | 需要 PCI/ACPI/VFIO 全套兼容（8.1.1 SMMU、8.3.2 表），删无可删 |
 | 桌面级本地沙箱（macOS/Windows 开发机） | Virtualization.framework/AppContainer、WSL2（第 5 章） | 平台自带 EL2/Hyper-V，无需自建 VMM |
 | 需要跑 Windows/任意 OS 镜像 | QEMU | 只有全设备模拟配得上「任意」二字 |
@@ -389,7 +387,7 @@ sudo kvm_stat -c -d 5        # 每 5 秒一轮直方图
 - VirtIO 用「环对环」的 virtqueue 协议替代寄存器级硬件谎言；传输层（mmio/pci）与数据面位置（VMM 进程/vhost 内核/vhost-user 进程）是三个独立的工程决策。
 - QEMU 的百万行级兼容性机器在沙箱场景里是双重负债（启动时间、Guest 可达解析器），rust-vmm 把它拆成可复用积木，三巨头各取一瓢——VENOM 证明每一行无人使用的设备代码都是延迟兑现的 CVE。
 - 8.4 节的百行代码验证了本章论点：一台「虚拟机」的必需品只有内存槽、一个 vCPU 和一台处理退出的状态机。
-- **下一章预告**：第 9 章将把本章原理工程化为产品——Firecracker 如何用「裁剪固件直启内核 + jailer 自锁」兑现 <125 ms 与 <5 MiB，Cloud Hypervisor 与 Kata 如何在删减与生态之间取位，以及快照/恢复如何让第 9 章的虚拟机实现毫秒级「复活」。
+- **下一章预告**：第 9 章将把本章原理工程化为产品——Firecracker 如何用「裁剪固件直启内核 + jailer 自锁」兑现 <125 ms 与 <5 MiB，Cloud Hypervisor 与 Kata 如何在删减与生态之间取位，以及快照/恢复如何让本章手搭的那台虚拟机的后代实现毫秒级「复活」。
 
 ## 延伸阅读
 

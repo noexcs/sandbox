@@ -96,14 +96,14 @@ int tun_open(const char *name, short flags /* IFF_TUN 或 IFF_TAP */) {
 veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可以在**自己拥有的用户命名空间（User Namespace）+ 网络命名空间**里获得这个能力（见第 3 章），但许多发行版默认收紧非特权 user namespace，且 userns 内网桥的邻居发现、端口转发都要重做。于是出现了"把整栈搬到用户态"的三代方案：
 
 - **slirp4netns**：经典 SLIRP 用户态 TCP/IP 栈。它以 `setns(/proc/<沙箱pid>/ns/net, ...)` 进入目标网络命名空间，在里面开 TAP，把容器发出的 TCP/UDP/ICMP **逐包解析后翻译成宿主机上的真实 socket 调用**，内置 DHCP/DNS，另开一个 API socket 供运行时动态加端口转发。Rootless Podman 长期以此为默认。缺点：用户态实现完整协议状态机，单线程逐包处理，吞吐与延迟都输内核栈一个量级。
-- **pasta（passt）**：Red Hat 主导，思路是反过来的——**根本不搬运数据包，直接"翻译命名空间"**。pasta 在目标 netns 内开 TAP，但只解析帧的 L2/L3/L4 头部，把每条连接映射成宿主机上一个真实 socket（端口区间做无状态映射），数据本体交给宿主内核协议栈，全程没有用户态 TCP 状态机、没有逐包数据拷贝；项目本体不足五千行 C，极易审计。Podman 自 5.0 起已把 Rootless 默认后端换成 pasta。
+- **pasta（passt）**：Red Hat 主导，思路是反过来的——**根本不搬运数据包，直接"翻译命名空间"**。pasta 在目标 netns 内开 TAP，但只解析帧的 L2/L3/L4 头部，把每条连接映射成宿主机上一个真实 socket（端口区间做无状态映射），数据本体交给宿主机内核协议栈，全程没有用户态 TCP 状态机、没有逐包数据拷贝；项目本体不足五千行 C，极易审计。Podman 自 5.0 起已把 Rootless 默认后端换成 pasta。
 - **gvproxy**：虚拟机形态（Podman Machine / Podman Desktop）下的"用户态交换机"，用 gVisor netstack（第 7 章）在宿主机进程里实现路由器，经 vsock/virtio 与 Guest 相连，内置 DHCP/DNS 与 HTTP 配置 API。它证明了一件事：gVisor 的 netstack 可以脱离 gVisor 单独当网络组件复用。
 
 | 方案 | 特权需求 | 原理 | 吞吐 | 典型使用方 |
 | --- | --- | --- | --- | --- |
 | veth + bridge | `CAP_NET_ADMIN` | 内核设备直连 | 内核级 | Docker/runc 默认 |
 | slirp4netns | 无（纯用户态） | 用户态栈逐包转发 | 低 | Rootless Podman（旧默认） |
-| pasta | 无（纯用户态） | 头翻译 → 宿主 socket | 接近内核 | Rootless Podman 5.0+ 默认 |
+| pasta | 无（纯用户态） | 头翻译 → 宿主机 socket | 接近内核 | Rootless Podman 5.0+ 默认 |
 | gvproxy | 宿主机进程级 | gVisor netstack 虚拟路由 | 中 | Podman Machine |
 
 ### 15.2.3 eBPF/XDP 拦截：策略执行点该放在哪
@@ -111,21 +111,20 @@ veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可�
 先给铁律：**策略执行点必须在沙箱网络命名空间之外**。沙箱内的 iptables/nftables 需要 `NET_ADMIN` 才改得动，而一旦代码逃逸或拿到该能力，墙内之墙形同虚设——这与第 18 章"监控探针不能放在沙箱内部"是同一个论证。可用的挂载点从早到晚排成一列：
 
 ```mermaid
-flowchart LR
-  subgraph SBX["沙箱网络命名空间"]
-    ETH0["eth0（veth 内端）"]
-  end
+flowchart TD
+  ETH0["eth0（沙箱 ns 内端）"]
   subgraph HOST["宿主机网络命名空间"]
-    VE["veth 主机端"] ---|"内核内直接入队<br/>不经任何'线'"| ETH0
+    ETH0 ---|"内核内直接入队<br/>不经任何'线'"| VE["veth 主机端"]
     VE --> BR["Linux Bridge / OVS"]
     BR --> NF["nftables / iptables<br/>默认拒绝 + 端口白名单"]
-    VE -.->|"XDP：最早点，仅能丢弃<br/>无完整 conntrack"| X["XDP_DROP<br/>DDoS/已知恶意 IP"]
-    VE -->|"TC clsact：<br/>eBPF 连接跟踪 + L3/L4 策略"| TC["tc eBPF<br/>Cilium bpf_lxc"]
+    VE -.->|"XDP：最早点<br/>仅能丢弃"| X["XDP_DROP<br/>DDoS/恶意 IP"]
+    VE -->|"TC clsact<br/>eBPF + L3/L4"| TC["tc eBPF<br/>Cilium bpf_lxc"]
     NF -->|"仅放行 :53"| DNS["DNS 白名单解析器"]
     NF -->|"仅放行 8080/443"| PX["出口代理 / MITM"]
     NF -->|"其余 DROP<br/>含 169.254.169.254"| KILL["丢弃"]
     PX --> WAN["外部 API"]
     DNS --> WAN
+    DNS ~~~ PX ~~~ KILL ~~~ X ~~~ TC
   end
 ```
 
@@ -269,7 +268,7 @@ sequenceDiagram
 - **短期化与限额**：代理现取的是分钟级 TTL 的 STS 令牌，附带每任务请求数/美元上限；泄漏代理侧被窃取的令牌也快速过期。
 - **审计顺带白送**：代理日志天然构成"凭证使用日志"——哪个沙箱、何时、调了哪个路径，对接第 18 章的执行收据体系。
 
-同样的哲学在其他隔离栈里早已存在：WASI 的 socket 能力必须由宿主显式导入沙箱实例（见第 13 章），Firecracker 用 vsock 承担控制面从而数据面可以全拒（见第 9 章）。网络出站治理不是新增特例，而是"环境权限 → 能力"范式转移补上的最后一块拼图。
+同样的哲学在其他隔离栈里早已存在：WASI 的 socket 能力必须由宿主机显式导入沙箱实例（见第 13 章），Firecracker 用 vsock 承担控制面从而数据面可以全拒（见第 9 章）。网络出站治理不是新增特例，而是"环境权限 → 能力"范式转移补上的最后一块拼图。
 
 ## 15.5 Lab：无密钥沙箱 + 可信出口代理原型
 
@@ -504,7 +503,7 @@ denied: host not in allowlist [403]
 
 ### Codecov Bash Uploader 供应链事件（2021-04）
 
-**时间线**：攻击者先从 Codecov 公开发布的 Docker 镜像中提取了云存储凭据——官方事后报告确认，入侵起点是镜像构建流程的失误，凭据被烘焙进了镜像；2021-03-15 至 04-01 期间，在 Linux/macOS Docker 容器中运行的 1.5.0–1.5.2 版 Bash Uploader 被替换为带恶意载荷的版本，载荷即 15.0 节那行把 `$(env)` POST 到硬编码攻击者 IP 的 curl；04-01 Codecov 察觉，04-14 公开披露，首版通报波及约 2.9 万客户，后续修正收窄了受影响范围；客户侧的善后以轮换全部暴露于 CI 的云凭证收场。
+**时间线**：攻击者先从 Codecov 公开发布的 Docker 镜像中提取了云存储凭据——官方事后报告确认，入侵起点是镜像构建流程的失误，凭据被烘焙进了镜像；2021-03-15 至 04-01 期间，在 Linux/macOS Docker 容器中运行的 1.5.0–1.5.2 版 Bash Uploader 被替换为带恶意载荷的版本，载荷即 15.0 节那行把 `$(env)` POST 到硬编码攻击者 IP 的 curl；04-01 Codecov 察觉，04-14 公开披露——Codecov 自身拥有 2.9 万余企业客户，首版通报按当时使用 Bash Uploader 的客户比例（约 4%）圈定受影响面，后续修正进一步收窄了范围；客户侧的善后以轮换全部暴露于 CI 的云凭证收场。
 
 **根因是三件事的合取**：上游脚本完整性失守（供应链）、CI 环境变量装满长期云凭证（环境权限）、容器出站网络全开（本章主题）。任何单一因素都不构成完整泄漏链——只篡改脚本而出站全拒，数据出不去；只开出站而环境无凭证，无数据可偷；凭证长期有效但上游未失守，则无人来偷。**启示**：① 出站未收口时，沙箱/CI 环境内的所有环境变量应视为已公开；② "这行代码来自内部可信脚本"不是网络策略的输入——代码来源本身就是一条攻击面（供应链），出站策略必须与来源无关地独立成立，这正是零信任（Zero Trust）之名的由来；③ 注意补救措施的排序：Codecov 与客户的第一动作都是轮换凭证而非加固沙箱——因为所有人都清楚，进程隔离从来就不是为保护 `env` 设计的，凭证本就不该在那里。
 
@@ -524,7 +523,7 @@ denied: host not in allowlist [403]
 | 1 段封锁 | 默认拒绝 + 私网/链路本地 DROP | IMDS、内网横向移动 | 一切公网外泄 | 低 | 内部玩具、单机工具 |
 | 2 域名白名单 | 白名单 DNS + 显式代理 | 名单外域名 | 清掉 `HTTPS_PROXY`、直连 IP、七层盲区 | 低–中 | Coding Agent 拉包等"求便利"场景 |
 | 3 透明劫持 + 名字校验 | DNAT/TPROXY 劫持 + SNI/Host 校验（可选 MITM） | 清代理、直连 IP、DNS rebinding | 证书固定域名需直通；ECH 普及后退化 | 中 | 多租户 Agent 平台的默认形态 |
-| 4 3 + 占位符令牌 | 代理按域名+路径替换真凭证，短期 TTL + 限额 | env/日志/DNS 等一切凭证泄漏面归零 | 不解决"数据经合法白名单通道慢速外泄"（另需配额与行为审计，见第 18 章） | 中–高 | 调用付费 API 的生产沙箱 |
+| 4 3 + 占位符令牌 | 代理按域名+路径替换真凭证，短期 TTL + 限额 | env/日志/DNS 等一切凭证泄漏面归零 | 不解决"数据经合法白名单通道慢速外泄"（另需配额与行为审计，详见第 18 章） | 中–高 | 调用付费 API 的生产沙箱 |
 
 各档都应附带一条与强度无关的默认：**沙箱 DNS 只指向白名单解析器**（`no-resolv`），DNS 隧道随即不成立——这是全表性价比最高的一行配置。
 
@@ -532,8 +531,8 @@ denied: host not in allowlist [403]
 
 | 部署形态 | 数据面 | 策略/拦截面 | 理由 |
 | --- | --- | --- | --- |
-| 单机 Rootless | pasta | 宿主用户级 nftables | 无特权，pasta 性能接近内核栈 |
-| 单机 rootful，百级沙箱 | veth + bridge | 宿主 nftables + dnsmasq/mitmproxy（本章 Lab 的生产化形态） | 简单、够用、可审计 |
+| 单机 Rootless | pasta | 宿主机用户级 nftables | 无特权，pasta 性能接近内核栈 |
+| 单机 rootful，百级沙箱 | veth + bridge | 宿主机 nftables + dnsmasq/mitmproxy（本章 Lab 的生产化形态） | 简单、够用、可审计 |
 | K8s 多租户、策略密集 | CNI（如 Cilium） | NetworkPolicy → tc eBPF（L3/L4）+ Envoy（L7） | 身份映射 O(1)，万级规则不退化 |
 | MicroVM 池 | TAP + virtio-net（见第 9 章） | 宿主机侧 tc/nft，Guest 零信任 | Guest 内核整体不可信 |
 | 已知恶意 IP 早丢 | — | XDP（仅入方向） | `XDP_DROP` 于 skb 分配前，扛小包洪泛 |

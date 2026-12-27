@@ -89,15 +89,15 @@ Rice 定理（1953）：**任何关于程序所计算函数（而非程序文本
 ⑤ 不在「共享宿主机内核多少」这条轴上，而是换了一种边界构造方式：密度与启动最优，兼容性最差。
 
 ```mermaid
-flowchart LR
+flowchart TD
   A["① OS 进程原语<br/>namespaces + cgroups<br/>+ seccomp + LSM"]
   B["② 容器<br/>OCI 规范下的原语编排<br/>runc / crun"]
-  C["③ 用户态内核<br/>Sentry 重写内核语义<br/>gVisor"]
+  C["③ 用户态内核<br/>Sentry 重写语义<br/>gVisor"]
   D["④ MicroVM<br/>硬件页表 + 精简 VMM<br/>Firecracker / Kata"]
   E["⑤ 语言运行时<br/>线性内存 + 护栏页<br/>Wasm / V8 Isolate"]
   A --> B --> C --> D
   D -->|"换一种边界构造方式"| E
-  X["沿主轴向右：共享内核状态递减<br/>逃逸所需独立漏洞利用数递增<br/>冷启动与每实例开销递增 兼容性递减"]
+  X["沿主轴向右：共享内核递减<br/>逃逸漏洞利用数递增<br/>开销递增 兼容性递减"]
   E -.- X
 ```
 
@@ -160,18 +160,18 @@ Norm Hardy 的《The Confused Deputy》给出环境权限最坏后果的构造�
 | 「打印哪个文件」这个参数 | 模型生成的工具参数：`url`、`path`、`target`、`sql` |
 | 服务混淆「谁的授权」 | 工具用进程凭证执行模型给出的目标地址 |
 
-上面那段 `analyze_image` 就是完整的困惑代理人：Agent 是 spooler，模型参数是 Bob 的文件名，环境变量里的 token 是服务特权。修复方向与 Hardy 1988 年一致：不要让工具去「拿」权限，而把已限定作用域的授权句柄作为参数递进去——`analyze_image(image_fd, target_channel)`，`image_fd` 只能读那一个文件，`target_channel` 不接受 URL。第 15 章的占位符令牌代理把它做进网络层。
+上面那段 `analyze_image` 就是完整的困惑的代理人：Agent 是 spooler，模型参数是 Bob 的文件名，环境变量里的 token 是服务特权。修复方向与 Hardy 1988 年一致：不要让工具去「拿」权限，而把已限定作用域的授权句柄作为参数递进去——`analyze_image(image_fd, target_channel)`，`image_fd` 只能读那一个文件，`target_channel` 不接受 URL。第 15 章的占位符令牌代理把它做进网络层。
 
 ### 1.3.4 ACL 与能力：授权住在哪一边
 
-困惑代理人的根源可进一步归到访问控制的两种组织方式。二者差别不是粒度粗细，而是**授权这条信息存在哪个数据结构里**。
+困惑的代理人的根源可进一步归到访问控制的两种组织方式。二者差别不是粒度粗细，而是**授权这条信息存在哪个数据结构里**。
 
 | 对比项 | 访问控制列表（ACL） | 基于能力的安全（Capability-Based Security） |
 | --- | --- | --- |
 | 授权存储位置 | 对象侧：对象记录「谁能碰我」 | 主体侧：能力句柄（capability handle）本身即授权 |
 | 访问判定 | 用「我是谁」（UID/全局名）查对象表 | 持有句柄即授权，无需再证明身份 |
 | 授权可否传递 | 不能自然传递：只能改 ACL，即全局改策略 | 可传递、可限定作用域、可衰减（attenuate） |
-| 困惑代理人 | 结构性易发：ambient 身份会被复用 | 可根治：无句柄即无法访问，转交可区分 |
+| 困惑的代理人 | 结构性易发：ambient 身份会被复用 | 可根治：无句柄即无法访问，转交可区分 |
 | 撤销语义 | 改对象 ACL 即刻生效 | 句柄可能已外流，需引用计数或代理层 |
 | 代表系统 | POSIX 权限位、`setfacl` | Capsicum、WASI、seL4、CheriBSD（第 10、13、21 章） |
 
@@ -185,14 +185,15 @@ Linux 的现状是两者混合且混得别扭：UID/GID 是 ACL 式的；POSIX C
 
 ```mermaid
 flowchart TD
-  S["一次不可信代码执行"] --> C{"遏制：它伤到边界之外了吗"}
-  S --> P{"证明：刚才发生了什么可核验吗"}
-  C -->|"否"| C1["边界完好：TCB 未被攻破"]
-  C -->|"是"| C2["沙箱逃逸：见第 20 章攻防复盘"]
-  P -->|"否"| P1["证据缺失或不可信：无法归因 无法合规"]
-  P -->|"是"| P2["审计轨迹 + 可回放 + 执行收据"]
+  S["一次不可信代码执行"] --> C{"遏制：越出边界了吗"}
+  S --> P{"证明：过程可核验吗"}
+  C -->|"否"| C1["边界完好：TCB 未破"]
+  C -->|"是"| C2["沙箱逃逸：见第 20 章"]
+  P -->|"否"| P1["证据缺失：无法归因<br/>无法合规"]
+  P -->|"是"| P2["审计轨迹 + 可回放<br/>执行收据"]
   C1 --> G["可运营的多租户执行平台"]
   P2 --> G
+  C2 ~~~ P1
 ```
 
 ### 为什么强隔离仍不满足审计与归因
@@ -218,7 +219,7 @@ flowchart TD
 | 1979 | `chroot(2)`（BSD） | 路径解析的起点 `/` | 从未是安全机制：不隔离 fd、UID、挂载与已打开路径；90 年代初即有公开的 `fchdir("..")` 二次 `chroot(2)` 逃逸 |
 | 1996–2017 | Java Applet 沙箱 | 运行时内部：类加载器 + `SecurityManager` | 边界与不可信代码同进程；签名即全权；栈遍历是 ambient 的。见 1.7 节 |
 | 1999–2000 | FreeBSD Jail | 一组内核对象视图（root、uid、IP、hostname 成包绑定） | root 仍在同一内核，内核漏洞即 jail 逃逸；共享内核的隔离有天花板 |
-| 2002–2006 | Linux namespaces / cgroups 陆续引入 | 内核数据结构的多副本与资源计数 | 边界强度不变，TCB 仍是宿主机内核；2013 年后被 Docker 组合成容器生态 |
+| 2002–2013 | Linux namespaces / cgroups 陆续引入（cgroup 于 2007 年并入主线，user/net ns 迟至 2013） | 内核数据结构的多副本与资源计数 | 边界强度不变，TCB 仍是宿主机内核；2013 年后被 Docker 组合成容器生态 |
 | 2008–2018 | 浏览器多进程 + 站点隔离（Site Isolation） | 进程边界 + 渲染进程能力收窄 | 进程边界成为工业标准；2018 年推测执行侧信道迫使「一站点一进程」 |
 | 2015–2016 | gVisor | 用户态重写内核语义（Sentry） | 兼容性缺口与 I/O 开销；「重写一份小内核」是可行的中间档位 |
 | 2018 | Firecracker MicroVM | 硬件页表 + 精简 VMM + 进程级 seccomp | 官方 <125 ms 启动、每实例约 5 MiB；快照带来密钥与凭据残留问题（第 9 章） |
@@ -235,35 +236,39 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  REQ["POST /v1/run<br/>payload = untrusted.py<br/>策略：默认拒绝出网 内存 128 MiB"]
+  REQ["POST /v1/run<br/>payload=untrusted.py<br/>拒绝出网 · 128 MiB"]
   REQ --> L1
-  subgraph L1["① OS 原语：bwrap / nsjail 手动加固"]
-    X1["execve 之后 seccomp 过滤器<br/>在宿主机 syscall 入口求值"] --> X2["connect 命中白名单之外<br/>返回 EPERM"] --> X3["open 由宿主机内核执行<br/>解析器与文件系统与宿主机同一份"]
+  subgraph L1["① OS 原语：bwrap / nsjail"]
+    X1["execve 后 seccomp<br/>过滤器在宿主机<br/>syscall 入口求值"] --> X2["connect 不在白名单<br/>返回 EPERM"] --> X3["open 由宿主机执行<br/>解析器与文件系统<br/>与宿主机同一份"]
   end
   subgraph L2["② 容器：OCI + runc"]
-    Y1["runc 用 clone3 建立命名空间<br/>再挂载镜像与收窄能力"] --> Y2["connect 取决于 CNI 与网络策略<br/>默认仍可达 IMDS"] --> Y3["内核同一份<br/>逃逸只需一个 syscall 漏洞"]
+    Y1["runc 用 clone3<br/>建立命名空间<br/>挂镜像并收窄能力"] --> Y2["connect 看 CNI<br/>与网络策略<br/>默认仍可达 IMDS"] --> Y3["内核同一份<br/>逃逸只需一个<br/>syscall 漏洞"]
   end
   subgraph L3["③ 用户态内核：gVisor runsc"]
-    Z1["Sentry 接管系统调用<br/>自己实现 procfs 与网络栈"] --> Z2["connect 由 netstack 判定<br/>宿主机内核看不到这条 TCP"] --> Z3["仅少量真实 I/O<br/>落到 Gofer 与宿主机内核"]
+    Z1["Sentry 接管调用<br/>自实现 procfs<br/>与网络栈"] --> Z2["netstack 判定 connect<br/>宿主机内核看不到<br/>这条 TCP"] --> Z3["仅少量真实 I/O<br/>落到 Gofer 与<br/>宿主机内核"]
   end
   subgraph L4["④ MicroVM：Firecracker"]
-    W1["Guest 内核处理 connect<br/>写入 virtqueue"] --> W2["VMM 判定 MMIO 与网络策略<br/>egress 由边界外代理决定"] --> W3["逃逸需先出 Guest<br/>再出 VMM 两段独立漏洞"]
+    W1["Guest 内核 connect<br/>写入 virtqueue"] --> W2["VMM 判定 MMIO<br/>与网络策略<br/>egress 由外部代理定"] --> W3["逃逸需先出 Guest<br/>再出 VMM<br/>两段独立漏洞"]
   end
   subgraph L5["⑤ 语言运行时：Wasmtime"]
-    V1["payload 须预先编译为 wasm<br/>无法原样运行 CPython"] --> V2["wasi:sockets 未导入<br/>链接期即无出口"] --> V3["越界触发护栏页 SIGSEGV<br/>只伤及实例自己的线性内存"]
+    V1["需预编为 wasm<br/>无法原样运行<br/>CPython"] --> V2["wasi:sockets 未导入<br/>链接期即无出口"] --> V3["越界触发护栏页<br/>SIGSEGV<br/>只伤及自身线性内存"]
   end
-  X3 --> OUT["同一份恶意行为<br/>在五个层级被拦在不同位置"]
+  X3 --> OUT["同一份恶意行为<br/>在五层被拦在不同位置"]
   Y3 --> OUT
   Z3 --> OUT
   W3 --> OUT
   V3 --> OUT
+  X3 ~~~ Y1
+  Y3 ~~~ Z1
+  Z3 ~~~ W1
+  W3 ~~~ V1
 ```
 
 四个要点：①② 的判定与负载执行发生在同一份内核代码里，判定者与被判定者距离最近，这就是它们边界弱的原因；③ 把自己插进中间，代价是兼容性；④ 把判定搬到硬件地址翻译之后，于是需要两段漏洞；⑤ 把拦截前移到链接期，最便宜的拒绝是不给它表达能力。
 
 ### 实验 B：`bwrap` 一行命令，五分钟看到边界
 
-**环境要求**：Linux（默认 Ubuntu 24.04 / Linux 6.8+）与非特权用户命名空间；若启用了 `kernel.apparmor_restrict_unprivileged_userns=1`，请用发行版打包的 `bubblewrap`（自带 AppArmor 策略）或临时放开该开关。macOS 读者可跳过，对应机制见第 5 章 Seatbelt。需 `apt install bubblewrap strace`。**权限：非 root。**
+**环境要求**：Linux（默认 Ubuntu 24.04 / Linux 6.8+）与非特权用户命名空间；若启用了 `kernel.apparmor_restrict_unprivileged_userns=1`，请用发行版打包的 `bubblewrap`（自带 AppArmor 策略）或临时放开该开关。macOS 读者可跳过，对应机制详见第 5 章 Seatbelt。需 `apt install bubblewrap strace`。**权限：非 root。**
 
 ```bash
 #!/usr/bin/env bash
@@ -345,7 +350,7 @@ execve("/bin/true", ...)                      # 从这里开始才是负载本�
 
 **根因一：边界与不可信代码同进程同地址空间。** Applet 沙箱是运行在 JVM 进程内部的一段 Java 代码，同一进程里还有为解析图像、字体、ZIP、音频而写的巨量 native 代码。攻击者只需一次越界写就能在**边界内部**取得任意读写，再改写沙箱自己的数据结构——这是语言运行时一族最坏的实现形态：运行时被攻破等于同进程内一个库被攻破。浏览器同期给出的答案方向相反：把不可信内容搬进另一个进程。
 
-**根因二：检查靠栈遍历，是环境权限的教科书实现。** `SecurityManager.checkPermission` 依赖遍历调用栈上所有帧的 `AccessControlContext`（任一帧缺权限即拒绝），再配合 `doPrivileged` 中断遍历。后果是权限检查分散在业务代码任意位置、是否检查由被检查者自己决定（完全仲裁不成立），而 `doPrivileged` 恰好是代理人用自己的授权替调用者做事的语法糖——它不是有 bug，它是把困惑代理人写进了 API。
+**根因二：检查靠栈遍历，是环境权限的教科书实现。** `SecurityManager.checkPermission` 依赖遍历调用栈上所有帧的 `AccessControlContext`（任一帧缺权限即拒绝），再配合 `doPrivileged` 中断遍历。后果是权限检查分散在业务代码任意位置、是否检查由被检查者自己决定（完全仲裁不成立），而 `doPrivileged` 恰好是代理人用自己的授权替调用者做事的语法糖——它不是有 bug，它是把困惑的代理人写进了 API。
 
 **根因三：签名有效即全权，把最难的判断当成边界本身。** 证书被滥用或签发流程被攻破，边界就整体消失；而签发方判断的只是「我是否信任这段代码的作者」，这不受任何机制保证——等于把 1.1 节不可判定的问题换个地方存放：不判定代码行为，改判定作者，然后赋予全部权限。
 
@@ -371,7 +376,7 @@ execve("/bin/true", ...)                      # 从这里开始才是负载本�
 
 - 静态分析要判定的语义性质按 Rice 定理不可判定；沙箱把不可判定的**预测**问题换成可判定的**授权匹配**问题，判定发生在每个资源引用点上。AI 生成代码让这套结论变成日常成本：文本随机性使特征类防护失效，Agent 让数据获得修改控制流的通道。
 - 隔离光谱是全书坐标系，核心定律是「共享越多 → 越快越密越弱」；边界强度是结构量，等于沙箱到宿主机之间必须独立攻破的工件集合。
-- 授权范式在转移：POLP 要求此刻权限最小，POLA 要求**不存在不需要传递的权限**；困惑代理人（打印机 → MCP 工具）的根因是两个主体的授权被混用，根治办法是让授权成为可传递、可衰减的能力句柄（Landlock / WASI / 占位符令牌）。
+- 授权范式在转移：POLP 要求此刻权限最小，POLA 要求**不存在不需要传递的权限**；困惑的代理人（打印机 → MCP 工具）的根因是两个主体的授权被混用，根治办法是让授权成为可传递、可衰减的能力句柄（Landlock / WASI / 占位符令牌）。
 - 沙箱有两维使命：遏制（前瞻、概率性、可回归测试）与证明（可记录、可回放、可验证、可形式化）；强隔离不自动产生证据，反而把观测点挤出边界，Agent 归因要求把决策链而非进程当审计单位。演进史三条规律：单原语不是边界；进程是最便宜的强边界但不隔离微架构状态；被抛弃的从来是边界画错位置。
 - **下一章预告**：本章论证了边界必须存在，但边界该按什么对象划、要挡住谁、什么算被攻破，属于方法论问题。第 2 章从经典威胁模型讲到 AI Agent 时代的新威胁（间接提示词注入、被投毒的 MCP Server、模型自主探测），并给出攻击面分层与四类核心失效模式的建模方法。
 

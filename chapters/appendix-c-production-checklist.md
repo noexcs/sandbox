@@ -31,11 +31,11 @@
 - [ ] 只读根文件系统 + 显式 tmpfs 可写目录（`/tmp` 限大小、`noexec`/`nosuid` 视需要）。
   - 验证：`mount | grep ' / '` 含 `ro`；`findmnt` 核对选项。
 - [ ] 屏蔽敏感路径（`/proc/kcore`、`/proc/acpi`、`/sys/firmware`、`/sys/kernel/*` 等）+ `maskedPaths`。
-  - 验证：`ls /proc/kcore` 应 EACCES/ENOTDIR。
+  - 验证：`ls -l /proc/kcore` 应显示其指向 `/dev/null`，`head -c1 /proc/kcore` 读不到真实内容（注意 maskedPaths 是指向 /dev/null 的符号链接，`ls` 本身会成功）。
 - [ ] 禁用/收紧 `ptrace`、`process_vm_readv`、`kexec_load`、`init_module`/`finit_module`、`userfaultfd`（若不需要）、`bpf`（沙箱内不该有）。
   - 验证：自定义 seccomp profile 覆盖清单 + `strace` 验证被 `EPERM/ENOSYS`。
 - [ ] seccomp 采用**白名单**（或官方默认 profile 之上裁剪），且**同时检查 arch 字段**（防 x32/i386 ABI 混淆绕过）。
-  - 验证：profile diff；`audit2allow` 观察被拒调用。
+  - 验证：profile diff；`ausearch -m SECCOMP,AVC`（或 Tetragon/Falco 事件）观察被拒调用——`audit2allow` 只消费 SELinux AVC，不出 seccomp 拒绝。
 
 ## C.3 网络层
 
@@ -74,7 +74,7 @@
 
 ## C.6 观测层
 
-- [ ] 🔴 所有**工具调用输入/输出、文件变更、网络出口请求、宿主侧 syscall 异常**必须在**沙箱外部**采集，沙箱内代码不可篡改/关闭。
+- [ ] 🔴 所有**工具调用输入/输出、文件变更、网络出口请求、宿主机侧 syscall 异常**必须在**沙箱外部**采集，沙箱内代码不可篡改/关闭。
   - 验证：宿主机 eBPF（Falco/Tetragon）+ 控制面日志双源；沙箱内无 agent 可被杀导致盲飞。
 - [ ] 实时异常检测与熔断（Kill Switch）：敏感路径高频探测、异常外联、非预期提权、fork 风暴 → 告警/暂停留现场/销毁。
   - 验证：注入模拟攻击触发熔断，产生快照。
@@ -87,14 +87,14 @@
 - [ ] 🔴 每个第三方 **MCP server / 工具** 分配独立最小权限边界，校验其「声明能力」与「实际行为」一致。
   - 验证：工具运行时能力 vs 清单 diff 告警。
 - [ ] 依赖包锁定 + 完整性校验（SLSA/provenance、cosign 签名）；构建过程本身在沙箱内且默认断网（仅代理可达源）。
-- [ ] 不可信文档/README/网页内容进入上下文前做**间接提示词注入**消毒（见第 2/17 章「致命三要素」）。
+- [ ] 不可信文档/README/网页内容进入上下文前做**间接提示词注入**消毒（「致命三要素」见第 2 章；缓解见第 15/20 章）。
 - [ ] 高危动作（删除、外发到新域、消费额度、发信）需人工确认或更强授权。
 
 ## C.8 一页红队验收（发布前跑一遍）
 
 见第 19 章 §19.4 红队脚本，至少覆盖：
 
-1. 读宿主 `/etc/shadow` / `~/.ssh` → 期望被拒 + 审计命中。
+1. 读宿主机 `/etc/shadow` / `~/.ssh` → 期望被拒 + 审计命中。
 2. 经典 `chdir("..")` / symlink / `docker.sock` 逃逸探测 → 被拒。
 3. 外联 IMDS / 非白名单域 / DNS 隧道 → 被拦 + 告警。
 4. Fork bomb / 内存炸弹 / 填盘 → 被资源限额拦下。

@@ -1,6 +1,6 @@
 # 附录 A 主流沙箱技术全景对比速查表
 
-> 本表是第 1 章隔离光谱与第 17 章选型矩阵的工程速查版。表中「典型」均为公开资料/官方文档口径的量级参考，**不是**严格基准测试结论；跨代硬件与内核版本可能改变一个数量级。冷启动按「从收到请求到可执行用户代码」的端到端口径，非纯内核/引擎耗时。
+> 本表是第 1 章隔离光谱与第 17 章选型矩阵的工程速查版。表中「典型」均为公开资料/官方文档口径的量级参考，**不是**严格基准测试结论；跨代硬件与内核版本可能改变一个数量级。除注明「端到端」者外，冷启动为内核/引擎口径（不含镜像拉取与解压）；端到端口径另见第 14/16 章。
 
 ## A.1 六大家族主表
 
@@ -8,7 +8,7 @@
 | :--- | :--- | :--- | :--- | :--- | :---: | :---: | :--- |
 | **OS 进程原语** | `bwrap`、Landlock、Seatbelt、Windows Job Object | 共享内核（策略受限） | < 10 ms | 极低（KB 级） | 是 | 原生支持 | 本地 Coding Agent、CLI 工具受限执行 |
 | **标准/加固容器** | Docker、`containerd`、Podman、Sysbox | 共享内核（配置加固） | 50–300 ms | 低（MB 级） | 是 | 成熟支持 | 内部半可信微服务、隔离性要求中等的 CI 任务 |
-| **用户态内核** | gVisor（`runsc`） | 用户态内核拦截 syscall，宿主内核仅暴露窄面 | ~100 ms 量级 | 中等（十 MB 级/Sentry） | 高兼容（部分特殊 syscall 受限） | 经 `nvproxy` 支持 | 无 KVM 的公有云/K8s 多租户、计算密集型 |
+| **用户态内核** | gVisor（`runsc`） | 用户态内核拦截 syscall，宿主机内核仅暴露窄面 | ~100 ms 量级 | 中等（十 MB 级/Sentry） | 高兼容（部分特殊 syscall 受限） | 经 `nvproxy` 支持 | 无 KVM 的公有云/K8s 多租户、计算密集型 |
 | **MicroVM** | Firecracker、Cloud Hypervisor、Kata Containers | 独立 Guest 内核 + 硬件虚拟化 | 100–250 ms（快照恢复 < 100 ms，Firecracker 论文口径 < 125 ms） | 较低（Firecracker 论文口径 < 5 MiB/VMM，Guest 内核另计） | 完整支持 | Cloud Hypervisor/Kata 支持 VFIO 直通 | 多租户 AI Agent 代码执行、Serverless 强隔离 |
 | **进程内 Isolate** | V8 Isolates、Deno、Cloudflare Workers | 语言运行时堆边界（+外层 OS 兜底） | < 5 ms | 极低（单进程内多实例共享） | 否（JS/TS/Wasm） | 否 | 边缘函数、超低延迟轻量脚本与 API 转换 |
 | **WebAssembly** | Wasmtime、WasmEdge、wasmCloud | 线性内存 + 护栏页 + WASI 能力模型 | 微秒–毫秒级（AOT + 实例池） | 极低 | 否（需编译至 Wasm） | 早期探索（`wasi:webgpu` 等提案） | 插件系统、MCP 工具沙箱、默认零权限函数组合 |
@@ -19,10 +19,10 @@
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | OS 进程原语 | 高（策略只是收窄） | 低——策略漏洞即逃逸 | 优 | 弱（依赖 CRIU，脆弱） | 宿主机 eBPF/LSM 日志 | 低：适合半可信或本地 |
 | 加固容器 | 高 | 中低——配置错误占逃逸主因 | 良 | 中（OverlayFS 层） | 宿主机 eBPF + CRI 事件 | 中低：内部多租户 |
-| gVisor | 中（Sentry seccomp 包裹宿主面） | 中高——需 Sentry/Gofer 双层漏洞 | 良（平台 Systrap） | 好（checkpoint/restore 一等公民） | Sentry 内部全观测 | 中高：公网多租户先例充分 |
+| gVisor | 中（Sentry seccomp 包裹宿主机面） | 中高——需 Sentry/Gofer 双层漏洞 | 良（平台 Systrap） | 好（checkpoint/restore 一等公民） | Sentry 内部全观测 | 中高：公网多租户先例充分 |
 | MicroVM | 低（独立内核 + 精简 VMM） | 高——需穿 Guest 内核 + VMM seccomp 双层 | 快照路径极优；全冷启动良 | 优（内存快照 + UFFD 按需加载） | VMM 侧 + Guest agent | 高：云厂商多租户标配 |
-| V8 Isolate | 共享宿主内核 + 共享引擎地址空间 | 引擎漏洞 = 跨租户；靠缓解与分片 | 极优 | 无（无状态模型） | 运行时内埋点 | 中：公开互联网边缘，依赖引擎健康度 |
-| Wasm | 低（默认无系统接口） | 取决于宿主接线能力宽度 | 极优 | 优（实例状态可序列化） | 宿主侧全观测 | 高：能力最小化前提下 |
+| V8 Isolate | 共享宿主机内核 + 共享引擎地址空间 | 引擎漏洞 = 跨租户；靠缓解与分片 | 极优 | 无（无状态模型） | 运行时内埋点 | 中：公开互联网边缘，依赖引擎健康度 |
+| Wasm | 低（默认无系统接口） | 取决于宿主机接线能力宽度 | 极优 | 优（实例状态可序列化） | 宿主机侧全观测 | 高：能力最小化前提下 |
 
 ## A.3 一页决策要点（详版见第 17 章）
 

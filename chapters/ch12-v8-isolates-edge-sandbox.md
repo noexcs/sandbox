@@ -3,7 +3,7 @@
 > **本章学习目标**：
 > 1. 讲清 V8 隔离堆（V8 Isolate）的内存隔离机制与毫秒/亚毫秒级冷启动的四根支柱，并准确说出这条隔离边界画在引擎内部而非内核边界的代价。
 > 2. 推演「共享进程地址空间」的爆炸半径：JIT 引擎漏洞与 Spectre 类侧信道，以及计时器冻结、动态进程隔离、信任分片这一整套缓解体系的设计逻辑。
-> 3. 复现 Node.js `vm` 模块的逃逸链，并用 `worker_threads` + 消息边界 + 权限白名单重写一个不可信代码宿主。
+> 3. 复现 Node.js `vm` 模块的逃逸链，并用 `worker_threads` + 消息边界 + 权限白名单重写一个不可信代码宿主机。
 > 4. 判断 isolate 家族沙箱对边缘函数与 AI Agent 负载的适用边界。
 
 ## 12.0 开篇：为什么不用容器
@@ -20,12 +20,12 @@ Cloudflare Workers 给出的答案是把隔离边界从操作系统再往上收�
 
 V8 的对象模型里有两个粒度。粗的是 `v8::Isolate`：**一个独立的 VM 实例**——独立的新生代/老生代堆、独立的垃圾回收器、独立的句柄（handle）体系、独立的编译流水线与代码空间（code space）。多个 isolate 可以共存于同一操作系统进程，名字里的「隔离」指的就是堆：GC 不需要全局锁，一个 isolate 的堆破坏不会自然渗漏成另一个 isolate 的合法对象。细的是 `v8::Context`：一组全局对象加一套内建对象（intrinsics），相当于规范意义上的 realm——同一个 isolate 里可以开多个 context，各自看到各自的 `globalThis` 和 `Object`。
 
-关键的限制要说到机制层面：isolate 保证的是 **JS 对象层的互达性为零**——不同 isolate 的堆对象之间不共享引用，跨界只能靠宿主显式实现的序列化/克隆（结构化克隆算法，structured clone）；但 isolate **不保证任何虚拟内存层面的边界**。同一进程里所有 isolate 的堆内存同居一个地址空间，指针宽度内互相可达。所以引擎文档与嵌入方的口径始终是：isolate 是内存隔离域（memory isolation domain），**不是安全边界（security boundary）**。一旦引擎自身出了内存破坏型 bug（类型混淆、越界读写），「隔离堆」这堵墙对攻击者就是一层纸——这正是 Node.js 官方文档对同引擎 `vm` 模块那句警告的由来（12.4 节原文引用）。
+关键的限制要说到机制层面：isolate 保证的是 **JS 对象层的互达性为零**——不同 isolate 的堆对象之间不共享引用，跨界只能靠宿主机显式实现的序列化/克隆（结构化克隆算法，structured clone）；但 isolate **不保证任何虚拟内存层面的边界**。同一进程里所有 isolate 的堆内存同居一个地址空间，指针宽度内互相可达。所以引擎文档与嵌入方的口径始终是：isolate 是内存隔离域（memory isolation domain），**不是安全边界（security boundary）**。一旦引擎自身出了内存破坏型 bug（类型混淆、越界读写），「隔离堆」这堵墙对攻击者就是一层纸——这正是 Node.js 官方文档对同引擎 `vm` 模块那句警告的由来（12.4 节原文引用）。
 
 与两个近亲对齐坐标系：
 
 - **Web Worker（浏览器）**：Chromium 中一个 dedicated worker 通常独占一个线程和一个 isolate，它与页面是否共享进程由站点隔离（Site Isolation）策略决定——进程边界由安全需要画，isolate 边界由运行时需要画（见第 11 章）。
-- **Node.js `worker_threads`**：每个 Worker 线程持有自己的 V8 isolate，与宿主线程不共享 JS 堆，通信用消息端口 + 结构化克隆；`resourceLimits` 就是施加在这个独立堆上的上限。同一进程、同一 uid、同一 seccomp(2) 过滤器——线程给了你 isolate，不给你内核边界。
+- **Node.js `worker_threads`**：每个 Worker 线程持有自己的 V8 isolate，与宿主机线程不共享 JS 堆，通信用消息端口 + 结构化克隆；`resourceLimits` 就是施加在这个独立堆上的上限。同一进程、同一 uid、同一 seccomp(2) 过滤器——线程给了你 isolate，不给你内核边界。
 
 | 粒度 | 隔离了什么 | 仍然共享什么 | 失效域（单点 bug 波及） | 切换/启动成本 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -43,17 +43,17 @@ V8 的对象模型里有两个粒度。粗的是 `v8::Isolate`：**一个独立�
 1. **V8 启动快照（startup snapshot）**。V8 从源码引导自身要执行几十毫秒的自举——构建内建函数、内建对象、原型链。`mksnapshot` 在构建期把「引导完成时的堆」序列化成二进制 blob，运行期用 `v8::SnapshotCreator` 路径直接反序列化，把引导成本一次性摊进构建。
 2. **用户代码字节码缓存**。租户脚本在部署期就被编译成 Ignition 字节码随代码分发，isolate 启动时反序列化而非重新解析编译；TurboFan 的机器码优化按 isolate 内的热度自行分层（tier-up），冷代码不付 JIT 的钱。
 3. **isolate 热驻留与池化**。最后一次请求之后，isolate 会再驻留数秒，期间新请求直接落进「热」租户——绝大多数线上请求根本没有经历冷启动；运行时还会维护预建、预反序列化的 isolate 池，把偶发的冷启动压到毫秒内。
-4. **请求级上下文切换**。事件到达一个已存在的工作进程后，宿主只做「切到目标 isolate、投递事件」这样的用户态动作——没有 `fork(2)`/`execve(2)`，没有页表切换，没有运行时镜像加载。官方口径的单核每秒可在数千租户间往返，正是这种切换的量级。
+4. **请求级上下文切换**。事件到达一个已存在的工作进程后，宿主机只做「切到目标 isolate、投递事件」这样的用户态动作——没有 `fork(2)`/`execve(2)`，没有页表切换，没有运行时镜像加载。官方口径的单核每秒可在数千租户间往返，正是这种切换的量级。
 
-顺带一提，同一套可抢占性（preemption）后面还会再救场：isolate 可以被宿主随时挂起、驱逐、迁移到别的进程或别的机器——这是租户「自愿交出控制权」换来的机动性，容器与虚拟机做不到这么便宜。
+顺带一提，同一套可抢占性（preemption）后面还会再救场：isolate 可以被宿主机随时挂起、驱逐、迁移到别的进程或别的机器——这是租户「自愿交出控制权」换来的机动性，容器与虚拟机做不到这么便宜。
 
 ### 12.1.3 权限才是真边界：workerd 与 Deno 的分层设计
 
 只谈隔离会漏掉这个家族的另一半——它们对「能做什么」的设计与「看不见什么」同样激进。先看 Cloudflare 的公开架构（官方博客《Mitigating Spectre and Other Security Threats》与官方文档「Security model」页记述的是同一套设计）：
 
-**API 即攻击面，减法即加固。** 托管版 Workers 没有文件系统 API——「没有 API 就意味着没有访问权」，租户代码从签名上就表达不出「读文件」这个意图。KV/R2/D1/Queues 这些存储与消息服务以 **bindings** 的形式注入：宿主把一组能力对象（capability handle）挂进 `fetch(request, env, ctx)` 的 `env` 参数，租户对存储的每一次读写都是对一个不透明句柄的方法调用，底层走 Cap'n Proto RPC——一种原生以能力对象为一等公民的 RPC 协议——发往沙箱**进程之外**的服务进程。这是第 1 章能力安全主线的工业样本：能力从部署期精确接线，运行期无法枚举、无法伪造、无法提权。
+**API 即攻击面，减法即加固。** 托管版 Workers 没有文件系统 API——「没有 API 就意味着没有访问权」，租户代码从签名上就表达不出「读文件」这个意图。KV/R2/D1/Queues 这些存储与消息服务以 **bindings** 的形式注入：宿主机把一组能力对象（capability handle）挂进 `fetch(request, env, ctx)` 的 `env` 参数，租户对存储的每一次读写都是对一个不透明句柄的方法调用，底层走 Cap'n Proto RPC——一种原生以能力对象为一等公民的 RPC 协议——发往沙箱**进程之外**的服务进程。这是第 1 章能力安全主线的工业样本：能力从部署期精确接线，运行期无法枚举、无法伪造、无法提权。
 
-**沙箱进程之外才有真相。** 一个 supervisor 进程按密钥供给代码与密钥：工作进程收到新 Worker 的请求时才拿到该 Worker 代码的解密密钥，凭钥取码；它不能枚举机器上还有哪些租户，更不能索取本租户 HTTPS 流量的 TLS 私钥——私钥在运行时之外的入站代理里完成终结，永不进入执行进程。出站同理：没有 socket API，HTTP 出网被交给本地出站代理，由它校验目标是公网或本租户自己的源站——内网与元数据服务（IMDS）在第一跳就被拦下（出站边界的完整讨论见第 15 章）。
+**沙箱进程之外才有真相。** 一个 supervisor 进程按密钥供给代码与密钥：工作进程收到新 Worker 的请求时才拿到该 Worker 代码的解密密钥，凭钥取码；它不能枚举机器上还有哪些租户，更不能索取本租户 HTTPS 流量的 TLS 私钥——私钥在运行时之外的入站代理里完成终结，永不进入执行进程。出站同理：没有 socket API，HTTP 出网被交给本地出站代理，由它校验目标是公网或本租户自己的源站——内网与元数据服务（IMDS）在第一跳就被拦下（出站边界的完整讨论详见第 15 章）。
 
 **外层再套 OS 兜底。** 工作进程启动、在**任何 isolate 加载之前**，用 Linux 命名空间与 seccomp(2) 把自己焊死：挂载命名空间是空的，文件系统相关系统调用被全部屏蔽，网络栈被禁止，只剩与同机进程通话的 UNIX 域套接字。官方特别指出这比容器引擎能做的更狠——容器不能禁光文件系统，因为 `exec()` 还得从磁盘加载程序；而这里的「客户机」不是原生二进制，运行时镜像早已加载完毕（原语细节见第 3、4 章）。在此之上还有信任分片（cordon）：同一台机器跑多组运行时实例，免费计划与企业的租户永不进同一进程——为「V8 出零日」这个假设留纵深。被调试器附加的 Worker 会被挪进独立进程加进程序沙箱，理由坦率得可爱：调试器协议历史上只面向浏览器自己，受的审计比 V8 其余部分少。
 
@@ -67,7 +67,7 @@ deno run --allow-net=api.example.com:443 --allow-read=/etc/hosts bot.ts
 deno run --allow-read --deny-read=/etc/shadow tool.ts
 ```
 
-机制上，权限检查**不在 JS 层**：`Deno.readFile` 这类调用跨 JS/Rust 边界进入嵌入层的 op，嵌入层先对照权限描述符（permission descriptor，形如 `{ name: "read", path: "/etc/hosts" }`）裁决，才执行真正的系统调用——JS 侧没有任何 `process`/`require` 可以「自己去检查」，自然也无从伪造。演进轨迹是清晰的权限范式转移（第 1 章主线二）：1.x 靠 CLI 显式 flag、粗粒度到细粒度参数；2.x 把 `Deno.permissions` 程序化 API（`query`/`request`/`revoke`/`check`）转正，权限描述符成为运行期可查询、可主动放弃的一等对象——库可以「自报所需、按需索要」，这正是 POLA 与防困惑代理人（Confused Deputy）的实现形状。但要看清这层权限挡的是**越权意图**，挡不住**内核漏洞与进程内内存破坏**：Deno 进程仍运行在宿主上，生产环境托管不可信代码，外层仍要 namespace/seccomp 或 gVisor 包一层（第 4、7 章）。
+机制上，权限检查**不在 JS 层**：`Deno.readFile` 这类调用跨 JS/Rust 边界进入嵌入层的 op，嵌入层先对照权限描述符（permission descriptor，形如 `{ name: "read", path: "/etc/hosts" }`）裁决，才执行真正的系统调用——JS 侧没有任何 `process`/`require` 可以「自己去检查」，自然也无从伪造。演进轨迹是清晰的权限范式转移（第 1 章主线二）：1.x 靠 CLI 显式 flag、粗粒度到细粒度参数；2.x 把 `Deno.permissions` 程序化 API（`query`/`request`/`revoke`/`check`）转正，权限描述符成为运行期可查询、可主动放弃的一等对象——库可以「自报所需、按需索要」，这正是 POLA 与防困惑的代理人（Confused Deputy）的实现形状。但要看清这层权限挡的是**越权意图**，挡不住**内核漏洞与进程内内存破坏**：Deno 进程仍运行在宿主机上，生产环境托管不可信代码，外层仍要 namespace/seccomp 或 gVisor 包一层（第 4、7 章）。
 
 ```mermaid
 flowchart TB
@@ -97,9 +97,9 @@ flowchart TB
 
 ### 12.2.1 共享地址空间的宿命：引擎 bug 即逃逸
 
-把 12.1.1 的表格倒过来读就是威胁模型：隔离边界画在引擎内部，于是可信计算基（Trusted Computing Base, TCB）也画在引擎内部——解析器、正则引擎、解释器、两个 JIT、并发 GC，全部直接躺在攻击面后面。一个类型混淆就够了：伪造对象引用 → 任意读写 → 整个进程里所有租户的堆、宿主注入的每一个能力句柄。没有内核替你兜底，进程内沙箱对内存破坏型漏洞的遏制力**严格为零**。
+把 12.1.1 的表格倒过来读就是威胁模型：隔离边界画在引擎内部，于是可信计算基（Trusted Computing Base, TCB）也画在引擎内部——解析器、正则引擎、解释器、两个 JIT、并发 GC，全部直接躺在攻击面后面。一个类型混淆就够了：伪造对象引用 → 任意读写 → 整个进程里所有租户的堆、宿主机注入的每一个能力句柄。没有内核替你兜底，进程内沙箱对内存破坏型漏洞的遏制力**严格为零**。
 
-这个赌局的两面。好的一面：V8 大概是史上被模糊测试（fuzzing）最狠、赏金最重的「沙箱」——Chrome 安全团队与 Pwn2Own 级别的对抗常年打磨它，五位数美元的逃逸赏金让良性研究者比黑产先到场。坏的一面：漏洞总会被找到，于是安全性收敛成一场**补丁间隙（patch gap）竞速**——从公开修复到全部生产机器完成部署的时间。Chrome 公开的补丁间隙从 33 天砍到 15 天；Workers 因为直接控制全部机器、构建发布全自动化，公开口径压到 24 小时以内。注意这里的主语：安全控制不是某个机制，而是**发布流水线本身**——这也是「遏制 vs 证明」（主线三）在进程内世界的变形：既然遏制不了引擎 bug，就只能证明「我补得比你利用得快」。
+这个赌局的两面。好的一面：V8 大概是史上被模糊测试（fuzzing）最狠、赏金最重的「沙箱」——Chrome 安全团队与 Pwn2Own 级别的对抗常年打磨它，五位数美元的逃逸赏金让良性研究者比黑产先到场。坏的一面：漏洞总会被找到，于是安全性收敛成一场**补丁间隙（patch gap）竞速**——从公开修复到全部生产机器完成部署的时间。Chrome 近年把公开补丁到生产覆盖的间隙持续压缩（公开口径在两周量级）；Workers 因为直接控制全部机器、构建发布全自动化，公开口径压到 24 小时以内。注意这里的主语：安全控制不是某个机制，而是**发布流水线本身**——这也是「遏制 vs 证明」（主线三）在进程内世界的变形：既然遏制不了引擎 bug，就只能证明「我补得比你利用得快」。
 
 平台同时留了弹性肌肉：isolate 可抢占，可疑租户——触发资源上限、被检测器盯上、或者只是行为异常——会被立即驱逐或迁进独立进程。这在 12.2.2 里会看到更体系化的用法。
 
@@ -109,7 +109,7 @@ Spectre 类攻击让 CPU 在分支预测失败前「先斩后奏」地用敏感�
 
 Workers 的策略值得逐层抄下来，它是「级联减速（cascading slow-downs）」的教科书：**不求杀死攻击，只求把它减速到检测器来得及反应、反应手段来得及叠加**。
 
-- **第 0 层：不收原生代码。** 只接受 JS 与 Wasm，由宿主二重编译成机器码。这一层本身不防 Spectre，但它决定了后面的自由度：接受原生二进制，你就无法禁止 `CLFLUSH` 这类几乎只为侧信道而存在的指令，也无法关掉高精度计时器（会弄坏半个软件生态）。抽象中间格式 = 宿主对执行过程保留最终解释权。
+- **第 0 层：不收原生代码。** 只接受 JS 与 Wasm，由宿主机二重编译成机器码。这一层本身不防 Spectre，但它决定了后面的自由度：接受原生二进制，你就无法禁止 `CLFLUSH` 这类几乎只为侧信道而存在的指令，也无法关掉高精度计时器（会弄坏半个软件生态）。抽象中间格式 = 宿主机对执行过程保留最终解释权。
 - **第 1 层：没收本地时钟。** `Date.now()` 返回的不是当前时间，而是**上一次 I/O 到达的时刻**，代码执行期间它冻结不动；不提供任何高精度单调计时器；禁止多线程与 `SharedArrayBuffer`——线程竞态可以被改造成「自制计时器」，那就不给线程。于是 12.4 里那种「跑一百万次投机读取然后掐表」的攻击在本机连秒表都没有。Cloudflare 强调这套设计落地于 2017 年中——早于 Spectre 公布，防的是泛指的时间侧信道。
 - **第 2 层：远程计时 + 检测 + 动态进程隔离（DyPris）。** 本机没表，客户端还能掐响应时间，用统计放大噪声——慢，但理论上没死。于是当攻击被迫以小时、天为单位蠕动时，它反而暴露在行为特征里：Spectre 载荷会制造异常高的分支预测失败率，这类特征能被 CPU 性能计数器以极低成本采到。Workers 与 Spectre 联合发现者所在的 TU Graz 合作上线了动态进程隔离：性能计数器发现「长得像攻击」的 Worker（顺带也包括一切高 CPU 事件的重租户，隔离它们的边际成本本来就低），把它的 isolate 搬进专属进程——从此刻起，OS 级的 Spectre 缓解重新对它生效。误报无害：正常应用只是多付一点进程开销。
 - **第 3 层：天级重排。** 每日重启整个运行时，让堆上所有对象——包括任何值得偷的密钥的位置——重新洗牌；周期性跨机器、跨 cordon 重排租户，把「与高价值邻居同住」的时间窗切成片段。攻击慢到以天计之后，这些廉价的日常动作本身就成了防御。
@@ -163,9 +163,9 @@ process.env.LAB_SECRET = 'db-password-123456';
 // [1] 朴素认知:新上下文里没有 process
 console.log('[1] 沙箱内 typeof process =', vm.runInNewContext('typeof process'));
 
-// [2] 经典逃逸:sandbox 是个宿主 realm 的普通对象字面量
-//     this.constructor → 宿主 realm 的 Object → .constructor → 宿主 Function
-//     Function("return process") 在宿主 realm 编译,作用域链直达 process
+// [2] 经典逃逸:sandbox 是个宿主机 realm 的普通对象字面量
+//     this.constructor → 宿主机 realm 的 Object → .constructor → 宿主机 Function
+//     Function("return process") 在宿主机 realm 编译,作用域链直达 process
 const escaped = vm.runInNewContext(
   'this.constructor.constructor("return process")().env.LAB_SECRET',
   { /* 你以为的“空房间” */ });
@@ -179,12 +179,12 @@ try {
   console.log('[3] 仍然逃逸');
 } catch (e) { console.log('[3] 此链被阻断:', e.message); }
 
-// [4] ……但只要任何宿主函数(连一个 console.log)漏进去,门就重新打开
+// [4] ……但只要任何宿主机函数(连一个 console.log)漏进去,门就重新打开
 nullBox.log = console.log; // contextify 后的属性直接成为沙箱全局
 try {
   const secret = vm.runInContext(
     'log.constructor.constructor("return process")().env.LAB_SECRET', nullBox);
-  console.log('[4] 经宿主函数逃逸,读到机密 =', secret);
+  console.log('[4] 经宿主机函数逃逸,读到机密 =', secret);
 } catch (e) { console.log('[4] threw:', e.message); }
 ```
 
@@ -193,17 +193,17 @@ $ node lab1_vm_escape.js
 [1] 沙箱内 typeof process = undefined
 [2] 逃逸后读到的机密 = db-password-123456
 [3] 此链被阻断: process is not defined
-[4] 经宿主函数逃逸,读到机密 = db-password-123456
+[4] 经宿主机函数逃逸,读到机密 = db-password-123456
 ```
 
-机制逐条对质：`[1]` 说明上下文确实换掉了全局——沙箱里 `process` 不存在；`[2]` 说明换个门把手就够了——`vm.runInNewContext` 的 sandbox 默认是**宿主 realm 创建的 `{}`**，contextify 只是加了一面镜子，全局属性查找会经由这个对象的原型链走到**宿主 realm** 的 `Object.prototype`，于是 `constructor.constructor(...)` 拿到的 `Function` 在宿主 realm 编译执行，作用域链上 `process` 赫然在目；`[3]` 换 `Object.create(null)` 原型链就断了——注意这只堵住了**这一条**链；`[4]` 把任何宿主函数（示例里只是一个 `console.log`）放进沙箱，realm 边界瞬间重新透明——函数对象自带其出生 realm 的一切。历史上还有更省事的门：旧版 Node 直接把 C++ 内建模块入口 `process.binding()` 挂在对象图上（现已弃用，实验所在的 v26 仍可调用，见 Node 弃用清单 DEP0111）。结论与文档一致：`vm` 给你的是**执行上下文管理**，不是沙箱；逃逸链不需要内存破坏，一条属性查找就够——这比 12.5 的引擎漏洞廉价一万倍。
+机制逐条对质：`[1]` 说明上下文确实换掉了全局——沙箱里 `process` 不存在；`[2]` 说明换个门把手就够了——`vm.runInNewContext` 的 sandbox 默认是**宿主机 realm 创建的 `{}`**，contextify 只是加了一面镜子，全局属性查找会经由这个对象的原型链走到**宿主机 realm** 的 `Object.prototype`，于是 `constructor.constructor(...)` 拿到的 `Function` 在宿主机 realm 编译执行，作用域链上 `process` 赫然在目；`[3]` 换 `Object.create(null)` 原型链就断了——注意这只堵住了**这一条**链；`[4]` 把任何宿主机函数（示例里只是一个 `console.log`）放进沙箱，realm 边界瞬间重新透明——函数对象自带其出生 realm 的一切。历史上还有更省事的门：旧版 Node 直接把 C++ 内建模块入口 `process.binding()` 挂在对象图上（现已弃用，实验所在的 v26 仍可调用，见 Node 弃用清单 DEP0111）。结论与文档一致：`vm` 给你的是**执行上下文管理**，不是沙箱；逃逸链不需要内存破坏，一条属性查找就够——这比 12.5 的引擎漏洞廉价一万倍。
 
 ### 12.4.2 重写：worker_threads + 显式消息边界 + 能力白名单
 
-正确姿势的第一步是承认「不给共享堆，只给消息」；第二步是承认「权限判断放在沙箱外的宿主，而不是求沙箱自律」。
+正确姿势的第一步是承认「不给共享堆，只给消息」；第二步是承认「权限判断放在沙箱外的宿主机，而不是求沙箱自律」。
 
 ```js
-// lab2_worker_host.js —— 宿主:worker_threads + 显式消息边界 + 出站白名单
+// lab2_worker_host.js —— 宿主机:worker_threads + 显式消息边界 + 出站白名单
 'use strict';
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
@@ -220,7 +220,7 @@ function runUntrusted(code, requestHost) {
     });
     const timer = setTimeout(() => { w.terminate(); reject(new Error('超时,已强制回收')); }, 2000);
     w.on('message', (msg) => {
-      if (msg.type === 'fetch') {                     // 沙箱唯一对外能力:经宿主代理取数
+      if (msg.type === 'fetch') {                     // 沙箱唯一对外能力:经宿主机代理取数
         if (!ALLOWED_HOSTS.has(msg.host)) {
           w.postMessage({ type: 'fetch-result', error: `出站被拒:${msg.host} 不在白名单` });
         } else {
@@ -235,7 +235,7 @@ function runUntrusted(code, requestHost) {
 }
 
 (async () => {
-  // 被托管的“租户代码”:没有 require/fs/net,想出站只能向宿主申请
+  // 被托管的“租户代码”:没有 require/fs/net,想出站只能向宿主机申请
   const evil = `const r = await host.fetch('internal-admin.corp'); return r;`;
   console.log('[A] 恶意域名:', JSON.stringify(await runUntrusted(evil, 'x')));
   const good = `const r = await host.fetch('example.com'); return r;`;
@@ -244,7 +244,7 @@ function runUntrusted(code, requestHost) {
 ```
 
 ```js
-// lab2_worker_sandbox.js —— 沙箱侧:独立 V8 isolate,与宿主无共享 JS 堆
+// lab2_worker_sandbox.js —— 沙箱侧:独立 V8 isolate,与宿主机无共享 JS 堆
 'use strict';
 const { workerData, parentPort } = require('node:worker_threads');
 
@@ -252,7 +252,7 @@ const host = {
   fetch(hostName) {                                   // 能力句柄:只是一次消息投递
     return new Promise((resolve) => {
       parentPort.postMessage({ type: 'fetch', host: hostName });
-      parentPort.once('message', (m) => resolve(m));  // 等宿主代回
+      parentPort.once('message', (m) => resolve(m));  // 等宿主机代回
     });
   },
 };
@@ -274,11 +274,11 @@ $ node lab2_worker_host.js
 [B] 白名单域名: {"type":"result","ok":true,"result":{"type":"fetch-result","body":"【模拟】从 example.com 取回的数据"}}
 ```
 
-对照 12.1.3：`fetch` 能力就是 bindings 的微缩模型——句柄不透明、裁决在沙箱外、消息协议只有三种类型；`resourceLimits` 与超时对应平台的 CPU/内存硬限；租户代码拿不到任何宿主 realm 的对象，12.4.1 的构造器链无从下手（结构化克隆会克隆**值**，不会把宿主函数带进去）。但保持诚实：Worker 与宿主同进程、同 uid、同 seccomp 域，libuv 与原生层的 bug 依旧共享地址空间——这就是为什么 Node 官方从未宣称 worker_threads 是安全边界，它只是让 vm 那种「一条属性链」的逃逸不再可能。
+对照 12.1.3：`fetch` 能力就是 bindings 的微缩模型——句柄不透明、裁决在沙箱外、消息协议只有三种类型；`resourceLimits` 与超时对应平台的 CPU/内存硬限；租户代码拿不到任何宿主机 realm 的对象，12.4.1 的构造器链无从下手（结构化克隆会克隆**值**，不会把宿主机函数带进去）。但保持诚实：Worker 与宿主机同进程、同 uid、同 seccomp 域，libuv 与原生层的 bug 依旧共享地址空间——这就是为什么 Node 官方从未宣称 worker_threads 是安全边界，它只是让 vm 那种「一条属性链」的逃逸不再可能。
 
 ### 12.4.3 再进一步：运行期默认拒绝
 
-Node 20 引入 `--experimental-permission`（今已转正为 `--permission`），把 Deno 的默认拒绝语义搬进运行时——检查点在 C++/内建模块层，不在 JS 层：
+Node 自 v18.17/v20 起以 `--experimental-permission` 提供权限模型（本书写作所用版本已以 `--permission` 转正，带前缀的旧参数保持兼容），把 Deno 的默认拒绝语义搬进运行时——检查点在 C++/内建模块层，不在 JS 层：
 
 ```bash
 $ echo 'TOP-SECRET' > secret.txt

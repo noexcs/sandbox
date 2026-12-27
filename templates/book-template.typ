@@ -7,7 +7,7 @@
 #let border-light = rgb("#CBD5E1")
 
 #let serif-font = ("Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", "SimSun")
-#let sans-font = ("Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", "SimHei")
+#let sans-font = ("Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC")
 #let kai-font = ("霞鶩文楷", "霞鹜文楷", "LXGW WenKai", "Kaiti SC", "KaiTi", "Noto Serif CJK SC")
 #let mono-font = ("JetBrains Mono", "Maple Mono", "Fira Code", "Noto Sans Mono CJK SC")
 
@@ -68,7 +68,7 @@
   frontmatter: [],
   body,
 ) = {
-  set document(title: title, author: author, outline: (title: [目录]))
+  set document(title: title, author: author)
 
   // 16 开标准印刷尺寸 + 双面内外装订边距
   set page(
@@ -85,11 +85,12 @@
     region: "cn",
     fill: rgb("#1A202C"),
   )
+  // 中文出版范式：首行缩进 2 字符（标题/间隔后首段不缩进），段距由缩进+行距承担
   set par(
     justify: true,
-    leading: 0.85em,
-    spacing: 1.05em,
-    first-line-indent: 0pt,
+    leading: 1.05em,
+    spacing: 0.8em,
+    first-line-indent: 2em,
   )
 
   // 标题层级样式
@@ -137,6 +138,11 @@
     radius: 2pt,
   )
   show raw: set text(font: mono-font, size: 8.6pt)
+  // 列表/引用/代码/表格内不做首行缩进（缩进仅用于正文散文段落）
+  show list: set par(first-line-indent: 0pt)
+  show enum: set par(first-line-indent: 0pt)
+  show quote: set par(first-line-indent: 0pt)
+  show table: set par(first-line-indent: 0pt)
   show raw.where(block: true): it => {
     v(0.5em)
     block(
@@ -147,7 +153,7 @@
       inset: (x: 10pt, y: 8pt),
       breakable: true,
     )[
-      #set par(leading: 0.65em, justify: false)
+      #set par(leading: 0.65em, justify: false, first-line-indent: 0pt)
       #it
     ]
     v(0.5em)
@@ -168,8 +174,8 @@
   show table.cell.where(y: 0): set text(font: sans-font, weight: "bold", size: 9pt, fill: brand-navy)
   show table: set text(size: 8.8pt)
 
-  // 图表与图注绑定防分离
-  show figure: set block(breakable: false)
+  // 表格 figure 允许跨页（table.header 自动重复表头）；纯图像 figure 短小不会分裂
+  show figure: set block(breakable: true)
   show figure.caption: set text(font: sans-font, size: 8.8pt, fill: brand-slate)
 
   // ========== 1. 封面页 ==========

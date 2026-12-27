@@ -158,27 +158,27 @@ Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一�
 
 **Endpoint Security 框架（ESF）** 是「谁来观察和阻断整个系统」的正确位置，也是 EDR 产品的地基：引入于 macOS 10.15。客户端是一个系统扩展（System Extension），需要 `com.apple.developer.endpoint-security.client` 权限、Apple 侧批准与用户在「隐私与安全性」里的放行；代码里 `es_new_client()` 建客户端、`es_subscribe()` 订事件，事件分两类——`ES_EVENT_TYPE_NOTIFY_*` 只通知，`ES_EVENT_TYPE_AUTH_*` 必须应答，用 `es_respond_auth_result()` 回 `ES_AUTH_RESULT_ALLOW/DENY` 就是**阻断**。消息里的进程身份是 `audit_token_t`（OpenBSM 审计令牌，`audit_token_to_pid()` 转换），这也是 macOS 上任何可靠审计轨迹都要走 audit 语义而不是裸 pid 的原因。它给本地 Agent 的价值是宿主机侧的审计轨迹（Audit Trail）与「Agent 之外的第二双眼睛」（呼应第 18 章）；代价是签名与批准门槛、系统级信任成本，以及 AUTH 事件超时后按默认动作处理的可用性风险。定位：**观察与取证用它，隔离靠它太重。**
 
-**Virtualization.framework**（macOS 11 起）是强隔离兜底：`VZVirtualMachineConfiguration` + Hypervisor.framework 起一个真正带 EL2 边界的 Guest，`VZVirtioNetworkDeviceAttachment` 系列可选 NAT（`VZNATNetworkDeviceAttachment`）、桥接（`VZBridgedNetworkDeviceAttachment`）或直接把一个套接字文件描述符交给 virtio-net（`VZFileHandleNetworkDeviceAttachment`）——后者正是把 Guest 出站流量收口到宿主机可控通道的钩子：要么用 vmnet.framework 的模式，要么在宿主机侧用 Network Extension 建一个 utun，再把它的 fd 递进去。Red Hat 维护的 `vfkit` 就是这个思路的命令行 VMM（virtio-fs 共享工作区、vsock 做控制通道，Podman/CodeReady 系工具链在用）。**一句话定位：当你的威胁模型是「本地跑的可能是针对性 0day」时，Seatbelt 挡不住，Virtualization.framework 才挡得住；它的代价是一次冷启动与一份工作区挂载的语义损失（见第 14 章 virtio-fs 的坑）。**
+**Virtualization.framework**（macOS 11 起）是强隔离兜底：`VZVirtualMachineConfiguration` + Hypervisor.framework 起一个真正带 EL2 边界的 Guest，`VZVirtioNetworkDeviceAttachment` 系列可选 NAT（`VZNATNetworkDeviceAttachment`）、桥接（`VZBridgedNetworkDeviceAttachment`）或直接把一个套接字文件描述符交给 virtio-net（`VZFileHandleNetworkDeviceAttachment`）——后者正是把 Guest 出站流量收口到宿主机可控通道的钩子：要么用 vmnet.framework 的模式，要么在宿主机侧用 Network Extension 建一个 utun，再把它的 fd 递进去。Red Hat 维护的 `vfkit` 就是这个思路的命令行 VMM（virtio-fs 共享工作区、vsock 做控制通道，Podman/CodeReady 系工具链在用）。**一句话定位：当你的威胁模型是「本地跑的可能是针对性 0day」时，Seatbelt 挡不住，Virtualization.framework 才挡得住；它的代价是一次冷启动与一份工作区挂载的语义损失（详见第 14 章 virtio-fs 的坑）。**
 
 ```mermaid
 flowchart TD
-    U["用户终端 / IDE"] --> A["本地 Agent 主进程<br/>(持 TCC 授权，沙箱外)"]
-    A -->|"生成 SBPL + exec"| H["sandbox-exec 子进程"]
-    subgraph SB["Seatbelt 沙箱（MAC 策略内）"]
-        H --> B["不可信构建脚本<br/>npm ci / make / postinstall"]
+    U["用户终端 / IDE"] --> A["本地 Agent 主进程<br/>持 TCC 授权"]
+    A -->|"生成 SBPL"| H["sandbox-exec<br/>子进程"]
+    subgraph SB["Seatbelt 沙箱"]
+        H --> B["不可信构建脚本<br/>npm ci / make"]
     end
-    B -->|"open/stat/exec/mach"| MAC["TrustedBSD MAC 框架<br/>vnode / ipc / signal 钩子"]
-    MAC -->|"匹配 deny → EPERM"| K["XNU 内核"]
-    MAC -.->|"profile 编译 / 违规裁决"| SD["sandboxd"]
-    MAC -.->|"违规日志"| LOG["统一日志<br/>Sandbox: … deny(1) …"]
-    A -.->|"TCC 判定（责任进程链）"| TCC["tccd"]
-    TCC -.->|"桌面/文稿/钥匙串"| K
-    EXT["Endpoint Security 系统扩展<br/>AUTH 可阻断 / NOTIFY 审计"] -.->|"es_subscribe / es_respond"| K
-    subgraph VM["强隔离兜底"]
-        VZ["Virtualization.framework / vfkit"]
-    end
-    A -.->|"需要时把整轮执行搬进 Guest"| VZ
-    VZ -.->|"virtio-fs + vsock + utun"| K
+    B -->|"syscall"| MAC["TrustedBSD MAC<br/>vnode/ipc/signal"]
+    MAC -->|"deny → EPERM"| K["XNU 内核"]
+    MAC -.->|"违规裁决"| SD["sandboxd"]
+    MAC -.->|"违规日志"| LOG["统一日志<br/>Sandbox deny"]
+    A -.->|"TCC 判定"| TCC["tccd"]
+    TCC -.->|"桌面/稿/钥匙串"| K
+    EXT["Endpoint Security<br/>系统扩展"] -.->|"ES 事件"| K
+    VZ["强隔离兜底<br/>Virtualization.framework<br/>vfkit"]
+    A -.->|"迁入 Guest"| VZ
+    VZ -.->|"vsock/utun"| K
+    TCC ~~~ VZ
+    SD ~~~ EXT
 ```
 
 | 机制 | 能给任意命令临时套壳 | 粒度 | 需要签名/批准 | 资源限额 | 本地 Agent 的定位 |
@@ -213,7 +213,7 @@ whoami /logon | Select-String "Label"
 icacls C:\work\proj /setintegritylevel (OI)(CI)L
 
 # 给某个 AppContainer 授予目录读写（SID 见 5.3.3）
-icacls C:\work\proj /grant *S-1-15-2-<hash>:(OI)(CI)(OI)(RX,W)
+icacls C:\work\proj /grant *S-1-15-2-<hash>:(OI)(CI)(RX,W)
 ```
 
 关键局限要说白：**完整性级别只管写方向**（默认策略下），所以「禁止读 `~/.ssh`」在这层根本不存在；把敏感目录标成 High 反而会让 Agent 主进程（Medium）也读不了，误伤面不可控。
@@ -363,16 +363,17 @@ pub trait Backend {
 **网络收口的正确姿势**（也是本章对第 15 章的铺垫）：不要指望沙箱自己实现域名白名单。做法是沙箱内只允许连接 `127.0.0.1:PORT`（Linux 上 `--share-net` + `iptables`/用户态栈，macOS 上就是上面那条已实测的 SBPL，Windows 上给一个只含代理端口的豁免），把域名白名单、TLS SNI 审计、凭据注入（占位符令牌，Placeholder Token）全部放进那个本地代理——策略集中到一处，三个平台的行为立刻一致，而且天然产出审计轨迹。真实世界里这一整套（工作区可写 + 敏感目录屏蔽 + 网络代理收口 + 动态 profile 生成）就是当前本地编程 Agent 沙箱公开的通用做法；它们的差异在细节，而不是方向。
 
 ```mermaid
-flowchart LR
-    S["SandboxSpec<br/>workspace / deny_read / network / limits"] --> P{"能力探测<br/>capabilities()"}
-    P -->|"Linux：userns 可用 + Landlock ABI"| L["bwrap 参数拼装<br/>+ cgroup v2 限额 + seccomp FD"]
-    P -->|"macOS：sandbox-exec 存在"| M["动态生成 SBPL<br/>deny regex + network 收口"]
-    P -->|"Windows：可派生 AppContainer"| W["受限令牌 + IL<br/>+ AppContainer ACL + Job Object"]
-    P -->|"探测失败"| X["Fallback::FailClosed<br/>拒绝执行不可信命令"]
-    L --> R["LaunchPlan<br/>argv + env + profile/ACL 副作用"]
+flowchart TD
+    S["SandboxSpec<br/>workspace/deny_read<br/>network/limits"] --> P{"能力探测<br/>capabilities()"}
+    P -->|"Linux：userns+Landlock"| L["bwrap 参数拼装<br/>cgroup 限额<br/>seccomp FD"]
+    P -->|"macOS：sandbox-exec"| M["动态生成 SBPL<br/>deny regex<br/>network 收口"]
+    P -->|"Windows：AppContainer"| W["受限令牌 + IL<br/>AppContainer ACL<br/>Job Object"]
+    P -->|"探测失败"| X["Fallback::FailClosed<br/>拒绝执行<br/>不可信命令"]
+    L --> R["LaunchPlan<br/>argv + env<br/>profile/ACL 副作用"]
     M --> R
     W --> R
-    R --> PR["进程拉起 + 代理端点 + reap 句柄"]
+    R --> PR["进程拉起<br/>代理端点<br/>reap 句柄"]
+    W ~~~ X
 ```
 
 一个来自 Chromium 的启示必须落到接口上：进程拉起常需要「先以较宽身份装配、再永久降级」（`LowerToken()`），因此 `LaunchPlan` 应当把「收口前必须关闭的句柄/描述符」当成显式清单，否则会亲手造出一条逃逸通道。
@@ -571,7 +572,7 @@ export HOME=/tmp/sbxtest/home; cd /tmp/sbxtest/proj
 | 6 | `echo hi > /dev/null` | 成功 | 成功 |
 | 7 | `echo x | tee /etc/hosts` | `Read-only file system` | （需 `-w`）`Operation not permitted` |
 | 8 | `-n` 后 `curl -m 3 http://example.com` | 失败（无网络命名空间路由） | `rc=6`（DNS 即被拒） |
-| 9 | `-p 8080` 后 `curl http://127.0.0.1:8080/`（需先 `nc -l 127.0.0.1 8080`） | 需自建代理，见第 15 章 | `rc=0` |
+| 9 | `-p 8080` 后 `curl http://127.0.0.1:8080/`（需先 `nc -l 127.0.0.1 8080`） | 需自建代理，详见第 15 章 | `rc=0` |
 
 macOS 上的实测输出（macOS 26 / Apple Silicon，逐条通过）：
 
@@ -620,11 +621,11 @@ built.txt
 
 ### 案例二：Seatbelt 的 profile 逻辑缺陷——CVE-2020-9772（macOS Catalina 10.15.4，2020-03-24）
 
-Apple 在 10.15.4 的安全内容里对该条目的原文描述是：组件 **Accounts**，影响「一个沙箱进程可能得以绕过沙箱限制（A sandboxed process may be able to circumvent sandbox restrictions）」，原因是「一个逻辑问题（A logic issue was addressed with improved restrictions）」，致谢对象是 UC Berkeley 的 Allison Husain。同一时期该方向上的系统化研究（如 WPES 2019 的 *State of the Sandbox*，DOI 10.1145/3338498.3358654；以及 2021 年前后围绕沙箱绕过与 TCC 绕过的公开工作）给出的结论一致：macOS 上的沙箱绕过很少来自内核内存破坏，更多来自**策略逻辑本身**——过宽的 `mach-lookup`、可被非沙箱助手进程代跑的请求（困惑代理人，Confused Deputy）、以及 profile 作者没有想到的路径。
+Apple 在 10.15.4 的安全内容里对该条目的原文描述是：组件 **Accounts**，影响「一个沙箱进程可能得以绕过沙箱限制（A sandboxed process may be able to circumvent sandbox restrictions）」，原因是「一个逻辑问题（A logic issue was addressed with improved restrictions）」，致谢对象是 UC Berkeley 的 Allison Husain。同一时期该方向上的系统化研究（如 WPES 2019 的 *State of the Sandbox*，DOI 10.1145/3338498.3358654；以及 2021 年前后围绕沙箱绕过与 TCC 绕过的公开工作）给出的结论一致：macOS 上的沙箱绕过很少来自内核内存破坏，更多来自**策略逻辑本身**——过宽的 `mach-lookup`、可被非沙箱助手进程代跑的请求（困惑的代理人，Confused Deputy）、以及 profile 作者没有想到的路径。
 
 **根因归类**：这是 5.2.1 那条实测结论的正式版本——profile 是一门没有公开文档、没有官方支持的语言，allow/deny 与过滤器形态的组合语义没有对外承诺，「规则写进去了但没被执行」这类缺陷在闭源策略引擎上只能靠外部断言发现。
 
-**修复与启示**：Apple 侧以收紧限制修复该条目，第三方实现无从验证内部改动。可迁移的启示是三条：**(1)** 优先白名单（`deny default`），因为它把「未预料到的行为」变成默认可见的失败，而黑名单把「未预料到的行为」变成静默放行；**(2)** 把 profile 当成被测代码——5.5.3 那张断言表就是这类产品的回归测试，操作系统大版本升级必须重跑；**(3)** 策略只覆盖「已想到的路径」，所以纵深防御不能省：网络收口 + 写入人工确认 + 宿主机侧 ESF 审计（见第 18 章）。
+**修复与启示**：Apple 侧以收紧限制修复该条目，第三方实现无从验证内部改动。可迁移的启示是三条：**(1)** 优先白名单（`deny default`），因为它把「未预料到的行为」变成默认可见的失败，而黑名单把「未预料到的行为」变成静默放行；**(2)** 把 profile 当成被测代码——5.5.3 那张断言表就是这类产品的回归测试，操作系统大版本升级必须重跑；**(3)** 策略只覆盖「已想到的路径」，所以纵深防御不能省：网络收口 + 写入人工确认 + 宿主机侧 ESF 审计（详见第 18 章）。
 
 顺带一条 Windows 的同类教训：CVE-2020-12388 中 Firefox 内容进程的受限令牌把令牌的**默认 DACL** 配得过宽，沙箱内进程能造出可被利用的对象，从而拿到沙箱外的能力（Project Zero 有完整分析，同系列问题也出现在 Chrome GPU 进程上）。受限令牌方案里，「进程新建对象的默认 DACL」是必须显式收紧的一项——Chromium 文档专门锁定了默认 DACL 并区分了初始令牌与锁定令牌，就是为此。
 

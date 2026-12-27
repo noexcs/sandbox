@@ -8,21 +8,22 @@
     "lineColor": "#4A5D75",
     "secondaryColor": "#F7F9FC",
     "tertiaryColor": "#E3EBF5",
-    "fontSize": "14px",
+    "fontSize": "15px",
     "edgeLabelBackground": "#FFFFFF",
     "clusterBkg": "#F8FAFC",
     "clusterBorder": "#94A3B8"
   },
   "flowchart": {
     "curve": "basis",
-    "padding": 14,
-    "nodeSpacing": 42,
-    "rankSpacing": 46,
+    "padding": 16,
+    "nodeSpacing": 50,
+    "rankSpacing": 58,
     "htmlLabels": false
   },
   "sequence": {
     "actorMargin": 40,
     "messageMargin": 32,
     "mirrorActors": false
-  }
+  },
+  "htmlLabels": false
 }

@@ -101,7 +101,7 @@ Intel 的路线是把「可信的那段代码」做成一个模块。第 8 章�
 
 **度量：MRTD + 4 个 RTMR。** TD 构建期，固件与镜像页通过 `TDH.MR.EXTEND` 累加，`TDH.MR.FINALIZE` 冻结成 **MRTD**（相当于 SEV 的 launch digest，也相当于 TPM 的 PCR[0] 位置）；运行期客户机用 `TDG.MR.RTMR.EXTEND` 扩展 **RTMR[0..3]**（GRUB/kernel/initrd/cmdline 分层落位，与第 9 章 UEFI 度量启动的思路一致）。报告路径分两段：客户机 `TDG.MR.REPORT` 得到 **TDREPORT**（CPU 硬件密钥 MAC，仅本地可信），再交给 Quoting Enclave（QE，一个跑在 SGX 里的飞地，通常由 Quote Generation Service 提供）转成 **TD Quote**——用平台 PCK 签名，证书链挂到 Intel SGX Root CA，验证还需 TCB info、QE identity、CRL 等 collateral。这段历史包袱值得记住：TDX 的签名基础设施**寄生在 SGX 上**，而 SGX 正是 10.5 节被打中的那个特性。
 
-Linux 侧时间线：TD 客户机驱动自 6.2 进入主线（`/dev/tdx-guest`，`TDX_CMD_GET_REPORT0`），Quote 生成接口 `TDX_CMD_GET_QUOTE` 在 6.6 补齐，而**主机侧 KVM 的 TDX 支持直到 Linux 6.16 才合入**——这解释了为什么 2024 年之前的机密 VM 产品几乎都跑在带外内核上。
+Linux 侧时间线：TD 客户机驱动自 6.2 进入主线（`/dev/tdx-guest`，`TDX_CMD_GET_REPORT0`），Quote 生成接口 `TDX_CMD_GET_QUOTE` 在 6.6 补齐，而**主机侧 KVM 的 TDX 支持直到 2025 年才合入主线（6.1x 代际，确切合入版本随发行版而异）**——这解释了为什么 2024 年之前的机密 VM 产品几乎都跑在带外内核上。
 
 ### 10.2.3 Arm CCA/RME：第四个世界 + 粒度保护表
 
@@ -127,30 +127,30 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 - **验证方补一手**：GPU 报告的参考度量（golden measurements）来自 NVIDIA 的 **RIM（Reference Integrity Manifest）服务**，证书链与吊销状态交给 NRAS（NVIDIA Remote Attestation Service）或本地 Verifier 库。注意「RIM」在 Arm（Realm Initial Measurement）与 NVIDIA（Reference Integrity Manifest）两处含义完全不同，读文档容易踩。
 
 ```mermaid
-flowchart LR
-    subgraph CVM["客户机私有内存（CPU TEE 边界内）"]
+flowchart TD
+    subgraph CVM["客户机私有内存（TEE 边界内）"]
         K["模型权重（明文）"]
-        DRV["开源 GPU 内核模块<br/>+ SPDM 会话密钥"]
+        DRV["GPU 驱动<br/>+ SPDM 会话密钥"]
         RTMR["RTMR / 度量寄存器"]
     end
-    subgraph SHARED["宿主机可见的共享内存"]
-        BB["加密跳板缓冲区<br/>（密文 + virtqueue 环）"]
+    subgraph SHARED["宿主机可见共享内存"]
+        BB["加密跳板缓冲区<br/>密文 + virtqueue 环"]
     end
     subgraph GPU["H100（GPU 安全边界内）"]
-        SEC["GPU 安全逻辑<br/>度量 + x509 设备证书"]
+        SEC["GPU 安全逻辑<br/>度量 + 设备证书"]
         VRAM["HBM 显存（明文）"]
     end
     HOST["宿主机 root / VMM<br/>（假定攻击者）"]
-    VER["验证方 + 策略引擎<br/>RIM 参考值 / 证书链 / TCB"]
+    VER["验证方 + 策略引擎<br/>RIM/证书链/TCB"]
 
     K -->|「驱动加密后再出边界」| BB
-    BB -->|「DMA + PCIe IDE 链路加密」| SEC
+    BB -->|「DMA + PCIe IDE」| SEC
     SEC -->|「入卡解密」| VRAM
     DRV -.->|「SPDM 双向认证」| SEC
     SEC -.->|「设备度量报告」| RTMR
     RTMR -.->|「签名报告 + 证据」| VER
     VER -.->|「验证通过才释放密钥」| DRV
-    HOST -.->|「看得见：密文、DMA 时序、页访问模式<br/>看不到：明文、权重」| BB
+    HOST -.->|「看得见密文/DMA<br/>看不到明文权重」| BB
 ```
 
 必须同时记住这套方案的**坦承边界**：显存自身不加密（封装内探针不在范围内）；多卡 NVLink 域内是明文，机密域等于一个 NVLink 分区；宿主机始终看得见传输的**大小与时序**（元数据侧信道）。NVIDIA 官方博客在并发 1–16 的推理测试里报告 CC-on 保留了 CC-off 输出吞吐的 96.1–98.2%——数字真实，但条件是「大 batch、计算密集」；换成交互式低并发、频繁小对象 H2D/D2H 的 Agent 负载，第三方复现的开销能到两位数百分比。选型时不要抄百分比，要抄它的条件。
@@ -165,7 +165,7 @@ flowchart LR
 | 度量寄存器 | 启动度量（launch digest，SHA-384 GCTX） | MRTD + RTMR[0..3] | RIM（槽 0）+ REM[1..4] |
 | 报告签名者 | VCEK（芯片 ID + TCB 派生），ARK→ASK→VCEK | TDREPORT（CPU MAC）→ QE 签 Quote（PCK 链） | RMM 出 EAT/CBOR token，平台密钥背书 |
 | 参考值/证书服务 | AMD KDS | Intel SGX PCK CRL / TCB info / QE identity（DCAP） | 厂商平台验证密钥 + Arm token profile |
-| 主机内核门槛 | KVM 支持 Linux 6.11 | KVM 支持 Linux 6.16 | TF-A/TF-RMM + 宿主机内核 6.x |
+| 主机内核门槛 | KVM 支持 Linux 6.11 | KVM 支持 Linux 6.1x（2025） | TF-A/TF-RMM + 宿主机内核 6.x |
 | 心智模型 | 「给 VM 一张硬件房产证」 | 「把 hypervisor 换成可度量的模块」 | 「给物理内存加世界标签」 |
 
 ## 10.3 远程证明与机密容器
@@ -454,7 +454,7 @@ attester-verify --evidence evidence.json \
 
 ### 10.4.6 有硬件时：真机对拍与共享窗口观测
 
-以下命令需要对应 CPU/固件（EPYC Milan+，或 Sapphire Rapids+ 且主机内核 ≥ 6.11/6.16），且**必须由有 root 的运维在专用机器上执行**——这里的讽刺是：跑机密计算实验的前提，是先完全信任这台宿主机。
+以下命令需要对应 CPU/固件（EPYC Milan+，或 Sapphire Rapids+ 且主机内核达到相应门槛：AMD 线 ≥6.11，Intel TDX 线为 2025 年后的发行版内核），且**必须由有 root 的运维在专用机器上执行**——这里的讽刺是：跑机密计算实验的前提，是先完全信任这台宿主机。
 
 ```bash
 # SEV-SNP：QEMU 起客户机，并把离线算出的度量当作验收基线（示意，参数随 QEMU 版本变化）
@@ -528,7 +528,7 @@ cat /sys/kernel/debug/swiotlb/io_tlb_used /sys/kernel/debug/swiotlb/io_tlb_nslab
 ## 本章小结
 
 - **信任模型反转是本章的根本变化**：攻击者集合加入了宿主机 root 与 VMM，密钥必须来自片上信任根，宿主机软件移出信任基；前九章的机制不作废，而是整体搬进客户机内部继续工作。
-- **三家三种哲学**：AMD 用 RMP 逐页反查（房产证模型，完整性最强，KVM 6.11）；Intel 把可信逻辑做成 SEAM 里的 TDX 模块 + 私有 KeyID（模块模型，1.0 以机密性为主，主机侧 6.16）；Arm 用 PAS 标签 + GPT/GPC 硬拦截（世界标签模型）。机密 GPU 是 SPDM 认证 + IDE/跳板缓冲区 + 度量并入 CPU 报告的拼接信任链。
+- **三家三种哲学**：AMD 用 RMP 逐页反查（房产证模型，完整性最强，KVM 6.11）；Intel 把可信逻辑做成 SEAM 里的 TDX 模块 + 私有 KeyID（模块模型，1.0 以机密性为主，主机侧支持 2025 年才进主线）；Arm 用 PAS 标签 + GPT/GPC 硬拦截（世界标签模型）。机密 GPU 是 SPDM 认证 + IDE/跳板缓冲区 + 度量并入 CPU 报告的拼接信任链。
 - **共享窗口是设计后果，不是 bug**：C-bit 清零页、virtqueue、`swiotlb` 池对宿主机永远是明文且可篡改；机密性靠「出边界前已加密」，完整性靠「Guest 侧一律校验」。
 - **启动度量 = 逐页 SHA-384 串联，且 GPA 被绑进摘要**：10.4 节在无机密硬件的开发机上算出了与工具逐位一致的值，并看到「换 GPA 变」「命令行改一个词变」「vCPU 数变」。
 - **验证三件事缺一不可**：签名链有效、度量等于参考值、策略（TCB 下限 + nonce 新鲜性 + 属性位）达标；缺第二段等于把别人的合法报告当通行证，缺第三段等于把过期微码的机器放进生产。
@@ -544,5 +544,5 @@ cat /sys/kernel/debug/swiotlb/io_tlb_used /sys/kernel/debug/swiotlb/io_tlb_nslab
 - **Arm *Realm Management Monitor Specification*（DEN0137）+ RME 固件接口文档**：RIM/REM 度量槽、RMI/RSI 调用集、`RMI_GRANULE_DELEGATE` 与 GPT/GPF；再配 draft-ffm-rats-cca-token 看 token profile。
 - **NVIDIA *Confidential Compute on NVIDIA Hopper H100* 白皮书（WP-11459）**：SPDM 会话建立、IDE 与加密跳板缓冲区、加密通路吞吐上限；想读顺一些可先看 ACM Queue 的 *Creating the First Confidential GPUs*（2023）。
 - **Murdock, Garcia, Oswald, Van Bulck, Gruss, Piessens, *Plundervolt: Software-based Fault Injection Attacks against Intel SGX*, IEEE S&P 2020**：故障注入如何静默改变飞地内密码运算，以及为何只能靠取消接口来修。
-- **Schwarz, Schwarzl, Schwartz, Gruss, *Load Value Injection*, IEEE S&P 2020（CVE-2020-0551）**：跨 enclave 边界的 L1 值注入，最好的「隔离语义 vs. 微架构现实」教材。RATS 参考模型见 RFC 9334。
+- **Van Bulck, Minkin, Moghimi, Schwarz, Lipp 等, *Load Value Injection*, IEEE S&P 2020（CVE-2020-0551）**：跨 enclave 边界的 L1 值注入，最好的「隔离语义 vs. 微架构现实」教材。RATS 参考模型见 RFC 9334。
 - **`virtee/sev-snp-measure` 源码**（`gctx.py` 仅百来行）与 **confidential-containers/guest-components**（attestation-agent、confidential-data-hub、image-rs）：前者是本章 Lab 的参照实现，后者是机密容器流水线的真实代码；配 confidentialcontainers.org 文档看组件边界。

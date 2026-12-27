@@ -65,6 +65,55 @@ def render_mermaid_svg(code: str, ctx: str) -> Path:
     return svg_path
 
 
+FENCE_RE = re.compile(r"^(```[^\n`]*)\n(.*?)\n```", re.DOTALL | re.MULTILINE)
+MAX_CODE_W = 74
+
+
+def _wrap_line(line: str) -> list[str]:
+    """按空白软折行；单个超长 token 硬切。返回的行均 <= MAX_CODE_W。"""
+    if len(line) <= MAX_CODE_W:
+        return [line]
+    indent = line[: len(line) - len(line.lstrip())]
+    cont_indent = indent + "    "
+    room0 = max(8, MAX_CODE_W - len(indent))
+    room1 = max(8, MAX_CODE_W - len(cont_indent))
+    segments: list[str] = []          # 每段是一行内容（不含前缀）
+    cur = ""
+    for tok in line.split():
+        while len(tok) > room1:       # 超长 token：先填满当前行，再硬切
+            if cur:
+                segments.append(cur)
+                cur = ""
+            segments.append(tok[:room1])
+            tok = tok[room1:]
+        room = room1 if segments else room0
+        if cur and len(cur) + 1 + len(tok) > room:
+            segments.append(cur)
+            cur = tok
+        else:
+            cur = (cur + " " + tok) if cur else tok
+    if cur:
+        segments.append(cur)
+    return [indent + segments[0]] + [cont_indent + s for s in segments[1:]]
+
+
+def _reflow_code_blocks(text: str) -> str:
+    def _fix(m):
+        fence, body = m.group(1), m.group(2)
+        if "{=typst}" in fence:  # raw typst 注入块不动
+            return m.group(0)
+        lines = body.split("\n")
+        out = []
+        for ln in lines:
+            if "\x01" in ln or len(ln) <= MAX_CODE_W:  # 保护行内代码占位
+                out.append(ln)
+                continue
+            out.extend(_wrap_line(ln))
+        return f"{fence}\n" + "\n".join(out) + "\n```"
+
+    return FENCE_RE.sub(_fix, text)
+
+
 def preprocess_markdown(md_path: Path) -> Path:
     text = md_path.read_text(encoding="utf-8")
 
@@ -101,19 +150,34 @@ def preprocess_markdown(md_path: Path) -> Path:
 
     text = CALLOUT_RE.sub(_replace_callout, text)
 
-    # 3. 裸美元符号防误触发公式：非成对 `$` 转义
-    def _escape_lone_dollar(m):
-        return "\\$"
-    # 先保护合法公式段（$...$ / $$...$$），再处理剩余 $
-    placeholders = []
-    def _protect(m):
-        placeholders.append(m.group(0))
-        return f"\x00MATH{len(placeholders)-1}\x00"
-    protected = re.sub(r"\$\$.+?\$\$|\$[^$\n]+?\$", _protect, text, flags=re.DOTALL)
-    protected = re.sub(r"\$(?![0-9])", _escape_lone_dollar, protected)
-    for i, ph in enumerate(placeholders):
-        protected = protected.replace(f"\x00MATH{i}\x00", ph)
-    text = protected
+    # 3. 裸美元符号防误触发公式：仅转义「代码之外」的 $（代码块/行内代码原样保留）
+    def _escape_outside_code(seg: str) -> str:
+        spans: list[str] = []
+
+        def prot(rx: str, s: str) -> str:
+            def _p(m):
+                spans.append(m.group(0))
+                return f"\x01{len(spans)-1}\x01"
+            return re.sub(rx, _p, s, flags=re.DOTALL)
+
+        s = prot(r"`[^`\n]+`", seg)                      # 行内代码
+        s = prot(r"\$\$.+?\$\$|\$[^$\s][^$\n]*?\$", s)   # 合法公式对
+        s = re.sub(r"\$", r"\\$", s)
+        for j in range(len(spans) - 1, -1, -1):
+            s = s.replace(f"\x01{j}\x01", spans[j])
+        return s
+
+    parts = re.split(r"(^|\n)(```.*?\n(?:.*?\n)*?```)", text, flags=re.DOTALL)
+    out_parts = []
+    for k, part in enumerate(parts):
+        if part.startswith("```"):
+            out_parts.append(part)  # 围栏代码块整体跳过
+        else:
+            out_parts.append(_escape_outside_code(part))
+    text = "".join(out_parts)
+
+    # 4. 代码块按 74 字符上限预折行（出版排版标准，杜绝 Typst 软换行悬挂出框）
+    text = _reflow_code_blocks(text)
 
     out_md = BUILD_DIR / "preprocessed" / md_path.name
     out_md.parent.mkdir(parents=True, exist_ok=True)

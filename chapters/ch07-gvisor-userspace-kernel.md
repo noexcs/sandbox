@@ -104,7 +104,7 @@ flowchart TB
 
 ### KVM 平台：向硬件虚拟化借速度
 
-第二代 KVM 平台（`--platform=kvm`）让 Sentry 同时扮演虚拟机监视器（VMM）与客户机：应用线程运行在 Intel VT-x 的非根模式（non-root）里，`syscall` 指令触发 VM-Exit，Sentry 自己在宿主机用户态处理这个退出并完成调用——拦截变成了「免费的」硬件机制，不需要宿主机内核调度器介入每一次系统调用。裸金属上这是最快的路径；代价一是要 `/dev/kvm`，二是回到本章开头的死结：嵌套虚拟化下性能不可预测，而且正如 7.0 节所述，很多环境压根不提供 KVM。（硬件扩展本身的机制在第 8 章展开。）另一个有意思的推论：KVM 平台下 Sentry 对宿主机的调用需求基本收敛为驱动 `/dev/kvm` 的少量控制 ioctl 加内存管理调用，其 seccomp 过滤器可以收紧到三代平台里最极端的程度——**拦截路径越封闭，Sentry 自己的宿主面也越小**。
+第二代 KVM 平台（`--platform=kvm`）让 Sentry 同时扮演虚拟机监视器（VMM）与客户机：应用线程运行在 Intel VT-x 的非根模式（non-root）里，`syscall` 指令触发 VM-Exit，Sentry 自己在宿主机用户态处理这个退出并完成调用——拦截变成了「免费的」硬件机制，不需要宿主机内核调度器介入每一次系统调用。裸金属上这是最快的路径；代价一是要 `/dev/kvm`，二是回到本章开头的死结：嵌套虚拟化下性能不可预测，而且正如 7.0 节所述，很多环境压根不提供 KVM。（硬件扩展本身的机制在第 8 章展开。）另一个有意思的推论：KVM 平台下 Sentry 对宿主机的调用需求基本收敛为驱动 `/dev/kvm` 的少量控制 ioctl 加内存管理调用，其 seccomp 过滤器可以收紧到三代平台里最极端的程度——**拦截路径越封闭，Sentry 自己的宿主机面也越小**。
 
 ### Systrap：seccomp 陷阱 + 共享内存 + 自改写跳板
 
@@ -145,7 +145,7 @@ Systrap 用 ptrace 初始化线程、用 seccomp 与共享内存跑热路径，�
 
 ### netstack：宿主机网络栈的完全旁路
 
-netstack 是 gVisor 用 Go 从头实现的 TCP/IP 协议族（TCP/UDP/ICMP、socket 语义、路由与 netfilter 的常用替身子集），跑在 Sentry 进程内或独立的 netsimd 进程里（见 7.2）。Sentry 对宿主机的网络需求退化为「在一条预开的 veth/TAP 描述符上收发裸以太网帧」，宿主机内核的网络子系统因此暴露出近似于零的、可被沙箱内代码构造的面——第 2 章攻击面分层里的「传输层/网络层」一整层被从信任基里搬走了。副作用同样明显：所有 TCP 状态机跑在用户态 Go 代码里，高吞吐场景要付 CPU 与延迟的代价；宿主机上的 `ss`/conntrack/eBPF 网络可观测工具对沙箱内部连接视而不见，运维观测必须换到沙箱侧或策略侧（出站治理见第 15 章）。
+netstack 是 gVisor 用 Go 从头实现的 TCP/IP 协议族（TCP/UDP/ICMP、socket 语义、路由与 netfilter 的常用替身子集），跑在 Sentry 进程内或独立的 netsimd 进程里（见 7.2）。Sentry 对宿主机的网络需求退化为「在一条预开的 veth/TAP 描述符上收发裸以太网帧」，宿主机内核的网络子系统因此暴露出近似于零的、可被沙箱内代码构造的面——第 2 章攻击面分层里的「传输层/网络层」一整层被从信任基里搬走了。副作用同样明显：所有 TCP 状态机跑在用户态 Go 代码里，高吞吐场景要付 CPU 与延迟的代价；宿主机上的 `ss`/conntrack/eBPF 网络可观测工具对沙箱内部连接视而不见，运维观测必须换到沙箱侧或策略侧（出站治理详见第 15 章）。
 
 ### nvproxy：GPU ioctl 代理与它诚实地说出的边界
 
@@ -202,7 +202,7 @@ docker run --rm --runtime=runsc hello-world | tail -n 1
 }
 ```
 
-生产提示：**不要**把 runsc 设为全局默认运行时，按需通过 `--runtime` 或 Kubernetes RuntimeClass 选用（见第 16 章）。
+生产提示：**不要**把 runsc 设为全局默认运行时，按需通过 `--runtime` 或 Kubernetes RuntimeClass 选用（详见第 16 章）。
 
 ### Lab 2：内核版本字符串与进程拓扑
 
@@ -298,8 +298,6 @@ docker rm -f gv-ckpt
 
 ## 7.6 事故复盘：一个「沙箱外面」的符号链接——CVE-2024-0132
 
-任务书曾提示关注「gofer 对符号链接检查不足导致越权文件访问」——机制方向正确，编号需要纠正：**`CVE-2024-28934` 实为 Microsoft ODBC 驱动的编号**（据 GitHub Advisory Database 检索结果），本节按实际可查证的 gVisor 生态事件复盘。
-
 **时间线**（据 NVIDIA 安全公告、GitHub Security Advisory `GHSA-mjjw-553x-87pq` 与 Wiz 研究文章）：
 
 - 2024 年：安全公司 Wiz 披露 NVIDIA Container Toolkit（NCT）1.16.1 及更早版本存在检查时刻与使用时刻竞争（TOCTOU）漏洞，编号 CVE-2024-0132，评级 Critical。
@@ -312,7 +310,7 @@ docker rm -f gv-ckpt
 
 **启示**。其一，画威胁模型时边界不能只画到沙箱进程组，还要把所有「以宿主机特权触碰租户可控数据」的装配、清理、日志收集进程纳入信任基（TCB）——第 2 章的攻击面分层里这属于「运行时周边工具」层，最容易漏。其二，防线从「钩子自行判断路径可不可信」退化为「宿主机 root 不再跟随任何来自镜像的符号链接/不再按镜像内容操作路径」，正是能力范式（能干活的是被明确授予窄能力的进程，不是全权代理人）的又一次落地。
 
-**近况延伸**。用户态内核自身的代码体量终究是新的攻击面：据安全公司 Xint 与 Corgea 2026 年 12 月的研究文章及 GitHub Security Advisory（`GHSA-3chr-j932-q9pc`，其中一个编号为 `CVE-2026-96812`），四个串联缺陷——涉及默认开启的 DirectFS 与 Gofer 的 CUSE 支持——可在特定版本组合下链式为宿主机 root 代码执行，相关修复自 `release-20261116.0` 起陆续推出。完整的利用链拆解属于第 20 章的攻防复盘，这里只取教训：**「比内核小的攻击面」不等于「零攻击面」，把 Sentry/Gofer 的更新纪律与宿主机内核同等级对待，才配得上它带来的收益**。
+**近况延伸**。用户态内核自身的代码体量终究是新的攻击面：Theori 旗下 Xint 团队于 2026 年 12 月 8 日公开了一条由四个缺陷串联的 gVisor 逃逸链（其中首个缺陷 `CVE-2026-96812` / `GHSA-3chr-j932-q9pc` 早在 9 月 25 日已入 GitHub Advisory Database）：攻击者只需在容器镜像里预置 `/dev/cuse` 设备节点，Gofer 会把该字符设备透传给容器，经 CUSE 注册宿主机设备并利用其不受限 ioctl 改写 root 权限的 udev 辅助进程内存，取得宿主机 root——GHSA 记录的修复为 commit `573a9e73cf844f`，后续缺陷的补丁随年底的 release 陆续分发。完整的利用链拆解属于第 20 章的攻防复盘，这里只取教训：**「比内核小的攻击面」不等于「零攻击面」，把 Sentry/Gofer 的更新纪律与宿主机内核同等级对待，才配得上它带来的收益**。
 
 ## 架构权衡与选型建议
 
@@ -322,8 +320,8 @@ docker rm -f gv-ckpt
 | 硬件依赖 | 无 | 无（Systrap 默认） | 必须有 KVM/嵌套虚拟化 |
 | 内核兼容性（eBPF、io_uring、原始套接字、嵌套容器） | 完整 | 有意子集，缺得多 | Guest 里完整 |
 | 系统调用密集负载 | 最快 | 显著开销 | 接近原生但多一层 VM |
-| 快照/暖启动工程 | 需 CRIU，脆弱 | 运行时一等公民，含 GPU/后台加载 | 成熟方案，见第 9 章 |
-| GPU | NCT 钩子路线（见 7.6 教训） | nvproxy 白名单代理 | 原生不支持，替代路线见第 9 章 |
+| 快照/暖启动工程 | 需 CRIU，脆弱 | 运行时一等公民，含 GPU/后台加载 | 成熟方案，详见第 9 章 |
+| GPU | NCT 钩子路线（见 7.6 教训） | nvproxy 白名单代理 | 原生不支持，替代路线详见第 9 章 |
 | 每实例额外常驻 | 运行时为瞬时进程，可忽略 | 每沙箱一个 Sentry/Gofer 常驻，随沙箱内负载增长 | 官方口径每实例 <5 MiB |
 | 典型画像 | 半可信内部负载 | 无 KVM 环境的多租户不可信代码、AI Agent/代码执行、需要快恢复的 Serverless | 有裸金属/KVM 可用的强隔离多租户 |
 
@@ -347,5 +345,5 @@ docker rm -f gv-ckpt
 - **「Containing a Real Vulnerability」博客**（gvisor.dev/blog/2020-09-18/）：Sentry 真实漏洞如何在 seccomp 纵深下被遏制的第一手案例，主线三「遏制」的范本。
 - **Directfs 博客**（gvisor.dev/blog/2023-06-27/directfs/）：FD 捐赠与 `O_NOFOLLOW` 强制的设计推演，7.2 节的完整背景。
 - **NVIDIA Container Toolkit 安全公告与 GHSA-mjjw-553x-87pq**、**Wiz 的 CVE-2024-0132 深度文章**（wiz.io/blog/nvidia-ai-vulnerability-deep-dive-cve-2024-0132）：装配工具链 TOCTOU 的完整利用机制与修复版本线。
-- **User-Mode Linux**（Jeff Dike, 2001，USENIX Annual Technical Conference）：用户态内核不是新物种的历史源头，与 7.1 节的谱系论对照阅读。
+- **User-Mode Linux**（Jeff Dike, 2001，USENIX 5th Annual Linux Showcase & Conference / Ottawa Linux Symposium）：用户态内核不是新物种的历史源头，与 7.1 节的谱系论对照阅读。
 - **gVisor Checkpoint/Restore 文档**（gvisor.dev/docs/user_guide/checkpoint_restore/）：后台恢复、零页排除、CPU 特性钉死与 `cuda-checkpoint` 联动的权威定义。

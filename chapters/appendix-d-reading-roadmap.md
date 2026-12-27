@@ -11,14 +11,12 @@
 | 1975 | 🔁 *The Protection of Information in Computer Systems*（Saltzer & Schroeder） | 八大设计原则：经济机制、全中介、最小权限、开放设计、最小特权心理……逐条对应到今天 | 1、5、15 |
 | 1988 | 🔁 *The Confused Deputy*（Norm Hardy） | 权限混淆的精确构造与「capability 传递」解药；理解 MCP/代理鉴权必读 | 1、13、15 |
 | 1993 | *Efficient Software-Based Fault Isolation*（Wahbe, Lucco, Anderson, Graham） | SFI 原始思想：指令重写 + 地址掩码；今天 Wasm/V8/NaCl 的祖先 | 11、13 |
-| 2000 | *The Sorcerer's Apprentice*（Halderman 等） | 环境权限（ambient authority）在计划任务中的失控——Ambient 危害的经典 | 1、15 |
+| 2005 | *The Sorcerer's Apprentice*（Halderman 等，IEEE Security & Privacy Magazine） | 环境权限（ambient authority）在计划任务中的失控——Ambient 危害的经典 | 1、15 |
 | 2006 | 🔁 *Robust Composition: Towards a Unified Approach to Access Control and Concurrency Control*（Mark S. Miller，博士论文） | POLA 的完整论证、E 语言能力模型、与「对象能力」的严格定义 | 1、13 |
-| 2014 | 🔁 *Firecracker: Lightweight Virtualization for Serverless Applications*（Agache 等，NSDI 2020） | MicroVM 设计目标、jailer 纵深、冷启动/密度数据口径 | 8、9 |
+| 2009 | *seL4: Formal Verification of an OS Kernel*（Klein 等，SOSP 2009） | 机器可检验的功能正确性证明；验证成本与「假设边界」（2010 CACM 为综述版） | 21 |
 | 2017 | *Hyperkernel: Push-Button Verification of an OS Kernel*（Nelson 等，SOSP） | 复用 x86 硬件隔离 + SMT 一键验证的极简内核，小 TCB 验证模板 | 21 |
+| 2020 | 🔁 *Firecracker: Lightweight Virtualization for Serverless Applications*（Agache 等，NSDI 2020） | MicroVM 设计目标、jailer 纵深、冷启动/密度数据口径 | 8、9 |
 | 2021 | *Доверяй, но проверяй: SFI Safety for Native-Compiled Wasm*（VeriWasm，Johnson 等，NDSS） | 对编译后的 Wasm 原生二进制出具 SFI 隔离证明，Fastly 生产部署 | 21 |
-| 2014 | *seL4: Formal Verification of an OS Kernel*（Klein 等，前身 2009） | 机器可检验的功能正确性证明；验证成本与「假设边界」 | 21 |
-
-> seL4 首证论文为 2009 *seL4: Formal Verification of an OS Kernel*（OSDI）；2014 CACM 为综述版，按兴趣选一。
 
 ## D.2 系统实现类论文（读懂一个家族）
 
@@ -28,7 +26,7 @@
 - **Chromium**：Chromium Security 设计文档（Sandbox Design、Site Isolation、V8 Sandbox 系列 blog）。读「目标进程零权限 + Broker 中介 + IPC 强类型」。→ 第 11 章
 - **V8**：V8 Security blog《Sandboxing in V8 and beyond》《On "danger V8"》。读 V8 Sandbox 如何把引擎 RCE 降级为受限读写。→ 第 12 章
 - **CHERI**：*CHERI: A Hybrid Capability-Enhanced Processor Architecture*（ISCA 2013）+ Morello 平台文档。→ 第 21 章
-- **侧信道**：*Spectre Attacks*（Kocher 等）、*Meltdown*（Lipp 等）、*L1TF/Foreshadow*、*Downfall*（Schwarz 等，2021）。各读 threat model 与缓解章节。→ 第 20 章
+- **侧信道**：*Spectre Attacks*（Kocher 等）、*Meltdown*（Lipp 等）、*L1TF/Foreshadow*、*Downfall*（Moghimi 等，USENIX Security 2023）。各读 threat model 与缓解章节。→ 第 20 章
 
 ## D.3 核心规范（工程必读）
 
@@ -57,7 +55,7 @@
 
 ## D.5 AI 时代新威胁（持续跟踪，时效性强）
 
-- OWASP *Top 10 for LLM Applications*（尤其 LLM01 提示注入、LLM08 逃逸类）。
+- OWASP *Top 10 for LLM Applications*（尤其 LLM01 提示注入、LLM06 过度代理——2023 版编号 LLM08）。
 - Simon Willison 关于 **Prompt Injection** 与「**lethal trifecta**（私有数据 + 不可信内容 + 对外通信通道）」的系列文章。→ 第 2、15、20 章
 - OpenAI《**Codex** 长任务 / 沙箱逃逸》与 Anthropic《Claude Code 沙箱》类**官方博客**（逃逸与隔离实践一手来源）。→ 第 17、20 章
 - 恶意 **MCP server / 工具生态** 安全研究报告（供应链 + 间接注入）。→ 第 2、13、20 章

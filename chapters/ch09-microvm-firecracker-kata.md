@@ -29,11 +29,11 @@ Firecracker 用 Rust 实现，约 5 万行代码（含测试与自动生成的�
 | 串口（16550 UART） | 模拟，约 250 行 | 客户机控制台，`console=ttyS0` |
 | i8042 键盘控制器 | 部分模拟，不足 50 行 | 只保留一个用途：响应 guest 的复位写入 |
 | `virtio-net` | 半虚拟化，`virtio-mmio` 传输 | 后端是宿主机 TAP 设备，内置令牌桶限速器 |
-| `virtio-block` | 半虚拟化 | 后端直接落到宿主内核的文件/块设备，内置 IOPS 与带宽限速 |
+| `virtio-block` | 半虚拟化 | 后端直接落到宿主机内核的文件/块设备，内置 IOPS 与带宽限速 |
 | `virtio-vsock` | 半虚拟化 | 宿主机 AF_UNIX 与客户机 AF_VSOCK 的双向映射，9.5 实验主角 |
 | `virtio-balloon` | 半虚拟化 | 宿主机回收客户机空闲内存，支撑高密度超卖 |
 | `virtio-rng` | 半虚拟化，v1.4.0（2023-07）起可选 | 熵设备，向 guest 内核注熵，见 `/entropy` API |
-| MMDS | 模拟的元数据服务 | 应答 169.254.169.254 的链路本地请求，避免 guest 访问真实 IMDS（凭证代理见第 15 章） |
+| MMDS | 模拟的元数据服务 | 应答 169.254.169.254 的链路本地请求，避免 guest 访问真实 IMDS（凭证代理详见第 15 章） |
 
 同样重要的是**没有**的东西：没有 BIOS/UEFI，不引导任意内核（只支持直接加载 Linux 内核镜像）；长期没有 PCI——2025-08 发布的 v1.13.0 才引入 `--enable-pci` 启动开关，把 virtio 设备从默认的 MMIO 传输换成 virtio-pci 传输以换取更高 I/O 吞吐，这是「可选打开的传输层」，依然没有 BIOS/UEFI、没有通用 PCI 拓扑，也不提供物理设备直通；没有 USB、声卡、显卡；没有 9p/virtio-fs 文件系统直通（存储只暴露块设备——论文的理由很直白：文件系统实现庞大而复杂，只给块 I/O 能把宿主机内核的暴露面挡在文件系统层之外）。
 
@@ -47,7 +47,7 @@ Firecracker 用 Rust 实现，约 5 万行代码（含测试与自动生成的�
 
 运行期结构上，每个 Firecracker 进程内有三类线程：**API 线程**（处理 Unix socket 上的 REST 请求）、**单个 VMM 线程**（epoll 事件循环串行模拟所有设备——单线程设备模型既是复杂度约束也是快照可串行化的前提）、以及**每个 vCPU 一个线程**，阻塞在 `KVM_RUN`（第 8 章）。内存路径上，客户机地址空间是一次性 mmap 的匿名内存经 `KVM_SET_USER_MEMORY_REGION` 注册而来，页按需落入；论文时代团队还在评估把内存分配与内核装载挪进配置阶段、让启动路径只剩最后一步。这也是为什么「做全量快照」反而昂贵：文档明确说明全量快照会把全部客户机内存 fault-in 后写盘，取快照是写路径重、恢复是读路径轻（快照机制本身见 9.4）。
 
-顺带一提性能的另一面：极简不是免费的。论文实测（EC2 m5d.metal，2020）当时版本的 `virtio-block` 串行处理 I/O、不实现 flush-to-disk，4 kB 随机读约 13 000 IOPS，距裸盘 340 000 IOPS 有量级差距；网络约 15 Gb/s 单流。十年后的今天吞吐已有大幅改善，但「够用即可」的取舍没有变。
+顺带一提性能的另一面：极简不是免费的。论文实测（EC2 m5d.metal，2020）当时版本的 `virtio-block` 串行处理 I/O、不实现 flush-to-disk，4 kB 随机读约 13 000 IOPS，距裸盘 340 000 IOPS 有量级差距；网络约 15 Gb/s 单流。六年后的今天吞吐已有大幅改善，但「够用即可」的取舍没有变。
 
 ### 9.1.3 jailer：给看门人上锁
 
@@ -59,37 +59,36 @@ jailer 的操作序列本身就是一份 Linux 进程加固教程，每一步都
 2. `setrlimit(2)` 设定资源上限（未显式指定时 `no-file` 默认压到 2048）；
 3. 创建 cgroup 子目录并写入本进程 PID——jailer 同时支持 cgroup v1 与 v2（`--cgroup-version`），并可用 `--parent-cgroup` 把 VM 挂进自定义层级；
 4. `unshare(2)` 进入新挂载命名空间，将全部挂载点设为私有后 bind-mount 监狱根目录，`pivot_root(2)` 切换根，`umount2(2, MNT_DETACH)` 卸载旧根，最后再 `chroot(2)` 加固一道；
-5. `mknod(2)` 在 jail 内重建 `/dev/kvm` 与 `/dev/net/tun` 字符设备，`chown(2)` 给目标 uid/gid——这是 jail 内进程能接触宿主内核的**全部**设备入口；
+5. `mknod(2)` 在 jail 内重建 `/dev/kvm` 与 `/dev/net/tun` 字符设备，`chown(2)` 给目标 uid/gid——这是 jail 内进程能接触宿主机内核的**全部**设备入口；
 6. 可选 `setns(2)` 加入指定网络命名空间（`--netns`）；可选 `--daemonize` 调 `setsid(2)` 脱离终端；可选 `--new-pid-ns` 用 `clone(2, CLONE_NEWPID)` 让 Firecracker 成为新 PID 命名空间的 init(1)；
 7. `setuid(2)`/`setgid(2)` 丢弃特权，最后 `execve(2)` 出 Firecracker。
 
-seccomp 过滤器则由 Firecracker 进程自己在启动时按线程角色加载。注意威胁模型的诚实声明：jailer 的输入（`--exec-file`、`--netns` 等路径）全部被视为可信，**执行 jailer 的运维方在信任基（Trusted Computing Base, TCB）之内**——jailer 防的是 guest 方向的逃逸，不防宿主上的恶意调度器。
+seccomp 过滤器则由 Firecracker 进程自己在启动时按线程角色加载。注意威胁模型的诚实声明：jailer 的输入（`--exec-file`、`--netns` 等路径）全部被视为可信，**执行 jailer 的运维方在信任基（Trusted Computing Base, TCB）之内**——jailer 防的是 guest 方向的逃逸，不防宿主机上的恶意调度器。
 
 ```mermaid
 flowchart TB
     subgraph guest["microVM（客户机）"]
         WK["不可信工作负载"] --> GK["独立客户机内核"]
     end
-    subgraph fc["Firecracker 进程（jailer 已加固）"]
+    subgraph fc["Firecracker 进程<br/>（jailer 已加固）"]
         API["API 线程<br/>Unix socket REST"]
-        VMMT["VMM 线程<br/>epoll 设备模拟：virtio-mmio / 串口 / i8042"]
+        VMMT["VMM 线程<br/>epoll + virtio-mmio<br/>串口 / i8042"]
         VC["vCPU 线程 × N<br/>阻塞在 KVM_RUN"]
     end
-    subgraph jail["jailer 施加的约束（进程级）"]
-        C1["pivot_root + chroot 文件监狱"]
-        C2["cgroup v1/v2 资源隔离"]
-        C3["setuid/setgid 降权"]
-        C4["setrlimit 资源上限"]
-        C5["seccomp 白名单：约二十余个系统调用"]
+    subgraph jail["jailer 约束（进程级）"]
+        C1["pivot_root + chroot<br/>文件监狱"] ~~~ C2["cgroup v1/v2<br/>资源隔离"]
+        C2 ~~~ C3["setuid/setgid<br/>降权"]
+        C3 ~~~ C4["setrlimit<br/>资源上限"]
+        C4 ~~~ C5["seccomp 白名单<br/>约二十余个调用"]
     end
-    HK["宿主机内核：KVM（/dev/kvm）"]
+    HK["宿主机内核：KVM<br/>/dev/kvm"]
     WK -.->|"系统调用只触及客户机内核"| GK
     GK ==>|"VM-Exit（硬件边界）"| VC
     VC --- VMMT
     API --- VMMT
     fc --- jail
-    VMMT -->|"virtio 后端：宿主内核文件/TAP"| HK
-    VC -->|"ioctl(2)：仅 30 个 KVM 相关"| HK
+    VMMT -->|"virtio 后端<br/>内核文件/TAP"| HK
+    VC -->|"ioctl(2)<br/>仅 30 个 KVM 调用"| HK
 ```
 
 ### 9.1.4 Snapshot API：把「恢复」也做成极简
@@ -107,7 +106,7 @@ Cloud Hypervisor（CH）与 Firecracker 同源于 rust-vmm 社区，起点相似
 - **vhost-user 全家桶**：块、网络、文件系统均可交给外部用户态后端进程实现，把性能热点和故障域挪出 VMM。
 - **CPU 拓扑与 NUMA**：命令行可描述插槽/核/线程拓扑、vCPU 绑核（Core Pinning）、核调度（core scheduling）与 NUMA 节点绑定——数据库类租户需要 guest 看见真实拓扑。
 - **更完整的启动模型**：支持直接内核引导（PVH/bzImage），也支持 Rust 编写的轻量固件 hypervisor-fw 和 edk2 UEFI 固件，因此能跑 Windows 客户机。
-- **运维能力**：快照/恢复与热迁移都是内置功能，自 v54 起保证两个大版本（n-2）间的兼容。宿主内核最低要求 6.8；除 KVM 外还支持微软 Hypervisor（MSHV）。
+- **运维能力**：快照/恢复与热迁移都是内置功能，自 v54 起保证两个大版本（n-2）间的兼容。宿主机内核最低要求 6.8；除 KVM 外还支持微软 Hypervisor（MSHV）。
 
 一句话定位：Firecracker 删掉的世界，正是 CH 卖给你的世界。沙箱平台若需要 GPU 直通、设备热插或「像真云 VM 一样」的 guest 体验，CH 是 Rust 阵营的默认选项——它也因此是 Kata Containers 与机密计算容器（第 10 章）的主力后端。
 
@@ -115,7 +114,7 @@ Cloud Hypervisor（CH）与 Firecracker 同源于 rust-vmm 社区，起点相似
 
 libkrun 走了另一条路：**VMM 不是守护进程而是嵌入库**——应用直接在自己的进程里用 C/Rust API 声明 vCPU、内存、设备并启动虚拟机。平台后端：Linux 用 KVM，macOS 用 Apple 的 Hypervisor.framework（Apple 的另一个高层框架 Virtualization.framework 则被 Colima/Tart 等产品用于 `vz` 驱动），Windows Hypervisor Platform 在开发中；还有变体库直接用 AMD SEV 与 Intel TDX 启动加密虚拟机（衔接第 10 章）。
 
-设备模型与 Firecracker 同样克制（virtio-block/net/vsock/console/balloon/rng，可选 virtio-gpu），网络可以走 `virtio-net` 加用户态代理（passt/gvproxy），或者用 TSI（Transparent Socket Impersonation）把 guest 的 socket 调用直接翻译成宿主机网络栈上的操作，跳过虚拟网卡。生态上，`crun` 以 `krun` 运行时直接把 OCI 容器跑进 microVM；`krunkit` 在 macOS 上跑带 GPU 加速的 VM；`virtx` 等项目用它在笔记本上给 AI Agent 开一次性虚拟机。libkrun 的 README 有一条值得每个平台团队抄进设计文档的警示：**虚拟机边界只约束 CPU 与内存，不约束任何经设备暴露的宿主资源——共享目录挂什么、TAP/网络用什么权限，必须由嵌入方自己收敛**。这正是本地 Agent 沙箱（第 5 章）里「设备即权限」原则（POLA）的又一次出现。
+设备模型与 Firecracker 同样克制（virtio-block/net/vsock/console/balloon/rng，可选 virtio-gpu），网络可以走 `virtio-net` 加用户态代理（passt/gvproxy），或者用 TSI（Transparent Socket Impersonation）把 guest 的 socket 调用直接翻译成宿主机网络栈上的操作，跳过虚拟网卡。生态上，`crun` 以 `krun` 运行时直接把 OCI 容器跑进 microVM；`krunkit` 在 macOS 上跑带 GPU 加速的 VM；`virtx` 等项目用它在笔记本上给 AI Agent 开一次性虚拟机。libkrun 的 README 有一条值得每个平台团队抄进设计文档的警示：**虚拟机边界只约束 CPU 与内存，不约束任何经设备暴露的宿主机资源——共享目录挂什么、TAP/网络用什么权限，必须由嵌入方自己收敛**。这正是本地 Agent 沙箱（第 5 章）里「设备即权限」原则（POLA）的又一次出现。
 
 ## 9.3 Kata Containers：把 microVM 缝回 Kubernetes
 
@@ -149,11 +148,11 @@ sequenceDiagram
 
 关键机制三句话讲透。**rootfs**：Pod 级客户机镜像（含 agent）作为 VM 根文件系统（现代默认 erofs，经 pmem + DAX 直接访问）；每个容器在 OCI bundle 里的 rootfs 目录由宿主机侧准备好，经 `virtio-fs` 共享进 guest，agent 在 guest 内核上再切一层 Namespace/Cgroup 容器环境——所以 Kata 是「VM 隔离 + 容器隔离」的双层结构，guest 内被容器化的工作负载连 VM 根目录都看不见。**网络**：CNI 照常运行在**宿主机**上——kubelet 视角的 Pod netns、veth、IPAM 一切不变，Kata 只是把 CNI 配好的那个接口作为 virtio-net 设备送进虚拟机，于是 guest 里的 `eth0` 直接携带 CNI 分配的 IP，Service/NetworkPolicy 语义不需要任何改动。**存储**：CSI 块卷在宿主机完成 attach 后，整盘以 virtio-blk/scsi 传入，由 agent 在 guest 内格式化挂载；hostPath/ConfigMap 这类文件卷则走 virtio-fs 共享——9.6 节的 Kata 案例正出在这条文件共享路径上。
 
-「一个 Pod 一台独立内核」还意味着：Pod 内容器共享 VM、跨 Pod 容器共享宿主内核的数量归零，内核漏洞的爆炸半径（Blast Radius）从整节点缩小到单 Pod。代价是每 Pod 一台 VM 的固定开销与热插拔压力，这正是 K8s 集成对后端 VMM 提出与 Lambda 相反要求的原因。
+「一个 Pod 一台独立内核」还意味着：Pod 内容器共享 VM、跨 Pod 容器共享宿主机内核的数量归零，内核漏洞的爆炸半径（Blast Radius）从整节点缩小到单 Pod。代价是每 Pod 一台 VM 的固定开销与热插拔压力，这正是 K8s 集成对后端 VMM 提出与 Lambda 相反要求的原因。
 
 ### 9.3.2 多 Hypervisor 后端
 
-Kata 通过 RuntimeClass（K8s 调度接入点，见第 16 章）暴露多种后端，配置文件（如 `configuration-qemu.toml`、`configuration-fc.toml`）选择：
+Kata 通过 RuntimeClass（K8s 调度接入点，详见第 16 章）暴露多种后端，配置文件（如 `configuration-qemu.toml`、`configuration-fc.toml`）选择：
 
 | 维度 | QEMU | Cloud Hypervisor | Firecracker | Dragonball（内嵌） |
 | --- | --- | --- | --- | --- |
@@ -170,7 +169,7 @@ Kata 通过 RuntimeClass（K8s 调度接入点，见第 16 章）暴露多种后
 
 ### 9.4.1 为什么 Agent 沙箱把快照当一等公民
 
-对第 1 章隔离光谱而言，快照做了一件改变坐标系的事：它把「冷启动成本」从函数签名里删掉了。Agent 代码解释器类产品（E2B 一类平台，托管平台解剖见第 17 章）的标准玩法是：golden 镜像 boot 到「语言运行时与依赖全部预热完毕」的时刻打快照存成模板；此后每个用户任务不再走冷启动，而是从快照**恢复**——恢复不需要加载内核、不需要解压依赖、不需要暖池占内存，一台模板快照可以孵化成千上万个克隆。闲置的会话则反向做成快照落盘，实现缩容至零（Scale-to-Zero）。Firecracker 论文时代快照还是实验特性，今天它已经是整个品类的商业底座。
+对第 1 章隔离光谱而言，快照做了一件改变坐标系的事：它把「冷启动成本」从函数签名里删掉了。Agent 代码解释器类产品（E2B 一类平台，托管平台解剖详见第 17 章）的标准玩法是：golden 镜像 boot 到「语言运行时与依赖全部预热完毕」的时刻打快照存成模板；此后每个用户任务不再走冷启动，而是从快照**恢复**——恢复不需要加载内核、不需要解压依赖、不需要暖池占内存，一台模板快照可以孵化成千上万个克隆。闲置的会话则反向做成快照落盘，实现缩容至零（Scale-to-Zero）。Firecracker 论文时代快照还是实验特性，今天它已经是整个品类的商业底座。
 
 ### 9.4.2 快照里到底有什么
 
@@ -178,7 +177,7 @@ Kata 通过 RuntimeClass（K8s 调度接入点，见第 16 章）暴露多种后
 
 1. **vCPU 状态**：对每个 vCPU 经 KVM 接口读出寄存器集——通用/段寄存器、FPU/SIMD 状态、 LAPIC、MSR 列表（x86_64）、寄存器序（CPUID/MSR 清单随快照固化，这也是恢复要求同构 CPU 的根因）等。论文与文档级细节：TSX 控制位等个别 MSR 需 CPU 模板才能跨恢复保留；快照若打在 guest 内核启动完成之前，恢复时注入的设备通知可能把还没装好中断处理的内核打崩，所以官方建议「boot 完成后再打快照」。
 2. **设备状态**：virtio 每个队列的 desc/avail/used 环位置、特征协商结果、串口与定时器的模拟状态。恢复时设备状态与驱动状态必须自洽，这解释了 vsock 的粗暴处理：`SnapshotCreate` 时向 guest 驱动发 `VIRTIO_VSOCK_EVENT_TRANSPORT_RESET`，**已建立的 vsock 连接全部断开，监听 socket 保留**（VirtIO 规范定义的标准复位事件）。
-3. **内存页**：全量快照写出整幅内存镜像并 fsync（可选 `sync_snapshot_files:false` 跳过，靠宿主页缓存换速度）；增量（Diff）快照只写「自上次快照以来变脏的页」，生成稀疏文件，再用 `snapshot-editor edit-memory rebase` 逐层合回基底。脏页来源二选一：`track_dirty_pages:true` 启用 KVM 脏页日志（精确但每次写页都记账，且与透明大页互斥）；不开则退化为 `mincore(2)` 判断「页在不在内存里」——只能粗于真实脏集，且关 swap 才能用。增量快照至今仍是开发者预览状态。
+3. **内存页**：全量快照写出整幅内存镜像并 fsync（可选 `sync_snapshot_files:false` 跳过，靠宿主机页缓存换速度）；增量（Diff）快照只写「自上次快照以来变脏的页」，生成稀疏文件，再用 `snapshot-editor edit-memory rebase` 逐层合回基底。脏页来源二选一：`track_dirty_pages:true` 启用 KVM 脏页日志（精确但每次写页都记账，且与透明大页互斥）；不开则退化为 `mincore(2)` 判断「页在不在内存里」——只能粗于真实脏集，且关 swap 才能用。增量快照至今仍是开发者预览状态。
 
 ### 9.4.3 恢复：MAP_PRIVATE、CoW 与 userfaultfd
 
@@ -205,7 +204,7 @@ stateDiagram-v2
 
 **陷阱一：熵与密钥重复。** guest 内核 `/dev/urandom`、`getrandom(2)` 的用户态读取都源自 CRNG 状态——快照把它原样冻结了。一万台克隆在恢复后各自「随机」生成的 TLS 私钥、会话 cookie、UUID 会同出一源。对策链条是标准化的：VM Generation ID（VMGenID）虚拟设备暴露一个 16 字节随机标识符，VMM 在每次从快照恢复时更换其值并注入通知；Linux 5.18 起（ACPI 平台；6.10 起扩展到 DeviceTree 平台）内核收到通知后**用新值给内核 PRNG 重新播种**——Firecracker 在 x86 与 aarch64 上默认启用该设备，恢复 vCPU 前完成换值与中断注入。但注意官方画的红线：**这救得了内核熵池，救不了用户态**——应用进程缓存在堆里的随机数、已签发的令牌照样克隆。用户态自检的机制是 VMClock 规范：`vmclock_abi` 结构里的 `vm_generation_counter` 在恢复后原子地呈现新值，用户态 PRNG 库可以 mmap 它并轮询，或直接 `poll(2)` 等通知。E2B 类平台的通用做法更进一步：模板快照必须在「任何密钥被生成之前」截取，运行期密钥经 vsock/MMDS 从控制面按实例注入——MMDS 的数据存储本来就不随快照持久化。
 
-**陷阱二：时钟。** 恢复出来的 guest 墙钟停在快照时刻，官方明确把校时责任推给 guest 侧；挂 `kvm-clock` 时钟源的 x86_64 可选在 load 时带 `clock_realtime: true`（要求宿主内核 ≥ 5.16 且快照源也使用 TSC 系时钟），由 KVM 把实时钟差写进客户机可见的 pvclock 墙钟——guest 读钟会突然前跳。9.5 实验会直观看到 echo 响应里回带的 guest 时间戳停留在快照时刻，就是这个效应的现场演示。单调钟同理：从 load 到首次 resume 之间的空档对 guest 完全隐形。
+**陷阱二：时钟。** 恢复出来的 guest 墙钟停在快照时刻，官方明确把校时责任推给 guest 侧；挂 `kvm-clock` 时钟源的 x86_64 可选在 load 时带 `clock_realtime: true`（要求宿主机内核 ≥ 5.16 且快照源也使用 TSC 系时钟），由 KVM 把实时钟差写进客户机可见的 pvclock 墙钟——guest 读钟会突然前跳。9.5 实验会直观看到 echo 响应里回带的 guest 时间戳停留在快照时刻，就是这个效应的现场演示。单调钟同理：从 load 到首次 resume 之间的空档对 guest 完全隐形。
 
 **陷阱三：网络与 TCP 序列号重放。** 一万台克隆带着同一 IP、同一 MAC、同一份 ARP 缓存苏醒；更糟的是快照里若存在 ESTABLISHED 连接，所有克隆会沿同一条序列号继续发包——对端内核分不清它们，旧克隆（或已销毁克隆残留在网络中的重传段）发来的合法序列号 ACK 能确认新克隆的报文，乱序段能直接让对端或自己触发 RST，连接在互相投毒中死掉。官方参考方案（network-for-clones 文档）承认这是平台层拼图：每个克隆进独立网络命名空间，让同名 TAP 设备合法共存，再用 `iptables`/`nft` 的 NAT 做 SNAT/DNAT 让「同一 guest IP」映射到不同的克隆地址，恢复后在 guest 内 `ip neigh flush` 清空 ARP/邻居表；快照里预先把要用的 TCP 连接关干净（让 agent 在恢复钩子里重连）永远比对抗序列号便宜。
 
@@ -215,7 +214,7 @@ sudo ip netns add fc0
 sudo ip netns exec fc0 ip tuntap add name vmtap0 mode user "$(id -u)" group "$(id -g)"
 sudo ip netns exec fc0 ip addr add 192.168.241.1/29 dev vmtap0
 sudo ip netns exec fc0 ip link set vmtap0 up
-# 恢复时若宿主 TAP 名字不同，可用 load API 的 network_overrides 直接改绑：
+# 恢复时若宿主机 TAP 名字不同，可用 load API 的 network_overrides 直接改绑：
 #   "network_overrides": [{ "iface_id": "eth0", "host_dev_name": "vmtap0" }]
 ```
 
@@ -267,7 +266,7 @@ set -euo pipefail
 API=/tmp/firecracker.socket; SOCK=./v.sock
 sudo setfacl -m u:${USER}:rw /dev/kvm 2>/dev/null || true
 
-# 宿主侧 TAP（guest IP 由 rootfs 内 fcnet-setup.sh 依 MAC 推导为 172.16.0.2）
+# 宿主机侧 TAP（guest IP 由 rootfs 内 fcnet-setup.sh 依 MAC 推导为 172.16.0.2）
 sudo ip link del tap0 2>/dev/null || true
 sudo ip tuntap add dev tap0 mode tap user "$(id -u)" group "$(id -g)"
 sudo ip addr add 172.16.0.1/30 dev tap0
@@ -366,14 +365,14 @@ echo "load+resume→首次回声往返 $(( ($(date +%s%N)-T1)/1000000 )) ms"
 预期输出与三个观察点：
 
 1. `memfile` 尺寸等于客户机配置内存（全量快照把 fault-in 与写盘都做满）；
-2. 回声仍然成功——快照时刻的 vsock **监听** socket 活过了恢复（已建立连接则会被复位断开），但回声里的 `guest_time` 停在快照时刻附近：这就是 9.4.4 陷阱二的现场演示，宿主侧校时或 `clock_realtime` 是后续功课；
+2. 回声仍然成功——快照时刻的 vsock **监听** socket 活过了恢复（已建立连接则会被复位断开），但回声里的 `guest_time` 停在快照时刻附近：这就是 9.4.4 陷阱二的现场演示，宿主机侧校时或 `clock_realtime` 是后续功课；
 3. load→首次可用往返在本地裸机上通常是单位数到几十毫秒量级，且与 1 GiB 的内存文件几乎无关（`MAP_PRIVATE` 按需缺页的直接证据）；具体数字取决于你的存储与页缓存热度，请用本脚本自测，不要引用任何「标准值」。
 
 工程加固版请用 jailer 起跑（生产铁律）：`sudo ./jailer --id lab --exec-file $(pwd)/firecracker --uid 400000 --gid 400000 --cgroup-version 2 --parent-cgroup vm-lab --netns /var/run/netns/fc0 -- ...`，注意快照 load 要求相对路径一致，跨 jail 恢复用 `drive_overrides`/`vsock_override`/`network_overrides`。
 
 ## 9.6 事故复盘：CVE-2026-5747——「最小攻击面」是进行时
 
-Firecracker 十年无公开逃逸 CVE 的纪录，在 PCI 传输落地后不到一年被打破。这不是巧合，值得完整复盘。
+Firecracker 自 2018 年 11 月首发以来近八年无公开逃逸 CVE 的纪录，在 PCI 传输落地后不到一年被打破。这不是巧合，值得完整复盘。
 
 **时间线**：2025-08-28，v1.13.0 引入 `--enable-pci`（virtio-pci 传输，默认仍为 MMIO）；2026-04-07，AWS 发布安全通告 2026-015-AWS 与 GHSA-776c-mpj7-jm3r，编号 CVE-2026-5747，致谢 Anthropic 经 AWS 漏洞披露计划上报；修复发布于 v1.14.4 与 v1.15.1。
 
@@ -396,7 +395,7 @@ Firecracker 十年无公开逃逸 CVE 的纪录，在 PCI 传输落地后不到�
 | 维度 | Firecracker | Cloud Hypervisor | Kata Containers（QEMU/CLH 后端） | libkrun |
 | --- | --- | --- | --- | --- |
 | 冷启动 | 最快（论文目标 <125 ms） | 快（同量级，功能更多） | 中（VM + agent 就绪链路） | 快（库内嵌，链路最短） |
-| VMM 自身开销 | 约 3 MiB 级（论文实测） | 约 13 MiB 级（论文实测） | 随后端而定 | 嵌入宿主进程 |
+| VMM 自身开销 | 约 3 MiB 级（论文实测） | 约 13 MiB 级（论文实测） | 随后端而定 | 嵌入宿主机进程 |
 | 设备面 | 极小；无 PCI（virtio-pci 需显式开） | 大：热插拔/VFIO/vhost-user | 随后端而定 | 中小；可选 GPU(virtio)/TSI |
 | GPU/直通 | ❌（VFIO 支持在推进中） | ✅ | 随 CLH/QEMU 后端 | 经 krunkit 等，非物理直通 |
 | 快照生态 | 平台级事实标准（UFFD 可编排） | 内置，n-2 兼容 | 依赖后端 | SEV/TDX 变体 |
@@ -409,7 +408,7 @@ Firecracker 十年无公开逃逸 CVE 的纪录，在 PCI 传输落地后不到�
 - **选 Firecracker，如果你在做高密度、短生命周期、纯 Linux 的不可信执行环境**（Serverless、Agent 代码执行）。不要选它的场景：需要 GPU/PCI 直通、需要设备热插拔、guest 需要 UEFI/Windows、或者你在单机只有个位数 VM（此时任何 VMM 的开销差异都不值得极简的兼容性代价）。
 - **选 Cloud Hypervisor，如果你要「更像云 VM 的强隔离沙箱」**：GPU 直通、热插拔、vhost-user 生态、Windows 客户机。不要选它做十万级密度暖池——它保留的每一样设备都在收启动与内存税。
 - **选 Kata，如果隔离决策发生在 Kubernetes 边界上**：多租户 Pod、不可信镜像、需要 CNI/CSI 原样工作。不要选它的场景：冷启动直接面向交互延迟且规模巨大（Kata+QEMU 的 Pod 创建远慢于函数冷启动）；对 guest 内文件共享有强一致性/高吞吐要求时，逐项核对后端的 virtio-fs 能力。
-- **选 libkrun，如果你要把「一台小虚拟机」作为库嵌进自己的应用**，尤其是 macOS 上的本地 Agent 沙箱。永远记住它文档的警告：VM 边界不管设备暴露的宿主资源，设备即权限，权限收敛是你（嵌入方）的责任。
+- **选 libkrun，如果你要把「一台小虚拟机」作为库嵌进自己的应用**，尤其是 macOS 上的本地 Agent 沙箱。永远记住它文档的警告：VM 边界不管设备暴露的宿主机资源，设备即权限，权限收敛是你（嵌入方）的责任。
 
 ## 本章小结
 

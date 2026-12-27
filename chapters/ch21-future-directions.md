@@ -8,7 +8,7 @@
 
 ## 21.0 开篇：光谱没有消失，两端在变形
 
-[第 1 章](ch01-the-nature-of-sandbox.md)给出过一条铁律：共享宿主机内核越多，冷启动越快、开销越低，边界也越弱；隔离越强则反之。这条隔离光谱（Isolation Spectrum）支配了本书前二十章的几乎所有选型结论。从 1979 年 `chroot` 进入 BSD 算起，四十多年过去，光谱本身没有消失——今天仍然没有哪个系统能既像线程一样轻、又像气隙（air gap）一样硬。变化的是光谱的两端：
+[第 1 章](ch01-nature-of-sandbox.md)给出过一条铁律：共享宿主机内核越多，冷启动越快、开销越低，边界也越弱；隔离越强则反之。这条隔离光谱（Isolation Spectrum）支配了本书前二十章的几乎所有选型结论。从 1979 年 `chroot` 进入 BSD 算起，四十多年过去，光谱本身没有消失——今天仍然没有哪个系统能既像线程一样轻、又像气隙（air gap）一样硬。变化的是光谱的两端：
 
 - **硬件一端在变便宜**。CHERI（Capability Hardware Enhanced RISC Instructions）把「边界」做进了指针：细粒度隔离不再是进程/虚拟机专属的重型手段，同进程内的隔间化（Compartmentalization）有望接近零成本。
 - **数学一端在变硬**。seL4 用机器可检查的数学证明把微内核实现钉死在规约上，「无逃逸」第一次从宣传语变成定理——当然，定理有前提，这是 21.2 节要诚实交代的部分。
@@ -24,7 +24,7 @@ flowchart LR
     end
     subgraph 变形["两端的变形"]
         C["CHERI 能力硬件：细粒度隔离变便宜（进行中）"]
-        D["seL4 式证明：边界变可证明（已落地，TCB 极小处）"]
+        D["seL4 式证明：边界变可证明（已落地，可信计算基极小处）"]
     end
     E["负载换成自主 Agent：边界要被机器委托、分叉、证明（设想）"]
     A --> C
@@ -48,13 +48,13 @@ flowchart LR
 第 4 项是关键：它让「把整数 `0x7fff...` 强转成指针」这条所有利用链的必经之路在硬件层面失效。你只能从合法能力「派生」新能力，而派生只能收紧边界与权限，不能放宽。
 
 ```mermaid
-flowchart LR
-    A["合法能力<br/>base/len/perm/tag=1"] -->|"csetbounds 收紧"| B["更小的能力<br/>（可传递、可封存）"]
-    B --> C{"每次访存：硬件检查<br/>tag 有效 ∧ 地址∈[base,base+len) ∧ perm 允许"}
+flowchart TD
+    A["合法能力<br/>base/len/perm/tag=1"] -->|"csetbounds 收紧"| B["更小的能力<br/>可传递、可封存"]
+    B --> C{"每次访存硬件检查<br/>tag 有效 ∧ 地址合法<br/>∧ perm 允许"}
     C -->|通过| D["访存正常提交"]
-    C -->|任一失败| E["能力违规陷入<br/>内核收到完整能力现场"]
-    E --> F["进程终止或隔间重启<br/>攻击者得到崩溃，不是内存写原语"]
-    A -.->|"整数运算伪造 / 部分覆写 → tag=0"| E
+    C -->|任一失败| E["能力违规陷入<br/>内核收到完整现场"]
+    E --> F["进程终止或隔间重启<br/>攻击者只得到崩溃<br/>不是内存写原语"]
+    A -.->|"伪造/覆写 → tag=0"| E
 ```
 
 任何一次访存——包括函数返回、虚调用、`memcpy` 内部——都过这套检查。越界不再意味着「悄悄写坏相邻的 vtable」，而是「当场陷入」。
@@ -82,7 +82,7 @@ CLD / CST  cd, off(cb)      ; 能力载入/存储：天然检查边界、权限�
 
 ### Morello：能力架构的工业试验场
 
-CHERI 始于 2011 年前后 Cambridge 计算机实验室与 SRI International 在 DARPA 资助下的研究项目；2019 年起 Arm 与剑桥大学、微软宣布合作，把它做成了可摸到的硬件——**Morello**：一颗在 Neoverse N1 级乱序核上集成 128 位能力的 Arm 架构试验 SoC，配套 FPGA 与系统级 FVP/QEMU 模型。软件栈是完整的：**CheriBSD**（CHERI 版 FreeBSD，管理能力的初始分发与陷入处理）、CHERI 版 LLVM/clang（把 C/C++ 指针映射为能力）、以及 **Morello SDK**。同一时期微软与剑桥还在嵌入式方向推进 **CHERIoT**：基于 RV32E 的能力处理器与开源 **CHERIoT RTOS**，面向 MCU 级的细粒度隔离。状态：SoC 与软件栈**已落地**（研究/评估用途），进入通用产品线**进行中**。
+CHERI 始于 2011 年前后 Cambridge 计算机实验室与 SRI International 在 DARPA 资助下的研究项目；2014 年起 Arm 加入剑桥的 CHERI 研究、2019 年启动 Morello 计划（英国政府资助，微软等随后加入），把它做成了可摸到的硬件——**Morello**：一颗在 Neoverse N1 级乱序核上集成 128 位能力的 Arm 架构试验 SoC，配套 FPGA 与系统级 FVP/QEMU 模型。软件栈是完整的：**CheriBSD**（CHERI 版 FreeBSD，管理能力的初始分发与陷入处理）、CHERI 版 LLVM/clang（把 C/C++ 指针映射为能力）、以及 **Morello SDK**。同一时期微软与剑桥还在嵌入式方向推进 **CHERIoT**：基于 RV32E 的能力处理器与开源 **CHERIoT RTOS**，面向 MCU 级的细粒度隔离。状态：SoC 与软件栈**已落地**（研究/评估用途），进入通用产品线**进行中**。
 
 CheriBSD 上的二进制有三种 ABI 档位，理解它们就理解了 CHERI 的工程张力：
 
@@ -102,7 +102,7 @@ CheriBSD 上的二进制有三种 ABI 档位，理解它们就理解了 CHERI �
 | 防护目标 | 空间安全（越界/类型混淆）+ 可演进时间安全 | 空间+部分时间（释放后使用，概率检测） | 控制流劫持：返回地址/函数指针伪造 | 粗粒度隔间（如 V8 堆沙箱的元数据页） |
 | 检测性质 | 确定性：每次访存必查 | **概率性**：16 个标记值，单次漏检率 1/16 | 密码学强度，篡改即拒 | 确定性，但边界由软件手工维护 |
 | 性能/内存代价 | 指针翻倍，128-bit 访存压力；实测开销可忽略～1.65× | 极低（标记带外存放，检查近零成本） | 极低（几条指令） | 切换近零（PKRU 指令），但键仅 16 个 |
-| 生态成熟度 | CheriBSD 可用、Morello 评估平台；主流产品线未见 | Armv8.5-A 起量产，Android/HWASan 已用 | Armv8.3-A 起量产，iOS/macOS 默认开启 | Intel 服务器线量产，Chromium 生产使用 |
+| 生态成熟度 | CheriBSD 可用、Morello 评估平台；主流产品线未见 | Armv8.5-A 起，Pixel 8/Android 的堆标签已用；HWASan 是其软件前身 | Armv8.3-A 起量产，iOS/macOS 默认开启 | Intel 服务器线量产，Chromium 生产使用 |
 | 关键短板 | 迁移成本、内存膨胀 | 概率检测可被重复触发绕过 | 不防越界读写数据 | 粒度太粗，无法保护单个对象 |
 
 选型含义：MTE/PAC 是「今天就能上的止血带」，CHERI 是「换 ISA 的根治术」。在等不到 CHERI 机型的几年里，MTE + PAC + V8/MPK 隔间组成的纵深（第 2 章思想）仍是现实答案。
@@ -117,14 +117,14 @@ CheriBSD 上的二进制有三种 ABI 档位，理解它们就理解了 CHERI �
 flowchart TD
     L3["层次一：实现正确性（refinement）<br/>代码 ⟺ 规约：逐条指令证明 C 实现精化抽象规约<br/>代表：seL4（SOSP 2009 起）"]
     L2["层次二：设计完备性（安全定理）<br/>在规约层面证明：未授权者不可见/不可写/不可干扰<br/>完整性+机密性 → 隔间性 isolation<br/>代表：seL4 信息流定理（2012）"]
-    L1["层次三：运行时不变量保持<br/>不证明程序整体正确，只证明某个边界不变量<br/>在每一个可达指令位置成立<br/>代表：VeriWasm（编译后产物验证）、RISU/SFI 类证明"]
+    L1["层次三：运行时不变量保持<br/>不证明程序整体正确，只证明某个边界不变量<br/>在每一个可达指令位置成立<br/>代表：VeriWasm（编译后产物验证）、NaCl/RockSalt 类验证器证明"]
     L3 -->|规约本身有漏洞则全盘失守| L2
     L2 -->|实现偏离规约则定理解耦| L3
 ```
 
 - **层次一（实现正确性）**：机器检查「这份代码在所有输入下的行为与形式规约一致」。seL4 是开创者：Klein 等人 2009 年在 SOSP 公布用 Isabelle/HOL 完成的微内核功能正确性证明——约一万行 C 内核代码，机器可检查的证明脚本达到百万行量级，公开口径的投入从约 10 人年起、持续维护至今已累计数倍于此。这是 OS 内核史上第一次「实现级」全证明（已落地）。
 - **层次二（设计完备性）**：证明规约本身满足隔离性质。seL4 团队 2012 年起补上完整性与（带约束的）非干扰机密性定理，使「内核保证隔间」成为定理而非信念。
-- **层次三（运行时不变量保持）**：最务实也最适合沙箱的一层。不要求系统整体正确，只证明「线性内存访问永远落在护栏内」这类不变量在每个指令位置成立。**Hyperkernel**（SOSP 2017，Nelson 等）证明一条捷径：复用 x86 现成硬件隔离（页表 + 环保护），用 Rust 写几千行内核核心，再「一键式」（SMT 求解器，而非交互证明助手）验证其隔离性质——论文报告其 syscall 密集负载上的性能接近 Linux，证明代价远低于 seL4 的手工精化。**VeriWasm**（NDSS 2021，Johnson 等，UCSD 与 Fastly 合作）则把验证对象从「内核」挪到「沙箱产物」：对 Wasm 编译出的 x86-64 原生二进制做编译后静态验证，证明每个访存都被边界检查约束、检查本身不可绕过——即把 Wasm 沙箱的隔离性从「相信 JIT 没 bug」变成「对最终二进制出具证明」，并已在 Fastly 生产环境部署；其后续工作（Bosamiya 等，SOSP 2022）把这条路线推广到多语言编译到 Wasm 的场景。
+- **层次三（运行时不变量保持）**：最务实也最适合沙箱的一层。不要求系统整体正确，只证明「线性内存访问永远落在护栏内」这类不变量在每个指令位置成立。**Hyperkernel**（SOSP 2017，Nelson 等）证明一条捷径：复用 x86 现成硬件隔离（页表 + 环保护），用 C 写几千行内核核心（论文另有一节解释他们为何放弃了先前的 Rust 尝试），再「一键式」（SMT 求解器，而非交互证明助手）验证其隔离性质——论文报告其 syscall 密集负载上的性能接近 Linux，证明代价远低于 seL4 的手工精化。**VeriWasm**（NDSS 2021，Johnson 等，UCSD 与 Fastly 合作）则把验证对象从「内核」挪到「沙箱产物」：对 Wasm 编译出的 x86-64 原生二进制做编译后静态验证，证明每个访存都被边界检查约束、检查本身不可绕过——即把 Wasm 沙箱的隔离性从「相信 JIT 没 bug」变成「对最终二进制出具证明」，并已在 Fastly 生产环境部署；其后续工作（Bosamiya 等，USENIX Security 2022）把这条路线推广到多语言编译到 Wasm 的场景。
 
 ### 成本悖论：为什么只有 TCB 极小的组件值得全证明
 
@@ -132,7 +132,7 @@ flowchart TD
 
 ### 展望：Rust 把证明下放到驱动级
 
-Rust 的所有权与借用检查本身就是一种「运行时不变量的编译期证明」，其可靠性已被 RustBelt（POPL 2018）形式化确立。在其上正在生长一条「证明下放」的中间路线：**Verus**——基于 SMT 求解器的 Rust 验证器，用 `requires/ensures` 写的规约与 `proof fn` 证明unsafe 边界与数据结构不变量（已落地、活跃开源）；**Kani**——AWS 开源的 Rust 有界模型检查器，把 Rust 代码逐函数转成符号执行穷举（已落地、已用于 AWS 生产代码）。它们达不到 seL4 的定理解，但能以「每个 PR 跑几秒到几分钟」的成本，把内存安全证明从内核万行下放到**驱动、隔间边界、策略引擎**——恰好是沙箱系统里最值得证明的那几千行（进行中）。第 19 章 Mini-Sandbox 的 `SandboxDriver` 接口，若用 Rust + Kani 重写，将是这一路线最自然的练手场。
+Rust 的所有权与借用检查本身就是一种「运行时不变量的编译期证明」，其可靠性已被 RustBelt（POPL 2018）形式化确立。在其上正在生长一条「证明下放」的中间路线：**Verus**——基于 SMT 求解器的 Rust 验证器，用 `requires/ensures` 写的规约与 `proof fn` 证明 unsafe 边界与数据结构不变量（已落地、活跃开源）；**Kani**——AWS 开源的 Rust 有界模型检查器，把 Rust 代码逐函数转成符号执行穷举（已落地、已用于 AWS 生产代码）。它们达不到 seL4 的定理解，但能以「每个 PR 跑几秒到几分钟」的成本，把内存安全证明从内核万行下放到**驱动、隔间边界、策略引擎**——恰好是沙箱系统里最值得证明的那几千行（进行中）。第 19 章 Mini-Sandbox 的 `SandboxDriver` 接口，若用 Rust + Kani 重写，将是这一路线最自然的练手场。
 
 ## 21.3 Agent-Native 计算底座：一份带置信度的推演
 
@@ -140,7 +140,7 @@ Rust 的所有权与借用检查本身就是一种「运行时不变量的编译
 
 **其一，默认零权限，一切皆能力（进行中 → 设想）。** 今天进程启动时继承环境：一堆环境变量里的密钥、继承的打开文件描述符、继承的用户身份——这些是第 1 章批判的环境权限（Ambient Authority）残余。Agent-Native 底座里，进程出生时什么权限都没有：文件系统、网络、工具、其他 Agent，全部以**能力令牌**作为显式参数传入，能力不可伪造（21.1 的封存能力是其硬件原型）、只能衰减式委托（delegation 链 = 权限单调收紧）、可到期可撤销。Landlock 的规则堆叠（第 4 章）、WASI 的预打开目录（第 13 章）、占位符令牌代理（第 15 章）都是这条线上的先声：它们已经证明「能力当参数传」在 API 层面可行，缺的是把它变成 OS 默认、并给「撤销」一个原生机制。
 
-**其二，状态分叉是系统原语（设想，零件已落地）。** Agent 的工作负载天然是一棵树：并行试探多个方案、失败回滚、人机协同时的「先试试看」。对 VM 而言，快照（第 9 章）+ 按需分页（第 14 章）+ `userfaultfd` 已经把「克隆一个世界」做到了亚秒级；底座要做的是把它一等公民化——`fork_state()` 像 `fork(2)` 一样廉价、语义明确（分叉的是**可执行状态**而非内存映像），分支隔离、合并可选、废弃即焚。届时「先跑一遍看看会不会坏」将不再是工程口号，而是调度器里的一次分配。
+**其二，状态分叉是系统原语（设想，零件已落地）。** Agent 的工作负载天然是一棵树：并行试探多个方案、失败回滚、人机协同时的「先试试看」。对 VM 而言，快照 + `userfaultfd` 按需分页（第 9 章）加上镜像按需加载（第 14 章）已经把「克隆一个世界」做到了亚秒级；底座要做的是把它一等公民化——`fork_state()` 像 `fork(2)` 一样廉价、语义明确（分叉的是**可执行状态**而非内存映像），分支隔离、合并可选、废弃即焚。届时「先跑一遍看看会不会坏」将不再是工程口号，而是调度器里的一次分配。
 
 **其三，执行证明成为 API 字段（设想，零件已落地）。** 第 10 章的远程证明（Remote Attestation）与第 18 章的哈希链、执行收据（Execution Receipt）今天主要用于合规取证。下一步是前置到调用路径上：每次工具调用返回的不是裸结果，而是 `{结果, 收据}`——收据由执行环境签名，声明「这个输出来自哪个代码版本、哪个策略集、哪个沙箱世代、中途是否触发过熔断」。调用方（另一个 Agent）第一次有了**不信任对方也能核验对方**的手段。这是「遏制 vs 证明」主线（第 1 章）在产品 API 上的终点形态：证明不再是审计报表，而是协议字段。
 
@@ -152,7 +152,7 @@ Rust 的所有权与借用检查本身就是一种「运行时不变量的编译
 
 **环境要求**：一台 Linux/macOS（Apple Silicon 亦可）开发机；磁盘预留 ≥ 10 GB；需要 Docker 或可交叉编译的 CHERI clang。本实验目标不是搭建完整 Morello 环境，而是**花最小成本看到能力违规陷入长什么样**。
 
-**路线 A（官方 Morello，体验最真但下载较大）**：按 CHERI 项目 Quick Start 获取 Arm Morello 的 FVP 模型 + CheriBSD 镜像 + CHERI LLVM 工具链（github.com/CTSRD-CHERI/cheribsd 与 morello-project.org 均有入口；镜像合计数 GB，FVP 一般要求 x86_64 Linux 宿主）。在 CheriBSD guest 内编译运行 `demo.c`。
+**路线 A（官方 Morello，体验最真但下载较大）**：按 CHERI 项目 Quick Start 获取 Arm Morello 的 FVP 模型 + CheriBSD 镜像 + CHERI LLVM 工具链（github.com/CTSRD-CHERI/cheribsd 与 morello-project.org 均有入口；镜像合计数 GB，FVP 一般要求 x86_64 Linux 宿主机）。在 CheriBSD guest 内编译运行 `demo.c`。
 
 **路线 B（更轻：CHERI-RISC-V + CheriBSD QEMU 镜像）**：官方每日构建（cheribsd.org 文档指向的 nightly 产物）提供 riscv64-purecap 的内核 + 根文件系统 + 配套 QEMU，数百 MB 至 GB 级；或用 CHERI 官方交叉编译 Docker 镜像（如 `cheri/clang`，具体 tag 以仓库 README 为准）完成编译，再在 guest 内运行。
 
@@ -196,7 +196,7 @@ set -euo pipefail
 
 # 方式一：Docker 化 CHERI 工具链（镜像名/tag 以 CTSRD-CHERI 官方 README 为准）
 docker run --rm -v "$PWD":/src -w /src cheri/clang \
-  clang --target=riscv64-unknown-freebsd -mabi=purecap -O0 -o demo demo.c
+  clang --target=riscv64-unknown-freebsd -mcpu=cheri -mabi=purecap -O0 -o demo demo.c   # purecap 必须配 CHERI ISA（-mcpu/-march），只给 -mabi 会被工具链拒绝
 
 # 方式二（Morello AArch64）：guest 内或交叉环境均可
 # clang --target=morello-unknown-freebsd -march=morello+c64 -mabi=purecap -O0 -o demo demo.c
@@ -221,7 +221,7 @@ zsh: segmentation fault (core dumped)  ./demo
 
 **案例一：seL4——证明覆盖什么，不覆盖什么。** seL4 的官方验证页把话说得非常诚实：功能正确性证明陈述的是「**代码精确实现了形式规约**」，并且「与所有证明一样，仍存在若干必须满足的假设（assumptions）」。这些假设包括：硬件按其模型行为（证明不验证硬件本身）；编译器正确（二进制级证明大幅收敛了这条，但硬件执行仍是假设）；启动引导等未验证部件；以及——最容易被宣传语吞掉的——**微架构侧信道不在覆盖范围内**。Trustworthy Systems 团队自己的表述是：seL4 可证明地阻断完整性与机密性违规（包括隐蔽存储信道），这使时序信道成为「最后一条根本未解决的安全问题」；他们的后续工作（如「time protection」系列）正是在补这一课。官方数据同样诚实：已验证代码十余年零功能缺陷，但未验证的每一类部件（硬件接口、编译器、引导代码）**都**发现过缺陷——于是 seL4 项目每次变更仍要跑数百个测试。复盘结论：seL4 证明消灭的是「实现级内存/逻辑漏洞」这一整类，它从不需要也不承诺消灭假设之外的世界。把「有证明」转述为「不可被攻破」，是对该工作的第一号误用。
 
-**案例二：VeriWasm 与 CVE-2021-32629——证明的对象 ≠ 生产的工件。** VeriWasm 的思路是「不验证编译器，只验证编译产物」：对 Wasm 编译出的原生二进制做静态验证，证明线性内存的边界检查完备且不可绕过。但后续论文（Bosamiya 等，SOSP 2022）指出，Wasmtime 的真实漏洞 **CVE-2021-32629**（RUSTSEC-2021-0067，critical）正是 VeriWasm 当时**没能覆盖**的：Cranelift 新 x64 后端在特定寻址模式组合下把边界检查本身生成了错误形态，使 WebAssembly 模块可以越出其线性内存——恰好在验证器所证明的那条不变量的正下方挖洞（缺陷自 2020 年 9 月进入新后端，0.73 版起成为默认路径）。根因不是「验证」这个思想错了，而是验证覆盖面与工具链演进、生产工件之间的三重错位：验证器的分析模型未覆盖新后端那条指令路径；被验证的构建与跑在生产里的构建并非同一字节串。教训因此是两条：证明的范围必须随被审计工具链的每次演进重新对齐；被验证的镜像与部署的二进制必须哈希一致，否则「已验证」三个字只对不存在的东西成立。
+**案例二：VeriWasm 与 CVE-2021-32629——证明的对象 ≠ 生产的工件。** VeriWasm 的思路是「不验证编译器，只验证编译产物」：对 Wasm 编译出的原生二进制做静态验证，证明线性内存的边界检查完备且不可绕过。但后续论文（Bosamiya 等，USENIX Security 2022）指出，Wasmtime 的真实漏洞 **CVE-2021-32629**（RUSTSEC-2021-0067，critical）正是 VeriWasm 当时**没能覆盖**的：Cranelift 新 x64 后端在寄存器压力大、对 ≥`0x8000_0000` 的 i32 做溢出/回载时把零扩展做成了符号扩展，边界检查所用的上界因此被污染，使 WebAssembly 模块可以越出其线性内存——恰好在验证器所证明的那条不变量的正下方挖洞（缺陷自 2020 年 9 月进入新后端，0.73 版起成为默认路径）。根因不是「验证」这个思想错了，而是验证覆盖面与工具链演进、生产工件之间的三重错位：验证器的分析模型未覆盖新后端那条指令路径；被验证的构建与跑在生产里的构建并非同一字节串。教训因此是两条：证明的范围必须随被审计工具链的每次演进重新对齐；被验证的镜像与部署的二进制必须哈希一致，否则「已验证」三个字只对不存在的东西成立。
 
 把两条教训合起来，得到一条工程守则：**「已验证」永远相对于一份规约、一组假设、一个具体工件**。评估任何号称经过验证的沙箱组件，先问三个问题——规约漏了什么性质？假设里站着哪些硬件/编译器/侧信道？验证产物与你部署的二进制哈希一致吗？这仍然是第 2 章纵深防御思想：任何单点技术——包括数学——都不能替威胁模型背书。
 
@@ -255,9 +255,9 @@ zsh: segmentation fault (core dumped)  ./demo
 - **Klein et al. (2009), *seL4: Formal Verification of an OS Kernel*, SOSP 2009**——实现级全证明的开山之作；重点读证明架构（抽象规约/精化链）与作者自己列出的局限。
 - **seL4 官方验证页（sel4.systems/Verification/proofs.html）**——功能正确性/二进制/安全/初始化四类定理的准确措辞，以及「假设」与「为何仍要测试」的官方论述，破除银弹想象的第一手材料。
 - **Nelson et al. (2017), *Hyperkernel: Push-Button Verification of an OS Kernel*, SOSP 2017**——「复用硬件隔离 + SMT 一键验证」的成本曲线，小 TCB 验证路线的模板。
-- **Johnson et al. (2021), *Доверяй, но проверяй (Trust, but Verify): SFI Safety for Native-Compiled Wasm*, NDSS 2021**——VeriWasm 原论文：对编译后 Wasm 二进制出具隔离证明，含 Fastly 部署细节；配套的 SOSP 2022 多语言续作（Bosamiya 等）对 CVE-2021-32629 的覆盖缺口分析是 21.5 案例二的第一手来源。
+- **Johnson et al. (2021), *Доверяй, но проверяй (Trust, but Verify): SFI Safety for Native-Compiled Wasm*, NDSS 2021**——VeriWasm 原论文：对编译后 Wasm 二进制出具隔离证明，含 Fastly 部署细节；配套的 USENIX Security 2022 多语言续作（Bosamiya 等）对 CVE-2021-32629 的覆盖缺口分析是 21.5 案例二的第一手来源。
 - **Arm 与 Cambridge 的 *Morello: A system-level research platform* 系列 + CTSRD-CHERI/cheribsd 仓库与 Quick Start**——CHERI 硬件/ABI/CheriBSD 工具链的一手文档；跑 Lab 前必读。
-- **Singer, Sun, Wang (2025), *Sweet or Sour CHERI: Performance Characterization of the Arm Morello Platform*, IISWC 2025**——20 个负载 × 3 种 ABI 的实测开销归因，引用 CHERI 性能数字时的首选出处。
+- **Sun, Singer, Wang (2025), *Sweet or Sour CHERI: Performance Characterization of the Arm Morello Platform*, IISWC 2025**——20 个负载 × 3 种 ABI 的实测开销归因，引用 CHERI 性能数字时的首选出处。
 - **Arm CHERI 架构规范（Arm CHERI ISA / CHERI constraint 文档）与 CHERIoT RTOS 仓库（github.com/CHERIoT-Platform）**——查指令语义与能力编码的细节时按需翻阅。
 - **Jung et al. (2018), *RustBelt: Securing the Foundations of the Rust Programming Language*, POPL 2018**——Rust 类型安全保证的形式化根基，理解 Verus/Kani 路线为何成立。
 - **Mark S. Miller (2006), *Robust Composition*（POLA 博士论文）**——21.3 全部设想的理论母体；回扣第 1 章。

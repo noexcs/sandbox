@@ -22,7 +22,7 @@
 
 seccomp（secure computing）最初由 Jeff Dike 提出、2005 年进入 2.6.12 内核，形态只有一个开关：`SECCOMP_MODE_STRICT`。开启后当前进程只剩四条系统调用可用——`read(2)`、`write(2)`、`_exit(2)`、`sigreturn(2)`——其余任何一条都会招来 `SIGKILL`。这个设计适合「执行一段完全静态、预先可知的代码」的极端场景（当年 Google 用它跑 Chrome 的 NaCl 模块加载器），对真实程序毫无用处。
 
-转折发生在 Linux 3.5（2012 年）：Will Drewry（Google）把经典 BPF（Berkeley Packet Filter, cBPF）虚拟机塞进系统调用路径，得到 `SECCOMP_MODE_FILTER`：进程可以先声明「我将只使用这 78 个系统调用、只打开这几种地址族的套接字、只 ioctl 这几个命令」，此后每次系统调用都先过一遍这段在内核里解释执行（或经 BPF JIT 编译为原生指令）的小程序。seccomp-bpf 从此成为浏览器与容器沙箱的事实底座：Chromium 渲染进程、Firefox 内容进程、runc/Docker 默认配置（见第 6 章）、Firecracker jailer（见第 9 章）全都建立在它之上。
+转折发生在 Linux 3.5（2012 年）：Will Drewry（Google）把经典 BPF（Berkeley Packet Filter, cBPF）虚拟机塞进系统调用路径，得到 `SECCOMP_MODE_FILTER`：进程可以先声明「我将只使用这 78 个系统调用、只打开这几种地址族的套接字、只 ioctl 这几个命令」，此后每次系统调用都先过一遍这段在内核里解释执行（或经 BPF JIT 编译为原生指令）的小程序。seccomp-bpf 从此成为浏览器与容器沙箱的事实底座：Chromium 渲染进程、Firefox 内容进程、runc/Docker 默认配置（详见第 6 章）、Firecracker jailer（详见第 9 章）全都建立在它之上。
 
 有两个不可逆性必须先记住。其一，过滤器一旦安装不可卸载、不可放宽，`fork`/`clone`/`execve` 之后依然生效，子进程只能继续往上叠加——它是「单向棘轮」，这正是沙箱要的语义。其二，非特权进程安装过滤器前必须设置 `PR_SET_NO_NEW_PRIVS`（第 3 章主责，一句话回顾：它禁止 `execve` 产生提权效果），否则 `seccomp(2)` 返回 `EACCES`——这条规定堵死了「装了过滤器再 setuid 提权、然后甩掉过滤器」的退路。
 
@@ -68,7 +68,7 @@ struct seccomp_data {
 };
 ```
 
-`BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch))` 就是把 `arch` 读进累加器。验证器只允许读 `[0, sizeof(seccomp_data))` 范围内的偏移，越界即拒绝加载。内核里还有一条常被忽略的硬规定：**过滤器必须以失败动作开头**——若首条指令就返回 `ALLOW`，加载直接被 `seccomp_prepare_filter()` 拒绝（防止「先无条件放行、后面再想拦」这类根本不自洽的程序）。
+`BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch))` 就是把 `arch` 读进累加器。验证器只允许读 `[0, sizeof(seccomp_data))` 范围内的偏移，越界即拒绝加载。另一条真实约束是：**每条执行路径都必须终止于 `RET` 指令**，否则加载以 `EINVAL` 失败。需要澄清一个常见讹传：内核**并不**禁止首条指令就返回 `ALLOW`（内核自测 `seccomp_bpf.c` 里就有单条 `RET ALLOW` 的过滤器）——「默认动作设为非 ALLOW」是工程纪律，不是内核强制。
 
 动作语义值得单独一张表，因为「拒绝」也分好几种脾气：
 
@@ -318,13 +318,14 @@ int abi = landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
 
 | ABI | 内核 | 新增能力 |
 | --- | --- | --- |
-| v1 | 5.13 | 文件系统访问：`READ_FILE`/`WRITE_FILE`/`READ_DIR`/`WRITE_DIR`/`MAKE_*`/`REMOVE_*`/`REFER`/`TRUNCATE` 前的一整套 `LANDLOCK_ACCESS_FS_*` |
-| v2 | 5.19 | 网络：TCP **监听**端口限制 `NET_BIND_TCP`（`LANDLOCK_RULE_NET_SERVICE`） |
+| v1 | 5.13 | 文件系统访问：`EXECUTE`、`READ_FILE`/`WRITE_FILE`/`READ_DIR`/`WRITE_DIR`/`MAKE_*`/`REMOVE_*`/`REFER`/`TRUNCATE` 前的一整套 `LANDLOCK_ACCESS_FS_*` |
+| v2 | 5.19 | 跨目录链接 `LANDLOCK_ACCESS_FS_REFER`（rename/link 的路径重解析面） |
 | v3 | 6.2 | 文件截断 `FS_TRUNCATE` 从写权限中独立出来 |
-| v4 | 6.7 | TCP **出站连接** `NET_CONNECT_TCP`；抽象命名空间 Unix socket 作用域 `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`（防止借抽象 socket 冒充他人 IPC 服务） |
-| v5/v6 | 推进中 | 信号作用域（限制可向沙箱外进程发信号）、io_uring/ioctl 作用域等补丁集截至本书写作时仍在评审 |
+| v4 | 6.7 | 网络：TCP **监听**与**出站连接** `NET_BIND_TCP`/`NET_CONNECT_TCP`（规则类型 `LANDLOCK_RULE_NET_PORT`） |
+| v5 | 6.10 | 设备节点 ioctl `LANDLOCK_ACCESS_FS_IOCTL_DEV` |
+| v6 | 6.12 | 作用域（ruleset 的 `scoped` 字段，非规则）：抽象 UNIX socket `SCOPE_ABSTRACT_UNIX_SOCKET`（防止借抽象 socket 冒充他人 IPC 服务）与信号 `SCOPE_SIGNAL` |
 
-注意网络 ABI 的能力边界：v2/v4 管的是**本地端口的 bind/connect**（「这个进程不许在 :25 上监听」「不许连出任何 TCP 端口」），不检查远端地址——按域名/远端 IP 的出站白名单不归它管，那是第 15 章网络层（netns + egress 代理）的主责。同样，`EXECUTABLE` 权限位仍在演进，**当前主线 Landlock 拦不住 `execve` 一个未授权路径的二进制**（执行会隐式 open 二进制文件——执行路径的 LSM 钩子是独立的 `bprm_check_security`，未纳入 v1-v4 的 fs 权限检查）。
+注意网络 ABI 的能力边界：v4 管的是**本地端口的 bind/connect**（「这个进程不许在 :25 上监听」「不许连出任何 TCP 端口」），不检查远端地址——按域名/远端 IP 的出站白名单不归它管，那是第 15 章网络层（netns + egress 代理）的主责。执行面也别漏：`LANDLOCK_ACCESS_FS_EXECUTE` 自 ABI v1 就存在，内核在独立的 `bprm_check_security` 钩子上兑现它——把 `EXECUTE` 纳入 `handled_access_fs` 后，未授权路径上的二进制 `execve` 会被直接 `-EACCES` 拒绝。下面演示程序不拦 exec，是因为它的 `handled` 集合**有意未圈定 `EXECUTE`**（聚焦文件读写面），不是内核没有这个能力。
 
 ### 4.3.2 完整可用示例：只读 `/usr` 与 `./project`
 
@@ -381,7 +382,7 @@ int main(void)
                     LANDLOCK_ACCESS_FS_WRITE_DIR;
     if (abi >= 3)                          /* TRUNCATE 自 ABI v3（6.2） */
         handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
-    /* ABI >= 2 的网络权限（NET_BIND/CONNECT）本例不需要，见 4.3.1 的 ABI 表 */
+    /* ABI >= 4 的网络权限（NET_BIND/CONNECT）本例不需要，见 4.3.1 的 ABI 表 */
 
     struct landlock_ruleset_attr rs = { .handled_access_fs = handled };
     int ruleset = syscall(SYS_landlock_create_ruleset, &rs, sizeof(rs), 0);
@@ -423,7 +424,7 @@ int main(void)
 }
 ```
 
-读这个程序时抓住三个反直觉的点。第一，**策略里没有任何一条「拒绝」规则**——`handled` 圈定的权限位构成默认拒绝域，白名单只列举被允许的子树与权限组合；家目录读、`/etc` 写、`/tmp` 写统统不需要表达。第二，规则锚定的是**目录 fd 背后的 inode**，不是路径字符串——加规则之后把 `./project` 改名、换目录、甚至把挂载点搬走，规则都跟着那个 inode 走，这堵住了 DAC 时代「改目录名绕过路径规则」的整类把戏。第三，继承方向不可逆：`main` 之后哪怕 `execve("/bin/bash")`，bash 也永远活在 `/usr+project` 的笼子里（exec 本身不被拦，见上文 ABI 边界说明）。
+读这个程序时抓住三个反直觉的点。第一，**策略里没有任何一条「拒绝」规则**——`handled` 圈定的权限位构成默认拒绝域，白名单只列举被允许的子树与权限组合；家目录读、`/etc` 写、`/tmp` 写统统不需要表达。第二，规则锚定的是**目录 fd 背后的 inode**，不是路径字符串——加规则之后把 `./project` 改名、换目录、甚至把挂载点搬走，规则都跟着那个 inode 走，这堵住了 DAC 时代「改目录名绕过路径规则」的整类把戏。第三，继承方向不可逆：`main` 之后哪怕 `execve("/bin/bash")`，bash 也永远活在 `/usr+project` 的笼子里（本例 exec 不被拦只是演示未圈定 `EXECUTE`，见上文 ABI 边界说明）。
 
 ### 4.3.3 组合架构：seccomp 管入口，Landlock 管语义
 
@@ -458,7 +459,7 @@ flowchart TD
 
 ### 4.4.1 AppArmor 与 SELinux
 
-AppArmor 与 SELinux 是 Linux 强制访问控制（Mandatory Access Control, MAC）的两大主流，同属 LSM 框架上的模块，但世界观相反：AppArmor 按**路径**给进程画牢（profile 匹配可执行文件路径/名字，规则写资源路径模式），SELinux 按**标签**画牢（每个主体与客体都带扩展属性安全上下文，策略是类型强制（Type Enforcement）规则表）。对一个只想约束「这个 Agent 进程」的开发者：共同短板是策略属系统级资产，由 root 维护、应用带不走；共同长板是作为纵深防御的最外层地板，兜住应用自身疏漏（容器运行时的预置 profile，见第 6 章）。
+AppArmor 与 SELinux 是 Linux 强制访问控制（Mandatory Access Control, MAC）的两大主流，同属 LSM 框架上的模块，但世界观相反：AppArmor 按**路径**给进程画牢（profile 匹配可执行文件路径/名字，规则写资源路径模式），SELinux 按**标签**画牢（每个主体与客体都带扩展属性安全上下文，策略是类型强制（Type Enforcement）规则表）。对一个只想约束「这个 Agent 进程」的开发者：共同短板是策略属系统级资产，由 root 维护、应用带不走；共同长板是作为纵深防御的最外层地板，兜住应用自身疏漏（容器运行时的预置 profile，详见第 6 章）。
 
 | 维度 | AppArmor | SELinux |
 | --- | --- | --- |
@@ -475,7 +476,7 @@ AppArmor 与 SELinux 是 Linux 强制访问控制（Mandatory Access Control, MA
 
 一句话定位：内核运行时安全插桩（Kernel Runtime Security Instrumentation, KRSI，Linux 5.7 合并，常称 BPF LSM）允许在**不写内核模块、不重启**的前提下，把 eBPF（扩展 BPF）程序挂进 LSM 钩子，对全机系统调用语义做动态策略判断——可以理解为「把 4.3 的语义拦截点做成可编程插座」：钩子在内核里，逻辑在用户态提交、验证器把关、即时热更新。启用条件是 `CONFIG_BPF_LSM=y` 且启动参数 `lsm=...,bpf` 含 `bpf`，程序类型为 `BPF_PROG_TYPE_LSM`。
 
-一个典型 hook 思路——主机级「影子文件写保护」：挂 `lsm/file_open`，只关心带写模式的打开，比对 dentry 名，命中即返回负 errno，整个判断全部在 eBPF 程序内完成（内核侧程序骨架；宿主侧经 libbpf/bpftool 加载，此处只给决策逻辑）：
+一个典型 hook 思路——主机级「影子文件写保护」：挂 `lsm/file_open`，只关心带写模式的打开，比对 dentry 名，命中即返回负 errno，整个判断全部在 eBPF 程序内完成（内核侧程序骨架；宿主机侧经 libbpf/bpftool 加载，此处只给决策逻辑）：
 
 ```c
 /* 内核侧 eBPF 程序骨架：拦截对 /etc/shadow 的写打开（示意，需 libbpf 工程加载） */
@@ -541,7 +542,7 @@ with open("/etc/hostname") as f:
     print("[3] /etc/hostname ok:", f.read().strip())
 ```
 
-**包装器** `sandbox.c`：Landlock 部分与 4.3.2 同源（多了当前目录的写授权），seccomp 部分把 4.1 的结构反向使用——默认 `ALLOW` 的封禁名单。为什么 Lab 用封禁名单而 4.1 讲白名单？给 CPython 全量运行期画像需要上百个系统调用，白名单必须基于画像生成，抄一份通用名单必把 python 打死；工程上正确的路线正是 4.1 演示的「先 LOG/strace 画像、再收紧为白名单」，本 Lab 以封禁名单演示**拦截点的正交性**（runc 默认 profile 即白名单，见第 6 章）。
+**包装器** `sandbox.c`：Landlock 部分与 4.3.2 同源（多了当前目录的写授权），seccomp 部分把 4.1 的结构反向使用——默认 `ALLOW` 的封禁名单。为什么 Lab 用封禁名单而 4.1 讲白名单？给 CPython 全量运行期画像需要上百个系统调用，白名单必须基于画像生成，抄一份通用名单必把 python 打死；工程上正确的路线正是 4.1 演示的「先 LOG/strace 画像、再收紧为白名单」，本 Lab 以封禁名单演示**拦截点的正交性**（runc 默认 profile 即白名单，详见第 6 章）。
 
 ```c
 /* sandbox.c —— Landlock(路径面) + seccomp(入口面) 双层包装器
@@ -654,7 +655,7 @@ int main(int argc, char **argv)
     landlock_setup();
     seccomp_denylist();
     execvp(argv[1], &argv[1]);
-    die("execvp");     /* execve 不在任何封禁名单内；当前 Landlock ABI 亦不管 exec */
+    die("execvp");     /* 演示的 handled 未含 EXECUTE 才不拦 exec；圈定 LANDLOCK_ACCESS_FS_EXECUTE 即可拦 */
 }
 ```
 
@@ -720,7 +721,7 @@ cc -O2 -Wall -o sandbox sandbox.c
 
 ## 延伸阅读
 
-- Jake Edge, *A seccomp overview*, Linux Plumbers Conference 2015（LWN 报道）——严格模式到过滤模式的设计史，Will Drewry 的原始动机与「首条指令不得 ALLOW」等内核约束。
+- Jake Edge, *A seccomp overview*, Linux Plumbers Conference 2015（LWN 报道）——严格模式到过滤模式的设计史，Will Drewry 的原始动机与内核过滤器的真实校验规则。
 - Christian Brauner, *The Seccomp Notifier: New Frontiers in Unprivileged Container Development*（2020 博客系列）——unotify 三个 ioctl 的逐参数工程讲解，含 rootless 容器代理实例。
 - `seccomp_unotify(2)` 与 `landlock_create_ruleset(2)` 手册页——TOCTOU 一节是内核官方给 unotify 开发者的安全合同；后者附最小可用代码序列。
 - Michael Kerrisk, *Using seccomp to limit the kernel attack surface*（ContainerCon EU 2016 讲义）——man 页面作者写的动作语义与画像流程，勘误友好。

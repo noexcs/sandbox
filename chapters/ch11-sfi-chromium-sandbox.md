@@ -37,7 +37,7 @@ Wahbe、Lucco、Anderson 与 Graham 在 SOSP 1993 提出的 SFI，针对的是�
 - **域内的合法计算完全在墙这边**。SFI 不检查语义：程序在自己域内把待发送结构体的字段改掉，墙不会响。所以任何 SFI 系统都必须再配一道**接口校验**，否则攻破沙箱只需攻破数据。这一条会在 11.2.3 与 11.5 以 Mojo 的形式再次出现。
 - **可静态重写是前提**。内联汇编、自修改代码、运行时生成的跳转表都要额外处理，NaCl 因此对二进制下了很硬的约束。
 
-Google 的 Native Client（Yee 等，IEEE S&P 2009）是 SFI 在 x86-64 上最大规模的落地：32 字节 bundle；"no store into branch target"（禁止任何 store 写入可执行页，这样即便跳进立即数区也只会落到预置的 trap 指令）；代码段与数据段各自掩码；系统调用只能通过少量 trampoline 入口进入。NaCl/PNaCl 作为插件运行系统在 2020–2021 年间从 Chrome 退役，但它的约束被两个后代完整继承：WebAssembly（干脆不给原生指令，从源头消灭指令边界问题，见第 13 章）与 V8 堆沙箱（把掩码从每条指令挪到一次性编码，见 11.2.4）。
+Google 的 Native Client（Yee 等，IEEE S&P 2009）是 SFI 在 x86-64 上最大规模的落地：32 字节 bundle；"no store into branch target"（禁止任何 store 写入可执行页，这样即便跳进立即数区也只会落到预置的 trap 指令）；代码段与数据段各自掩码；系统调用只能通过少量 trampoline 入口进入。NaCl/PNaCl 作为插件运行系统在 2020–2021 年间从 Chrome 退役，但它的约束被两个后代完整继承：WebAssembly（干脆不给原生指令，从源头消灭指令边界问题，详见第 13 章）与 V8 堆沙箱（把掩码从每条指令挪到一次性编码，见 11.2.4）。
 
 ### 11.1.2 硬件开始帮忙：内存保护键、内存标记扩展、指针认证码
 
@@ -47,7 +47,7 @@ Google 的 Native Client（Yee 等，IEEE S&P 2009）是 SFI 在 x86-64 上最�
 
 这带来一种很实在的用法：**用 key 换地址空间**。Wasmtime 的池化分配器（pooling allocator，代码生成走 Cranelift）在支持 MPK 的 x86 Linux 上把多个 Wasm 实例的线性内存"条纹化（striped）"排在同一大块保留区内，每个 slot 一个 key；实例切换只改 `PKRU` 而不再 `mmap`/`munmap`，于是同一份保留内存能塞下多倍的实例槽位（官方示例 `examples/mpk.rs` 测量的正是这个倍率，并提醒每个受保护 slot 独占一个虚拟内存区域（VMA），需要调大 `vm.max_map_count`）。V8 也在做类似的窄用途：`JSDispatchTable` 这类控制流元数据在支持的平台上直接用 PKEY 做硬件写保护（`docs/sandbox/architecture.md` 中的 `CFIMetadataWriteScope`），把"沙箱内可以任意写"与"改派发表"在硬件层面分开。
 
-MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键；粒度是页，相邻对象被迫同生共死；`PKRU` 是线程局部而非调用帧局部，进出隔间要软件自己记得切换；老 CPU 与多数 ARM 平台没有对应物（ARM 世界里的对应路线是 CHERI，见第 21 章）。
+MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键；粒度是页，相邻对象被迫同生共死；`PKRU` 是线程局部而非调用帧局部，进出隔间要软件自己记得切换；老 CPU 与多数 ARM 平台没有对应物（ARM 世界里的对应路线是 CHERI，详见第 21 章）。
 
 **MTE：16 字节粒度、4 bit 标签，是检测器不是墙。** Armv8.5-A 的内存标记扩展（Memory Tagging Extension, MTE，FEAT_MTE2）给内存每 16 字节颗粒（granule）存一个 4 bit 分配标签（allocation tag），指针把同一标签放在未使用的高字节里（top-byte ignore）；`STG`/`LDG` 负责设置标签，普通访存由硬件比较标签，不匹配时按配置触发同步异常（sync，地址精确）或异步记录（async，只知大概位置）。Chromium 的分配器 PartitionAlloc 已经接上：64 位平台上最小对齐 `kAlignment = 16` 恰好等于 `kMemTagGranuleSize`，一个 slot 一个均匀标签，释放时换成随机标签，从而把释放后使用（use-after-free）的复用变成大概率异常（见 `base/allocator/partition_allocator` 的 `memory_tagging.md`）。量产端第一款支持 MTE 的手机是 Pixel 8 一代，Android 上目前仍以开发者选项为主，同步模式的性能与稳定性代价是官方文档明写的原因。
 
@@ -77,55 +77,59 @@ MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键�
 ```mermaid
 flowchart TB
   subgraph B["Browser 进程（Broker，特权）"]
-    POL["策略判定<br/>权限 / 同源 / 下载 / 文件路径"]
-    UI["窗口与标签页 / 扩展宿主"]
-    BRK["mojo::core::Broker<br/>句柄与共享内存分发"]
+    POL["策略判定<br/>权限/同源/下载/路径"]
+    UI["窗口与标签页<br/>扩展宿主机"]
+    BRK["mojo Broker<br/>句柄与共享内存分发"]
+    POL ~~~ BRK ~~~ UI
   end
   subgraph Z["zygote（Linux）"]
-    ZY["预加载 ICU/NSS/V8 快照<br/>fork 出 Target，官方称每进程省约 8 MB"]
+    ZY["预加载库快照<br/>fork 出 Target<br/>每进程省数 MB"]
   end
-  subgraph R1["Renderer 进程 #1（site A）"]
+  subgraph R1["Renderer #1（site A）"]
     V8A["V8 + Blink"]
-    SBX["Target 沙箱<br/>seccomp(2) BPF / Seatbelt / 受限令牌"]
+    SBX["Target 沙箱<br/>seccomp BPF / Seatbelt<br/>受限令牌"]
+    V8A ~~~ SBX
   end
-  subgraph R2["Renderer 进程 #2（site B）"]
+  subgraph R2["Renderer #2（site B）"]
     V8B["V8 + Blink"]
   end
   subgraph O["其它低特权 Target"]
     GPU["GPU 进程"]
     NETS["Network Service"]
-    UTY["Utility：音频 / 视频解码 / 字体"]
+    UTY["Utility：<br/>音频/解码/字体"]
+    GPU ~~~ NETS ~~~ UTY
   end
   KERNEL["操作系统内核"]
   INTERNET["互联网"]
-  R1 <-->|"Mojo 强类型消息"| B
-  R2 <-->|"Mojo 强类型消息"| B
-  O <-->|"Mojo 强类型消息"| B
-  Z -.->|"fork 后装过滤器"| R1
-  Z -.->|"fork 后装过滤器"| R2
-  POL -->|"只转发被允许的请求"| NETS
+  R1 <-->|"Mojo 消息"| B
+  R2 <-->|"Mojo 消息"| B
+  O <-->|"Mojo 消息"| B
+  Z -.->|"fork 后装过滤"| R1
+  Z -.->|"fork 后装过滤"| R2
+  POL -->|"仅转发白名单"| NETS
   NETS --> INTERNET
   SBX -->|"白名单内的调用"| KERNEL
-  R1 -.->|"白名单外：SECCOMP_RET_TRAP"| KERNEL
+  R1 -.->|"白名单外 → TRAP"| KERNEL
+  R1 ~~~ R2 ~~~ O
 ```
 
 图 11-1 的组织方式就是沙箱设计文档（`sandbox/docs/design/sandbox.md`）反复强调的一句话：**特权不能全下放，也不能散在各处**——收敛成一个 Broker 进程，让它成为窗口系统、磁盘、网络与权限对话框的唯一入口；所有"要不要允许"的判断写在 Broker 侧，而不是让 Target 自己决定。这个位置也决定了它是攻击面最集中之处，因此后两小节（站点隔离与 Mojo 校验）都在做同一件事：**减少 Broker 必须自己判断的东西**。
 
 Target 进程如何变成"零权限"，Linux 侧的做法最能说明层次（`sandbox/linux/README.md`、`docs/linux/zygote.md`、`docs/linux/sandbox_ipc.md`）：
 
-1. **zygote fork**。一个已加载好 ICU/NSS/V8 快照的常驻进程负责 `fork(2)` 出 Target：既摊薄启动时间，也让"何时产生进程"对 Target 自身不可见；官方文档给出每进程可省下约 8 MB。
+1. **zygote fork**。一个已加载好 ICU/NSS/V8 快照的常驻进程负责 `fork(2)` 出 Target：既摊薄启动时间，也让"何时产生进程"对 Target 自身不可见；按 Chromium 团队的口径，每个 Target 可省下数 MB 级的加载与映射开销。
 2. **命名空间与根**。进入全新的 PID 与网络命名空间（看不到别的进程、不能直接联网），再把根目录 `chroot(2)` 到一个空的只读目录（实现上借用自身 `/proc` 下的目录，由共享 `CLONE_FS` 的辅助进程完成）。
 3. **能力与身份**。`capset(2)` 丢掉全部继承的能力位，再降回普通用户 uid/gid；用 `prctl(2)` 标记为不可 dump，使无 `CAP_SYS_PTRACE` 者无法 `ptrace(2)` 它。这套动作由 setuid 辅助程序 `/opt/google/chrome/chrome-sandbox` 完成——这正是 `--no-sandbox` 与 `--disable-setuid-sandbox` 两个开关破坏力远比听起来大的原因（11.4 会实测）。
 4. **`seccomp(2)` BPF 过滤器**。默认拒绝的白名单，在系统调用路径早期求值，因此同时做两件事：限制进程能做什么，以及缩小内核暴露给它的代码面。策略按进程类型区分（`sandbox/policy/linux/bpf_renderer_policy_linux.cc`、`sandbox/linux/seccomp-bpf-helpers/baseline_policy.cc`），并对 `ioctl(2)` 这类"万能入口"按请求码收窄、对 `socket(2)` 收窄地址族。过滤器必须覆盖"你没写过的代码"——所有依赖库可能发出的调用——这就是 Chromium 要求沙箱测试必须在沙箱内跑的原因。
 5. **剩下的系统服务走代理**。Target 需要的少数系统服务由 Broker 代做：共享内存等经 `mojo::core::Broker`；更早的基于文件描述符的 Sandbox IPC（zygote 在 fd 4 上放一个 `UNIX DGRAM` socket）今天只剩时区/localtime 查询这类极窄用途。
 
-macOS 上对应的是 Seatbelt（SBPL profile），Windows 上是受限令牌（Restricted Token）+ 低完整性级别（Integrity Level）+ 作业对象（Job Object）+ AppContainer，外加 win32k 系统调用锁定，把图形子系统的内核入口也关掉——两套均详见第 5 章。本章只强调一点：**这些平台机制在 Chromium 里是可组合的可选层，策略语义全部集中在 Broker，平台差异被封在 `sandbox/policy/` 后面**。
+macOS 上对应的是 Seatbelt（SBPL profile），Windows 上是受限令牌（Restricted Token）+ 低完整性级别（Integrity Level）+ 作业对象（Job Object）+ AppContainer，外加 win32k 系统调用锁定，把图形子系统的内核入口也关掉——两套均见第 5 章。本章只强调一点：**这些平台机制在 Chromium 里是可组合的可选层，策略语义全部集中在 Broker，平台差异被封在 `sandbox/policy/` 后面**。
 
 ### 11.2.2 站点隔离：把同源策略搬进 MMU
 
 2018 年 1 月的 Spectre 让浏览器安全模型里一条隐含假设破产：**"JavaScript 读不到跨源数据"过去是靠"代码里不会去读"保证的**。推测执行下的瞬态读不受软件检查约束，而当时的桌面 Chrome 一个 renderer 进程里可以并存多个站点（同一标签页里的跨源 `<iframe>`）。只要攻击者能触发一次任意读，同进程里兄弟站点的数据就在同一个地址空间里等他。
 
-站点隔离（Site Isolation）的回答是架构级的：**让跨源数据物理上不存在于同一个地址空间**。桌面 Chrome 自 67 版（2018 年）起默认启用严格站点隔离（Strict Site Isolation）——一个 renderer 最多承载一个站点（site = scheme + eTLD+1；注意不是源（origin），否则同站的 `www` 与 `api` 会不断换进程）。跨源 iframe 因此必然落在另一个进程里。
+站点隔离（Site Isolation）的回答是架构级的：**让跨源数据物理上不存在于同一个地址空间**。桌面 Chrome 自 67 版（2018 年）起默认启用**站点隔离（Site Isolation）**——一个 renderer 最多承载一个站点（site = scheme + eTLD+1；注意不是源（origin），否则同站的 `www` 与 `api` 会不断换进程）。跨源 iframe 因此必然落在另一个进程里。要区分术语：更进一步的 **Strict Site Isolation** 连跨源的子资源响应也按 origin 单独切进程，它需要企业策略或 flag 开启，并非桌面默认——默认态下同站不同源（`a.example.com` 与 `b.example.com`）仍共享进程，这正是后来被称作 same-site weakness 的残留面。
 
 但进程边界本身不构成信任边界，还需要三个补漏（`docs/process_model_and_site_isolation.md` 与 "Blocking Cross-Site Documents"）：
 
@@ -133,7 +137,7 @@ macOS 上对应的是 Seatbelt（SBPL profile），Windows 上是受限令牌（
 - **跨站导航请求由 Broker 代发起**。若 renderer 请求一个可能重定向到其他站点的导航，请求由浏览器侧发出（NavigationRequest interception），避免"跨站重定向后的响应"出现在请求方进程里。
 - **MIME 类型确认**。防止恶意站点把 HTML 标成 `text/plain` 之类，让它在别人的进程里被当脚本执行——只有"确认确实是该类型"才允许按该类型走。
 
-两个代价必须如实写出。其一是**站点粒度不等于源粒度**：同站不同源（`a.example.com` 与 `b.example.com`）同进程，因此进程内任意读仍能跨 SOP 读同站兄弟——这是一条被写进威胁模型、明确接受的风险。其二是**能力协商变严**：只有 `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` 把页面拉进严格隔离模式，`crossOriginIsolated` 才为真，`SharedArrayBuffer` 这类可被用作高精度时钟的能力才开放。同一博弈在边缘运行时里的另一种解法见第 12 章。
+两个代价必须如实写出。其一是**站点粒度不等于源粒度**：同站不同源（`a.example.com` 与 `b.example.com`）同进程，因此进程内任意读仍能跨 SOP 读同站兄弟——这是一条被写进威胁模型、明确接受的风险。其二是**能力协商变严**：只有 `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` 把页面拉进严格隔离模式，`crossOriginIsolated` 才为真，`SharedArrayBuffer` 这类可被用作高精度时钟的能力才开放。同一博弈在边缘运行时里的另一种解法详见第 12 章。
 
 ### 11.2.3 Mojo：跨墙只说强类型的话
 
@@ -165,11 +169,11 @@ interface URLLoaderFactory {
 **地址空间布局。** 64 位桌面上一次性预留 **1 TiB（`kSandboxSize = 2^40`）连续虚拟地址空间**，前后各 32 GiB 的 `PROT_NONE` 护栏页（Guard Page，把护栏页思想放大到地址空间尺度）；Android 因用户态只有 39 bit 地址空间而缩小规模。（不少二手资料写的"16 GiB 预留"是早期提案阶段的数字，以 `include/v8-internal.h` 里的常量为准。）
 
 ```mermaid
-flowchart LR
-  G1["护栏区 32 GiB<br/>PROT_NONE 未映射"] --> CAGE["指针压缩笼 4 GiB<br/>Tagged 堆对象<br/>基址寄存器 r14 / x28"]
-  CAGE --> BS["backing store / ArrayBuffer<br/>ExternalString / Wasm 内存<br/>SandboxedPointer：40 bit 偏移"]
+flowchart TD
+  G1["护栏区 32 GiB<br/>PROT_NONE 未映射"] --> CAGE["指针压缩笼 4 GiB<br/>Tagged 堆对象<br/>基址 r14 / x28"]
+  CAGE --> BS["backing store<br/>ArrayBuffer / ExternalString<br/>SandboxedPointer 40bit"]
   BS --> G2["护栏区 32 GiB<br/>PROT_NONE 未映射"]
-  TPT["沙箱外：TrustedCage 4 GiB<br/>TrustedSpace：代码 / 字节码<br/>外加四张间接表"]
+  TPT["沙箱外 TrustedCage<br/>TrustedSpace 代码/字节码<br/>外加四张间接表"]
   CAGE -.->|"只能存 32 bit 句柄"| TPT
 ```
 
@@ -210,20 +214,20 @@ flowchart LR
 生产隔离模式（图 11-3）就是把上面四条各自关掉。
 
 ```mermaid
-flowchart LR
+flowchart TD
   CTRL["Agent 控制端<br/>模型 + 工具编排"]
-  subgraph VM["一次性 MicroVM / 容器（第 6–9 章）"]
-    subgraph BR["Chromium（内层：本章的三道墙）"]
+  subgraph VM["一次性 MicroVM / 容器"]
+    subgraph BR["Chromium（三道墙）"]
       BB["Browser 进程（Broker）"]
-      RR["Renderer ×N<br/>seccomp(2) BPF / Seatbelt"]
+      RR["Renderer ×N<br/>seccomp BPF / Seatbelt"]
     end
-    CDP["CDP 127.0.0.1:9222<br/>仅沙箱内可达"]
-    PX["出站代理<br/>域名 allowlist + 私网拒绝"]
-    TMP["一次性 user-data-dir"]
+    CDP["CDP :9222<br/>仅沙箱内可达"]
+    PX["出站代理<br/>域名 allowlist<br/>私网拒绝"]
+    TMP["一次性<br/>user-data-dir"]
   end
   NET["公网"]
   BAD["IMDS / 内网服务"]
-  CTRL -->|"认证过的反向通道<br/>令牌 + mTLS，不转发裸 9222"| CDP
+  CTRL -->|"认证反向通道<br/>令牌 + mTLS"| CDP
   BB --> RR
   TMP -.-> BR
   RR -->|"HTTP(S)"| PX
@@ -231,7 +235,7 @@ flowchart LR
   PX -.->|"默认拒绝"| BAD
 ```
 
-要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**——外层容器不等于浏览器沙箱，而 CI 里靠 `--no-sandbox` 把内层拆掉是最常见的错误做法（11.4 实测它关掉了什么）；CDP 只绑 `127.0.0.1`、控制端在同一网络命名空间内，永远不做 `-p 9222:9222` 或 `socat` 转发，远程侧只暴露认证过的通道；出站（Egress）在代理层做域名白名单并拒绝全部私网段（第 15 章主责）；不注入长期 cookie，凭证由占位符令牌代填（第 15 章）；任务超时即销毁整个实例（第 18 章的熔断开关（Kill Switch））。
+要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**（CI 里靠 `--no-sandbox` 拆内层是最常见的错误，11.4 实测它关掉了什么）；CDP 只绑 `127.0.0.1`、控制端同处沙箱内，绝不做 `-p 9222:9222` 之类端口转发；出站（Egress）默认拒绝 + 域名白名单，凭证由占位符令牌代填（第 15 章）；超时即销毁实例（第 18 章的熔断开关（Kill Switch））。
 
 | Agent 风险 | 机制根源 | 首选缓解 | 兜底缓解 |
 | --- | --- | --- | --- |
@@ -490,7 +494,7 @@ int main(void)
 }
 ```
 
-这个 60 行的程序就是 Broker/Target 范式的下半句：**Target 一旦只能 `read`/`write` 已有的文件描述符，它想开新文件、联网、`fork` 就只能向另一个进程求助**——而那个进程持有全部特权，于是所有"要不要"的问题都被迫集中到一处，也就是 11.2.3 里说的强类型接口 + 白名单必须存在的原因。把 `SECCOMP_RET_TRAP` 换成 `SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)`，你会看到程序不再崩溃而是调用返回 `EPERM`：这也是一个值得亲手对比的失效模式差异（Chromium 对未知调用选择的是响亮失败，而不是悄悄返回错误码）。
+这个程序就是 Broker/Target 范式的下半句：**Target 一旦只能 `read`/`write` 已经握有的文件描述符，它想开新文件、联网、`fork` 就只能向另一个进程求助**——所有"要不要"因此被迫集中到一处，这正是 11.2.3 的强类型接口与白名单必须存在的理由。把 `SECCOMP_RET_TRAP` 换成 `SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)`，程序不再崩溃而是调用返回 `EPERM`：这是一个值得亲手对比的失效模式差异——Chromium 对未知调用选择响亮失败，而不是悄悄返回错误码。
 
 ## 11.5 案例复盘：知道 port name，就等于拿到了能力
 
@@ -504,19 +508,19 @@ int main(void)
 
 1. renderer 已完全控制（V8 漏洞给出任意读写，甚至不需要逃出 V8 堆沙箱）。
 2. 目标：`NetworkService` 的 port。拿到它就能调用 `CreateNetworkContext`，而该接口允许指定 cookie SQLite 数据库的**路径**——一个由特权进程执行的、路径可控的文件写。
-3. 泄露手段：`NodeName`/`PortName` 是 128 bit 随机值，存在目标进程的内存里。作者让目标 Node 去查找一个不存在的 port：哈希桶冲突时，实现会读出同桶另一条记录的完整哈希，而 port 名字通常就在同一缓存行里。随后用 TAA/MFBDS 从微架构缓冲里把这 64 字节采样出来。为了让概率可行，他用带 navigation preload 的 service worker 加上被服务端卡住的 iframe 请求，制造数千个长期存活的特权 `URLLoaderFactory` 把哈希表撑大；再用每条 32 KB 的消息把目标值从 L1 挤出去。触发路径则找的是一个 renderer 能影响到的调用：伪造 WebRTC 连接反复 connected/disconnected，导致 Browser 不断向 `NetworkService` 发 `OnPeerToPeerConnectionsCountChange`，把目标值写进缓冲。
-4. 提权：伪冒一条消息给 `NetworkService`，创建 cookie 数据库位于 `%APPDATA%\…**\cookies.bat** 的 NetworkContext；然后写一条内容为 `"\r\ncalc.exe\r\n"` 的 cookie。Windows 批处理会跳过文件开头的垃圾直到换行，于是下次登录执行任意命令。同一条思路的另一个原语是伪冒给特权 `URLLoaderFactory`（它无视 same-site 策略且被允许上传本地文件），把 `/etc/passwd` 传到攻击者站点。整条链平均 1–2 分钟。
+3. 泄露手段：`NodeName`/`PortName` 是 128 bit 随机值，存在目标进程的内存里。作者让目标 Node 去查找一个不存在的 port：哈希桶冲突时实现会读出同桶另一条记录的完整哈希，而 port 名字通常就在同一缓存行里，随后用 TAA/MFBDS 从微架构缓冲采样这 64 字节。为了让概率可行，他用带 navigation preload 的 service worker 加被服务端卡住的 iframe 请求，制造数千个长期存活的特权 `URLLoaderFactory` 撑大哈希表，再用每条 32 KB 的消息把目标值挤出 L1；触发路径找的是 renderer 能影响到的调用——伪造 WebRTC 连接反复 connected/disconnected，使 Browser 不停向 `NetworkService` 发 `OnPeerToPeerConnectionsCountChange`，把目标值写进缓冲。
+4. 提权：伪冒一条消息给 `NetworkService`，创建一个 NetworkContext 并把其 cookie SQLite 数据库路径指向用户自启动目录里的 `cookies.bat`；然后写一条内容为 `"\r\ncalc.exe\r\n"` 的 cookie。Windows 批处理会跳过文件开头的垃圾直到换行，于是下次登录执行任意命令。同一条思路的另一个原语是伪冒给特权 `URLLoaderFactory`（它无视 same-site 策略且被允许上传本地文件），把 `/etc/passwd` 传到攻击者站点。整条链平均 1–2 分钟。
 5. 纯软件替代：步骤 3 换成 blob 实现里的整数溢出（crbug.com/779314）读 Browser 进程堆内存，其余不变。
 
 **根因，分三层各一句。**
 
 - **能力模型的实现细节**：Mojo 的能力寻址把"权限"实现为"知道一个 128 bit 随机值"。这与第 1 章定义的能力句柄之间的差距就是漏洞本身——内核的 fd 是**索引**，跨进程不可读，能力由内核持有；port name 是**值**，值会留在内存里，而内存可以被推测执行读走。"知道即拥有"遇上了"能读即知道"。
-- **校验位置**：`NetworkService` 收到消息后按"消息结构合法 + 来源 port 合法"处理，结构校验（11.2.3 的第二条）完全生效，但没有第二重"这个发起者是否有权使用该 port"的复核——因为在设计里，持有名字就是持有能力。防线只有一层，那一层的强度是随机数的熵，而熵是可被侧信道消耗的。
+- **校验位置**：`NetworkService` 收到消息后按"结构合法 + 来源 port 合法"处理，结构校验（11.2.3 第二条）完全生效，但没有第二重"该发起者是否有权使用这个 port"的复核——设计里持有名字就是持有能力。防线只有一层，其强度是随机数的熵，而熵可以被侧信道消耗。
 - **硬件**：MDS/TAA 的微码缓解在特权上下文切换处清理缓冲，但同步多线程（Simultaneous Multithreading, SMT）下同物理核的兄弟线程不受该清理保护，所以作者给出的可用缓解只有"关超线程或实现分组调度"。
 
-**启示。** 第一，信息泄露型缺陷不是"只是 ASLR 绕过"：能读跨进程内存，就等于能把能力从别人手里搬到自己手里。第二，评估沙箱时要按"攻击者若能读到同机其他进程的内存"来估威胁——这类读原语在共享云主机 + SMT 的环境里是可获得的。第三，对 Browser Agent 场景，这不是理论：多租户 Agent 跑在同一台开超线程的宿主机上，就是本章这个案例的适用条件。
+**启示。** 信息泄露型缺陷不是"只是 ASLR 绕过"：能读跨进程内存，就能把能力从别人手里搬到自己手里；因此评估沙箱要按"攻击者能读到同机其他进程内存"来估威胁，而这类读原语在共享云主机 + SMT 环境里是可获得的。对 Browser Agent 场景这不是理论：多租户 Agent 跑在同一台开超线程的宿主机上，就是这个案例的适用条件。
 
-**历史对照（同一条教训的 2012 年版本）。** Java Applet 沙箱走的是"类型安全 + 运行时校验"的路线，失守的方式是类型混淆：Java 7 的 `AtomicReferenceArray` 因字段类型推断被 JIT 误信，攻击者让本该装着 `String` 的数组被当成装着 `sun.misc.Unsafe` 的数组来读，于是拿到 `Unsafe`，得到任意内存读写，再加载本地库——`SecurityManager` 全废（CVE-2012-0507，2012 年初在野利用；同批修复中还有同类缺陷 CVE-2012-0519）。今天 V8 把 `Code`/`BytecodeArray` 搬到沙箱外、强制 `BytecodeVerifier` 校验后才 `Publish`、禁止泛型可信容器暴露句柄，正是把这条 12 年前的教训写成了架构约束。
+**历史对照（同一条教训的 2012 年版本）。** Java Applet 沙箱走"类型安全 + 运行时校验"路线，失守方式也是类型混淆：Java 7 的 `AtomicReferenceArray` 字段类型被 JIT 误信，攻击者让装着 `String` 的数组被当成装着 `sun.misc.Unsafe` 的数组读出来，拿到 `Unsafe` 即得任意读写，再加载本地库，`SecurityManager` 全废（CVE-2012-0507，2012 年初在野利用；同批修复里还有同类缺陷 CVE-2012-0519）。今天 V8 把 `Code`/`BytecodeArray` 搬到沙箱外、校验通过才 `Publish`、禁止泛型可信容器暴露句柄，正是把这条教训写成了架构约束。
 
 ## 架构权衡与选型建议
 
@@ -527,7 +531,7 @@ int main(void)
 | MicroVM（第 9 章） | 虚拟机 | 高 | 百毫秒级 | VM-Exit 或 vsock 往返 | 任意二进制、多租户不可信负载 | VMM 缺陷、配置逃逸 |
 | 双层嵌套（VM + 浏览器三墙） | 复合 | 最高 | 最高 | 多层 | Computer-Use / Browser Agent 生产部署 | 自己把内层关掉（`--no-sandbox`） |
 
-什么时候照抄 Chromium 的多进程 + 强类型 IPC 模型：要执行的负载**同时**满足"来自互联网、能表达任意计算（JS/Wasm/JIT）、需要本地资源（网络/文件/窗口）"三个条件——Browser Agent、网页归档、RPA、插件宿主都属于此类。什么时候不该：纯计算型工具代码，用第 12 章的 Isolate 或第 13 章的 Wasm 能把密度做高一到两个数量级；需要跑任意原生二进制，直接上第 9 章的 MicroVM，别指望在用户态造出等价强度。
+什么时候照抄这套多进程 + 强类型 IPC 模型：负载**同时**满足"来自互联网、能表达任意计算（JS/Wasm/JIT）、需要本地资源（网络/文件/窗口）"——Browser Agent、网页归档、RPA、插件宿主机都是此类。什么时候不该：纯计算型工具代码用第 12/13 章的 Isolate 或 Wasm，密度能高一到两个数量级；要跑任意原生二进制直接上第 9 章的 MicroVM，别指望在用户态造出等价强度。
 
 四条不可协商的工程底线（前两条来自 11.2，第三条来自 11.2.3/11.5，第四条来自 11.3）：
 
@@ -540,9 +544,9 @@ int main(void)
 
 - SFI 用三条重写规则（域掩码、访存折回、安全指令组）在同一个地址空间里造出墙；代价随"是否也检查读"陡增（1993 年数据：读写全查 +22%，只查写 +4%），而它从不检查语义——这是所有 SFI 系统都必须再加一道接口校验的原因。
 - 硬件辅助的三种手段强度不同：MPK 给 16 个页粒度的域、零运行时指令（Linux 4.9+，Wasmtime 与 V8 都在用）；MTE 给 16 字节 4 bit 标签，是概率性检测器；PAC 给指针签名，只挡"写任意值"这一类篡改。三者都不能替代信任边界。
-- Chromium 把墙砌在三处：Target 进程的默认拒绝沙箱（`seccomp(2)` BPF / Seatbelt / 受限令牌）、站点隔离（把同源策略变成 MMU 强制，代价是进程数与跨源能力协商）、V8 堆沙箱（1 TiB 地址空间 + 护栏区 + 沙箱外间接表，把引擎内的任意读写降级为受限读写）。三道墙的执行者、假设与绕过条件互不相同，必须叠加。
+- Chromium 把墙砌在三处：Target 的默认拒绝沙箱（`seccomp(2)` BPF / Seatbelt / 受限令牌）、站点隔离（同源策略变成 MMU 强制）、V8 堆沙箱（1 TiB 地址空间 + 护栏区 + 沙箱外间接表）。三道墙的执行者、假设与绕过条件互不相同，只能叠加，不能替代。
 - Mojo 用强类型消息校验 + 接口白名单 + "策略在 Broker"支撑跨墙通道，但它的能力是**以值传递**的；11.5 的 RIDL 链条证明，一旦值可被跨进程读出，提权只需要一条合法接口。
-- 给 AI Agent 开浏览器时，威胁模型不是"网页打穿浏览器"，而是"你把已认证的通用远程代理交给了可被注入的程序"：CDP 无鉴权、浏览器是 SSRF 理想跳板、`file://` 与持久 Profile 直接连着本地文件和凭证。
+- 给 AI Agent 开浏览器时，威胁模型不是"网页打穿浏览器"，而是"你把已认证的通用远程代理交给了可被注入的程序"：CDP 无鉴权、浏览器是 SSRF 的理想跳板、`file://` 与持久 Profile 直通本地文件和凭证。
 - **下一章预告**：如果连"一个站点一个进程"的内存都付不起，就得把多个租户塞回同一个进程。第 12 章讲 V8 Isolates——边缘函数运行时怎样用堆隔离 + 显式权限 + 计时器模糊化，在密度与 Spectre/JIT 漏洞之间走钢丝。
 
 ## 延伸阅读
@@ -550,7 +554,7 @@ int main(void)
 - Wahbe, Lucco, Anderson & Graham, *Efficient Software-Based Fault Isolation*, SOSP 1993（<https://dl.acm.org/doi/10.1145/168619.168635>）——掩码与"安全指令组"的原始定义，以及开销数字的第一手出处。
 - Tan 等, *Principles and Implementation Techniques of Software-Based Fault Isolation*, CCS 2023——现代 SFI 的统一分类与硬件配合路线（Segue、ColorGuard 等），是 11.1 的最佳延伸。
 - Yee 等, *Native Client: A Sandbox for Portable, Untrusted x86 Native Code*, IEEE S&P 2009——bundle、"no store into branch target" 与 trampoline 在 x86-64 上的具体约束。
-- V8 仓库 `docs/sandbox/architecture.md` 与 `src/sandbox/README.md`，配合 v8.dev 博客 *The V8 Sandbox*（2024）——1 TiB 布局、四张间接表、四类沙箱缺陷模式；这份文档的"评审清单"部分对写 C++/Torque 的人价值最高。
+- V8 仓库 `docs/sandbox/architecture.md` 与 `src/sandbox/README.md`，配合 v8.dev 博客 *The V8 Sandbox*（2024）——1 TiB 布局、四张间接表、四类沙箱缺陷模式，最后一节可直接当代码评审清单用。
 - Chromium 仓库 `docs/process_model_and_site_isolation.md`、`sandbox/docs/design/sandbox.md`、`sandbox/linux/README.md`、`docs/linux/zygote.md`——进程模型、站点定义、setuid + 命名空间 + `seccomp(2)` BPF 的具体做法。
 - `mojo/core/README.md` 的 Security 节 + Röttger, *Escaping the Chrome Sandbox with RIDL*（Project Zero, 2020-02-15）——"port name 即能力"的官方表述，以及能力被推测执行读走后的完整利用链。
-- Linux `pkeys(7)` / `pkey_mprotect(2)`、Intel SDM 的 MPK 与 CET 章节、Arm ARM 的 FEAT_MTE2 与 FEAT_PAuth 章节——硬件位域与失败语义的权威定义；再配 Wasmtime 的 `examples/mpk.rs` 与文档 *Memory Protection Keys* 看 MPK 如何换密度（与第 13 章衔接）。
+- Linux `pkeys(7)` / `pkey_mprotect(2)`、Intel SDM 的 MPK 与 CET 章节、Arm ARM 的 FEAT_MTE2 与 FEAT_PAuth 章节——硬件位域与失败语义的权威定义；Wasmtime 的 `examples/mpk.rs` 与文档 *Memory Protection Keys* 演示如何用 MPK 换密度（与第 13 章衔接）。

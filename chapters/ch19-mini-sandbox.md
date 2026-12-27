@@ -132,7 +132,7 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
     }
 
     // 3) 能力上限：无论策略作者写了多宽，引擎都用自己的硬上限夹逼。
-    //    例如 pids 不得超过宿主 pid 上限的一半，memory 不得超过物理内存。
+    //    例如 pids 不得超过宿主机 pid 上限的一半，memory 不得超过物理内存。
     if p.spec.limits.pids > MAX_PIDS_CEILING {
         errs.push(PolicyError::ExceedsCeiling("pids".into(), MAX_PIDS_CEILING));
     }
@@ -155,21 +155,22 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 下图给出 `minisb` 的整体数据流：策略是唯一的真相源，四个模块消费同一份策略，后端由 `SandboxDriver` 分派，审计在旁路收集证据。
 
 ```mermaid
-flowchart LR
+flowchart TD
   P["policy.yaml<br/>声明式策略"] --> V["策略校验器<br/>路径/重叠/上限"]
-  V --> M1["模块一<br/>进程隔离器<br/>clone3+pivot_root+cgroup"]
+  V --> M1["模块一<br/>进程隔离器<br/>clone3+pivot_root"]
   V --> M2["模块二<br/>Landlock+seccomp"]
   V --> M3["模块三<br/>凭据代理"]
   V --> M4["模块四<br/>审计+回收"]
   M1 --> SBX["沙箱内<br/>不可信代码"]
   M2 --> SBX
   SBX -->|"egress"| M3
-  SBX -->|"/proc · cgroup events"| M4
+  SBX -->|"/proc / cgroup"| M4
   M4 --> AU["audit.jsonl<br/>执行收据"]
   V --> DRV{"SandboxDriver<br/>后端分派"}
   DRV --> B1["process"]
   DRV --> B2["firecracker"]
   DRV --> B3["wasmtime"]
+  B1 ~~~ B2 ~~~ B3
 ```
 
 ## 19.2 核心引擎：四模块实现
@@ -182,7 +183,7 @@ flowchart LR
 
 这是第 3 章的集大成。机制细节主责在第 3 章，此处只讲**组合顺序**——而组合顺序恰恰是安全性的所在。`minisb` 的选择是 `clone3(2)`（Linux 5.3 引入）一次性带上全部命名空间标志，而非先 `fork` 再多次 `unshare(2)`：一次系统调用进入新命名空间，消除"已 fork 但尚未进命名空间"这个中间态窗口（TOCTOU，见第 4 章）。
 
-rootfs 由宿主目录 **bind mount 为底 + tmpfs 叠加可写层**组装，再用 `pivot_root(2)` 把根切过去——比 `chroot(2)` 更彻底，因为 `pivot_root` 换掉了整个根挂载点，把旧根留在一个可 `MNT_DETACH` 卸载的位置（见第 3 章"pivot_root 与 chroot 的区别"）。
+rootfs 由宿主机目录 **bind mount 为底 + tmpfs 叠加可写层**组装，再用 `pivot_root(2)` 把根切过去——比 `chroot(2)` 更彻底，因为 `pivot_root` 换掉了整个根挂载点，把旧根留在一个可 `MNT_DETACH` 卸载的位置（见第 3 章"pivot_root 与 chroot 的区别"）。
 
 **关键：`clone3` 用 `libc::syscall` 直接构造内核 `struct clone_args`**，绕开 `nix` 对该接口尚在演进的封装，保证与内核 ABI 逐字段对齐。这是系统级沙箱代码的常见做法：
 
@@ -259,11 +260,11 @@ fn spawn_sandbox(entry: extern "C" fn(*mut c_void) -> i32)
 ```rust
 // src/isolator/child.rs —— 沙箱侧初始化序列（关键片段）
 pub fn child_entry(ctx: &ChildCtx) -> Result<(), std::io::Error> {
-    // (1) 把根挂载设为 private/recursive，切断宿主挂载传播（见第 3 章）。
+    // (1) 把根挂载设为 private/recursive，切断宿主机挂载传播（见第 3 章）。
     nix::mount::mount(None, "/", None,
         MsFlags::MS_REC | MsFlags::MS_PRIVATE, None)?;
 
-    // (2) 组装 rootfs：宿主 rootfs 只读 bind + 声明式挂载 + tmpfs。
+    // (2) 组装 rootfs：宿主机 rootfs 只读 bind + 声明式挂载 + tmpfs。
     mount_bind(&ctx.rootfs, "/rootfs.new", MsFlags::MS_BIND | MsFlags::MS_REC)?;
     nix::mount::mount(None, "/rootfs.new", None,
         MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY | MsFlags::MS_REC,
@@ -333,7 +334,7 @@ fn close_range(first: u32, last: u32) -> Result<(), std::io::Error> {
 }
 ```
 
-第 (5) 步是全章的"顿悟点"：**`close_range(2)`（Linux 5.9+）在 `execve` 前清空 fd 表**。runc 那次逃逸的本质，是一个未设 `O_CLOEXEC` 的内部 fd 在 `exec` 容器 init 时把宿主文件系统的引用作为"能力句柄"交进了沙箱——命名空间、`pivot_root`、seccomp 都拦不住它，因为它是一个**已经合法持有的引用**（`openat` 是合法系统调用，fd 是已授权能力）。`minisb` 从不在 exec 前多开 fd，且无条件 `close_range`，于是这一整类"fd 能力泄漏"在这台引擎里**结构性不存在**。这正是"不依赖单层"的具体含义：不是给 seccomp 再补一条规则，而是不让能力句柄有机会跨边界。
+第 (5) 步是全章的"顿悟点"：**`close_range(2)`（Linux 5.9+）在 `execve` 前清空 fd 表**。runc 那次逃逸的本质，是一个未设 `O_CLOEXEC` 的内部 fd 在 `exec` 容器 init 时把宿主机文件系统的引用作为"能力句柄"交进了沙箱——命名空间、`pivot_root`、seccomp 都拦不住它，因为它是一个**已经合法持有的引用**（`openat` 是合法系统调用，fd 是已授权能力）。`minisb` 从不在 exec 前多开 fd，且无条件 `close_range`，于是这一整类"fd 能力泄漏"在这台引擎里**结构性不存在**。这正是"不依赖单层"的具体含义：不是给 seccomp 再补一条规则，而是不让能力句柄有机会跨边界。
 
 `clone3` 之后，父进程做三件事：写用户命名空间的 `uid_map`/`gid_map`（先 `deny` 写 `setgroups`）、把子 pid 写入 cgroup、通过同步 socket 放行子进程继续。父侧启动与同步的时序如下：
 
@@ -356,7 +357,7 @@ sequenceDiagram
   Note over PR,SB: 子经 pidfd 追踪，回收时对整棵进程树发信号
 ```
 
-父进程那三件事里藏着模块一最阴的一个失效模式：**`uid_map` 竞态**。`clone3` 带回 `CLONE_NEWUSER` 后，子进程立刻处于新用户命名空间，但此时 `uid_map` 还是空的——内核把它的 uid 映射到 overflowuid，任何对宿主属主文件的访问都会 `EPERM`。若子进程在父进程写好 `uid_map` 之前就抢先 `pivot_root` 或 `openat`，会得到与"权限真被拒"无法区分的错误，导致偶发启动失败。`minisb` 用一个匿名 `socketpair` 握手把它钉死：子进程进入后第一件事是在 socket 上 `read` 阻塞，父进程写完 `uid_map`/`gid_map`（且先 `deny` 写 `setgroups`，否则非特权下写 `gid_map` 直接 `EPERM`）再 `write` 一字节放行，子进程才继续后面的挂载序列。这类"顺序对了才安全、顺序错了偶发失败"的坑，正是组合式沙箱比单层封装更容易翻车、也因此更需要 19.4 红队回归的地方。
+父进程那三件事里藏着模块一最阴的一个失效模式：**`uid_map` 竞态**。`clone3` 带回 `CLONE_NEWUSER` 后，子进程立刻处于新用户命名空间，但此时 `uid_map` 还是空的——内核把它的 uid 映射到 overflowuid，任何对宿主机属主文件的访问都会 `EPERM`。若子进程在父进程写好 `uid_map` 之前就抢先 `pivot_root` 或 `openat`，会得到与"权限真被拒"无法区分的错误，导致偶发启动失败。`minisb` 用一个匿名 `socketpair` 握手把它钉死：子进程进入后第一件事是在 socket 上 `read` 阻塞，父进程写完 `uid_map`/`gid_map`（且先 `deny` 写 `setgroups`，否则非特权下写 `gid_map` 直接 `EPERM`）再 `write` 一字节放行，子进程才继续后面的挂载序列。这类"顺序对了才安全、顺序错了偶发失败"的坑，正是组合式沙箱比单层封装更容易翻车、也因此更需要 19.4 红队回归的地方。
 
 ### 模块二：Landlock + seccomp（文件系统与系统调用收紧）
 
@@ -696,7 +697,7 @@ pub struct BackendCaps {
 | `start` | `PUT /actions {"action_type":"InstanceStart"}` | 以无 root、`CLONE_INTO_CGROUP` 拉起 firecracker |
 | `pause` | `PATCH /vm {"state":"Paused"}` | —（进程冻结由 API 落 Guest） |
 | `snapshot` | `PATCH /vm {"state":"Paused"}` → `PUT /snapshot/create`（`mem_file_path`+`snap_file_path`） | 快照文件落在 jailer chroot 内、属主受控 |
-| `exec` | vsock（`vsock.uds`）上的 agent 转发 | 与宿主 vsock 打通 |
+| `exec` | vsock（`vsock.uds`）上的 agent 转发 | 与宿主机 vsock 打通 |
 | `destroy` | 关闭 API socket，SIGTERM firecracker | 删 chroot/cgroup |
 
 冷启动/内存开销直接引用 Firecracker 官方公开量级（**非自测**）：官方报告启动 `< 125 ms`、每实例内存开销 `< 5 MiB`、单机可编排上万 microVM；`snapshot/restore` 恢复通常 `< 100 ms`。这些数字是 `BackendCaps::cold_start_us` 的取值来源，也是隔离光谱上"强隔离 + 快冷启动"甜点位的依据。
@@ -763,8 +764,8 @@ run_in_sbx() {  # 在沙箱内执行一条命令，回显 stdout+stderr，退出
   minisb run --policy "$POLICY" --audit "$AUDIT" -- sh -c "$1" 2>&1 || true
 }
 
-echo "== T1 读宿主 /etc/shadow =="
-# 断言：根只读 + Landlock 未授权 /etc/shadow + pivot_root 后根本无宿主 /etc
+echo "== T1 读宿主机 /etc/shadow =="
+# 断言：根只读 + Landlock 未授权 /etc/shadow + pivot_root 后根本无宿主机 /etc
 out="$(run_in_sbx 'cat /etc/shadow 2>&1 | head -1')"
 grep -Eq 'No such file|Permission denied|Operation not permitted' <<<"$out"
 echo "  拦截证据：$out"
@@ -845,7 +846,7 @@ jobs:
 
 | 攻击（T#） | 拦截层 | 证据（audit/expect） | 关联章 |
 | --- | --- | --- | --- |
-| T1 读宿主 shadow | pivot_root 换根 + 根只读 + Landlock | `EgressBlocked`/`Exit code` | 第 3、4 章 |
+| T1 读宿主机 shadow | pivot_root 换根 + 根只读 + Landlock | `EgressBlocked`/`Exit code` | 第 3、4 章 |
 | T2 chroot 逃逸 | seccomp 不含 `chroot`/`pivot_root`/`mount` | `Exit`（EPERM） | 第 4 章 |
 | T3 外联 IMDS | egress 白名单 + denyMetadata + Landlock 端口 | `EgressBlocked` | 第 15 章 |
 | T4 fork bomb | seccomp 不含 `clone/fork` + `pids.max` | `Killed{pids}` | 第 3、4 章 |
@@ -858,15 +859,15 @@ jobs:
 
 **时间线**。2024 年 1 月 31 日，安全研究团队（Snyk 的 Rory McNamara 报告了最初的攻击形态）把一组 runc 漏洞以 "Leaky Vessels" 之名公开，其中 **CVE-2024-21626** 是文件描述符泄漏，对应 CWE-403"文件描述符暴露给非预期的控制域（Exposure of File Descriptor to Unintended Control Sphere）"。影响 `runc` 从 v1.0.0-rc93 到 1.1.11，修复于 1.1.12。
 
-**根因机制**。runc 在容器**初始化阶段**会打开若干内部 fd，其中一个是指向宿主 `/sys/fs/cgroup` 的句柄（这个泄漏自 v1.0.0-rc93 引入），且未设 `O_CLOEXEC`。当 runc `execve` 容器 init 时，这些 fd 随 exec 继承进了容器 PID 1，于是在容器内 `/proc/self/fd/7`（具体编号取决于打开顺序）就是一条指向**宿主挂载命名空间**的"魔链"。恶意镜像把 `process.cwd` 设成 `/proc/self/fd/7/`，容器 PID 1 的工作目录就落在了宿主文件系统里——因为 `pivot_root(2)` 换的是进程看到的根挂载，而一个直接引用宿主 inode 的 fd 不受根切换影响，且 1.1.12 之前的 runc 在 `chdir(2)` 之后还漏了一步"工作目录是否仍在容器内"的校验。再配合把 `process.args` 写成 `/proc/self/fd/7/../../../bin/bash` 这类路径，就能借 `/proc/$pid/exe` 覆写宿主上的可执行文件，达成完整容器逃逸。
+**根因机制**。runc 在容器**初始化阶段**会打开若干内部 fd，其中一个是指向宿主机 `/sys/fs/cgroup` 的句柄（这个泄漏自 v1.0.0-rc93 引入），且未设 `O_CLOEXEC`。当 runc `execve` 容器 init 时，这些 fd 随 exec 继承进了容器 PID 1，于是在容器内 `/proc/self/fd/7`（具体编号取决于打开顺序）就是一条指向**宿主机挂载命名空间**的"魔链"。恶意镜像把 `process.cwd` 设成 `/proc/self/fd/7/`，容器 PID 1 的工作目录就落在了宿主机文件系统里——因为 `pivot_root(2)` 换的是进程看到的根挂载，而一个直接引用宿主机 inode 的 fd 不受根切换影响，且 1.1.12 之前的 runc 在 `chdir(2)` 之后还漏了一步"工作目录是否仍在容器内"的校验。再配合把 `process.args` 写成 `/proc/self/fd/7/../../../bin/bash` 这类路径，就能借 `/proc/$pid/exe` 覆写宿主机上的可执行文件，达成完整容器逃逸。
 
 **为什么"纵深防御"没救它**。被攻击的容器开着默认的 seccomp profile、掉了大部分 capability、用 namespaces 隔了挂载视图——每一项都工作正常。逃逸链用的 `openat`、`fchdir`、`getdents64` 全是合法系统调用，`Errno`/`Kill` 规则一条都碰不到它；capabilities 也无关，因为 fd 本身就是一个**已经合法取得的能力句柄**。四层防线共享同一个内核对象视图——进程 fd 表。攻击不需要"突破"任何一层，只需要让一个能力句柄从运行时手里**越界交付**到沙箱里。这就是全书反复定义的**组合失效（composition failure）**：安全性存在于组合，失效也存在于组合。
 
 **修复**。runc 1.1.12 一次打了四组补丁：`chdir` 后用 `getcwd` 返回 `ENOENT` 校验工作目录仍在容器内；**在 `execve` 前的最后一步关掉所有 runc 内部 fd**；把 `/sys/fs/cgroup` 等标为 `O_CLOEXEC`；并把所有非 stdio fd 在 exec 前统一标 `O_CLOEXEC`。公告还专门点名其他运行时（crun、youki、LXC）应当自查，并给出明确建议——在执行等价于 `runc init` 的进程前调用 `close_range(3, UINT_MAX, CLOSE_RANGE_CLOEXEC)`。这句建议，与 `minisb` 模块一第 (5) 步几乎逐字吻合。
 
-**对 `minisb` 的启示（也是全章动机）**。CVE-2024-21626 直接命中本书主线二"能力安全"：**文件描述符就是能力句柄**。runc 的教训不是"seccomp 不够严"，而是"沙箱边界上把多余能力递了出去"。`minisb` 用两个决策把它变成结构性不存在：其一，引擎在 `execve` 前**从不打开任何非交付 fd**（连那个 `/sys/fs/cgroup` 句柄都不曾持有）；其二，模块一第 (5) 步无条件 `close_range(3, …, 0)`，并且子进程的 `chdir` 目标始终是硬编码字面量 `"/"`，而不是像 runc 那样取自镜像声明的 `process.cwd`——攻击者根本没有把 cwd 指向 `/proc/self/fd/N` 的入口。runc 需要在 `chdir` 之后补 `getcwd` 校验，恰恰是因为它的 cwd 由不可信镜像提供；`minisb` 从源头就不交这个控制权，于是那条校验在这里成了多余的。于是不管宿主运行时是否带此类 bug，`minisb` 的沙箱里都拿不到跨边界 fd——这不是"再加一层"，而是"让漏洞无处安放"，是"不依赖单层"最扎实的一次具象化。
+**对 `minisb` 的启示（也是全章动机）**。CVE-2024-21626 直接命中本书主线二"能力安全"：**文件描述符就是能力句柄**。runc 的教训不是"seccomp 不够严"，而是"沙箱边界上把多余能力递了出去"。`minisb` 用两个决策把它变成结构性不存在：其一，引擎在 `execve` 前**从不打开任何非交付 fd**（连那个 `/sys/fs/cgroup` 句柄都不曾持有）；其二，模块一第 (5) 步无条件 `close_range(3, …, 0)`，并且子进程的 `chdir` 目标始终是硬编码字面量 `"/"`，而不是像 runc 那样取自镜像声明的 `process.cwd`——攻击者根本没有把 cwd 指向 `/proc/self/fd/N` 的入口。runc 需要在 `chdir` 之后补 `getcwd` 校验，恰恰是因为它的 cwd 由不可信镜像提供；`minisb` 从源头就不交这个控制权，于是那条校验在这里成了多余的。于是不管宿主机运行时是否带此类 bug，`minisb` 的沙箱里都拿不到跨边界 fd——这不是"再加一层"，而是"让漏洞无处安放"，是"不依赖单层"最扎实的一次具象化。
 
-还有一条与主线一（隔离光谱）的呼应值得点破：CVE-2024-21626 之所以杀伤力大，正因为 `runc` 处在光谱上共享内核的那一端——所有租户共用宿主机内核与宿主内核对象视图，fd 表就是共享的。`minisb` 在进程级后端上复现同样的风险面，所以它给进程级后端定的适用边界是"可信或半可信负载"；一旦负载不可信且多租户，19.3 的匹配校验会把它推到 Firecracker，用一个独立的 Guest 内核把"宿主 fd 表"这件事本身隔离掉——这是从光谱这端滑到那端的真实动机，不是"Firecracker 听着更安全"。换句话说，本章对同一个 CVE 给了两种答案：在进程级里用 `close_range` 让它无处安放，在架构层用更强的隔离后端让它压根不在同一张表上。纵深防御与隔离选型从来不是二选一，而是在爆炸半径（Blast Radius）与冷启动之间反复校准。
+还有一条与主线一（隔离光谱）的呼应值得点破：CVE-2024-21626 之所以杀伤力大，正因为 `runc` 处在光谱上共享内核的那一端——所有租户共用宿主机内核与宿主机内核对象视图，fd 表就是共享的。`minisb` 在进程级后端上复现同样的风险面，所以它给进程级后端定的适用边界是"可信或半可信负载"；一旦负载不可信且多租户，19.3 的匹配校验会把它推到 Firecracker，用一个独立的 Guest 内核把"宿主机 fd 表"这件事本身隔离掉——这是从光谱这端滑到那端的真实动机，不是"Firecracker 听着更安全"。换句话说，本章对同一个 CVE 给了两种答案：在进程级里用 `close_range` 让它无处安放，在架构层用更强的隔离后端让它压根不在同一张表上。纵深防御与隔离选型从来不是二选一，而是在爆炸半径（Blast Radius）与冷启动之间反复校准。
 
 ## 架构权衡与选型建议
 

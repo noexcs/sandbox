@@ -20,7 +20,7 @@ echo "ssh-ed25519 AAAA... red@laptop" >> /mnt/host/root/.ssh/authorized_keys
 
 第 10 分钟，红队从堡垒机 `ssh root@<宿主机>` 登录成功，并在会议纪要里写下：容器不是边界。整个过程没有用到任何 0day，用的只是 `--privileged` 的语义——它是「放弃隔离」的语法糖：全部能力位、关闭 seccomp 与 AppArmor、设备控制组（cgroup）放行 `rwm`、取消屏蔽路径（Masked Paths）与只读路径、并把宿主机的 `/dev` 挂进来。
 
-但真正的坏消息是：即便把 `--privileged` 拿掉，结论也不会翻盘。标准 OCI 容器共享宿主机内核，一次内核提权漏洞、一次运行时的文件描述符泄漏、一个被挂进来的 `/var/run/docker.sock`，都能替代 `--privileged`（完整逃逸链见第 20 章）。本章把「共享内核」这四个字翻译成可验证的事实，再回答两个问题：加固到底能买到什么，以及买到的是不是你以为的那样。放到第 1 章的隔离光谱（Isolation Spectrum）上，容器位于「共享最多、启动最快、边界最弱」那一端，本章就是把这个位置量化到字段与系统调用级别。
+但真正的坏消息是：即便把 `--privileged` 拿掉，结论也不会翻盘。标准 OCI 容器共享宿主机内核，一次内核提权漏洞、一次运行时的文件描述符泄漏、一个被挂进来的 `/var/run/docker.sock`，都能替代 `--privileged`（完整逃逸链详见第 20 章）。本章把「共享内核」这四个字翻译成可验证的事实，再回答两个问题：加固到底能买到什么，以及买到的是不是你以为的那样。放到第 1 章的隔离光谱（Isolation Spectrum）上，容器位于「共享最多、启动最快、边界最弱」那一端，本章就是把这个位置量化到字段与系统调用级别。
 
 ## 6.1 共享内核的宿命：为什么标准容器不是强沙箱
 
@@ -53,11 +53,11 @@ ipc -> ipc:[4026532693]   mnt -> mnt:[4026532691]   net -> net:[4026532696]
 pid -> pid:[4026532694]   cgroup -> cgroup:[4026532695]   uts -> ...
 ```
 
-前者是它所属的控制组路径（第 3 章），后者是它引用的一组命名空间 inode 号。也就是说：**容器 = 一个普通进程 + 若干命名空间引用 + 一个 cgroup 标签 + 一棵被 `pivot_root(2)` 换掉的根目录**。它的指令、它的系统调用、它触发的中断处理，全部跑在与宿主机进程完全相同的内核代码路径上。
+前者是控制组路径（第 3 章），后者是它引用的一组命名空间 inode 号。也就是说：**容器 = 普通进程 + 若干命名空间引用 + cgroup 标签 + 一棵被 `pivot_root(2)` 换掉的根目录**，它的指令与系统调用全部跑在与宿主机进程完全相同的内核代码路径上。
 
 ### 6.1.2 命名空间只隔视野，不隔内核代码路径
 
-命名空间做的是「换一张查找表」：同一个 `getpid(2)` 换一个返回值，同一个 `/` 换一个根 dentry，同一个 `bind(2)` 换一张端口表。它没有替换任何**解释执行这些请求的实现**。第 3 章从 `task_struct->nsproxy` 的角度讲过这一点，这里给出安全侧的推论：
+命名空间做的是「换一张查找表」：同一个 `getpid(2)` 换一个返回值，同一个 `/` 换一个根 dentry，同一个 `bind(2)` 换一张端口表；它没有替换**解释执行这些请求的实现**。第 3 章从 `task_struct->nsproxy` 讲过机制，这里给出安全侧推论：
 
 - 一次 `read(2)` 仍然穿过同一个 VFS、同一个 OverlayFS/ext4 实现、同一个页缓存；文件系统解析器里的越界写对容器和宿主机同样有效。
 - 一次 `nftables` 规则操作穿过同一个 `nf_tables` 子系统，那里的 use-after-free（如 CVE-2024-1086）不关心调用者在哪个 PID 命名空间；容器能不能调到它，只取决于能力位与 seccomp 过滤器。
@@ -78,7 +78,7 @@ $ docker run --rm --pid=host --privileged alpine sh -c 'cat /proc/uptime'
 
 ### 6.1.3 默认配置的三块暴露面
 
-**（1）默认 seccomp 过滤器是「兼容性优先」的白名单。** Docker/containerd 使用内建的 `builtin` profile（moby 项目维护，Docker 23 起把原 `default` 更名为 `builtin`，现已作为独立 Go 模块与主仓库分开维护）。它的结构是：`defaultAction = SCMP_ACT_ERRNO`、`defaultErrnoRet = 1`（即未列出的调用返回 `EPERM`），加上 30 条放行规则组，按 x86_64 与 aarch64 分别展开各有 401 个系统调用名（跨架构去重 414 个）。对照第 4 章的结论：把内核调用表当成防火墙的目标端口清单，这份白名单开放的量级远超多数人的直觉。
+**（1）默认 seccomp 过滤器是「兼容性优先」的白名单。** Docker/containerd 使用内建的 `builtin` profile（moby 项目维护，Docker 23 起把原 `default` 更名为 `builtin`，现已作为独立 Go 模块与主仓库分开维护）。它的结构是：`defaultAction = SCMP_ACT_ERRNO`、`defaultErrnoRet = 1`（即未列出的调用返回 `EPERM`），加上 30 条放行规则组，按 x86_64 与 aarch64 分别展开各有 401 个系统调用名（跨架构去重 414 个；数字取 moby v27.4.1 的 `profiles/seccomp/default.json` 实测）。对照第 4 章的结论：把内核调用表当成防火墙的目标端口清单，这份白名单开放的量级远超多数人的直觉。
 
 更关键的是它内部的**能力位例外组**——以下调用被打包在一条 `includes.caps = ["CAP_SYS_ADMIN"]` 规则里，容器只要持有 `CAP_SYS_ADMIN` 就全部放行：
 
@@ -90,11 +90,11 @@ $ docker run --rm --pid=host --privileged alpine sh -c 'cat /proc/uptime'
  "action":"SCMP_ACT_ALLOW","includes":{"caps":["CAP_SYS_ADMIN"]}}
 ```
 
-这条规则解释了为什么 `--cap-add SYS_ADMIN` 事实上等于「给容器开了 Docker-in-Docker 的口子」：`mount`、`setns`、`open_tree`、`move_mount` 全通。它还解释了另一个常见现象：无 `CAP_SYS_ADMIN` 时 `clone(2)` 走的是另一条规则，用 `SCMP_CMP_MASKED_EQ` 检查第 0 个参数的掩码 `0x7E000000`（`CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET`）——这些位必须全为 0，容器才允许创建线程；换句话说**默认容器不能自己造命名空间**（s390 因参数顺序不同还有一条 `index:1` 的镜像规则）。`clone3(2)` 在没有 `CAP_SYS_ADMIN` 时返回 `ENOSYS`（`errnoRet: 38`）而不是 `EPERM`，这是刻意设计：让 glibc 认为「内核不认识这个调用」，从而回退到 `clone(2)`，避免新版运行时直接崩。
+这条规则解释了为什么 `--cap-add SYS_ADMIN` 事实上等于给容器开了 Docker-in-Docker 的口子：`mount`、`setns`、`open_tree`、`move_mount` 全通。没有 `CAP_SYS_ADMIN` 时 `clone(2)` 走另一条规则，用 `SCMP_CMP_MASKED_EQ` 检查第 0 个参数的掩码 `0x7E020000`（`CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET`）：这些位必须全为 0，也就是说**默认容器不能自己造命名空间**（s390 参数顺序不同，故另有一条 `index:1` 规则）。`clone3(2)` 在无 `CAP_SYS_ADMIN` 时返回 `ENOSYS`（`errnoRet: 38`）而非 `EPERM`，是刻意让 glibc 以为「内核不认识这个调用」而回退到 `clone(2)`。
 
-同一份 profile 里还有两处值得记住：`ptrace`、`process_vm_readv`、`pidfd_getfd` 需要 `CAP_SYS_PTRACE`（默认容器没有，跨进程内存读取被挡住）；`chroot(2)` 只需 `CAP_SYS_CHROOT`，而它在默认能力位清单里，因此容器进程可以自行 `chroot`（`pivot_root(2)` 则压根不在白名单里）。
+同一份 profile 里还有两处值得记住：`pidfd_getfd`、`kcmp` 等需要 `CAP_SYS_PTRACE`；而 `ptrace` 与 `process_vm_readv/writev` 本身在默认 profile 里是**放行**的——跨进程内存读取的实际闸门不在 seccomp，而在 Yama `ptrace_scope` 与 AppArmor（seccomp 白名单不是容器进程间隔离的负责人，这是常见误读）；`chroot(2)` 只需 `CAP_SYS_CHROOT`，而它在默认能力位清单里，因此容器进程可以自行 `chroot`（`pivot_root(2)` 则压根不在白名单里）。
 
-**（2）`/proc` 的信息面。** runc 默认把一批路径用 `/dev/null` 绑定挂载或用空 tmpfs 盖住（`maskedPaths`），把另一批改成只读（`readonlyPaths`）。实测：
+**（2）`/proc` 的信息面。** runc 默认把一批路径用 `/dev/null` 或空 tmpfs 盖住（`maskedPaths`），另一批改成只读（`readonlyPaths`）。实测：
 
 ```console
 $ docker run --rm alpine sh -c 'ls -l /proc/kcore; echo x > /proc/sys/kernel/hostname'
@@ -162,7 +162,7 @@ CapBnd: 00000000a80425fb          # bounding set 仍然完整保留默认能力�
 | `process.apparmorProfile` / `process.selinuxLabel` / `linux.mountLabel` | LSM 强制访问控制（第 4 章） | `docker-default`（AppArmor 存在的发行版） | 自定义 profile 或 SELinux MCS 标签 |
 | `process.env` / `process.args` / **`process.cwd`** | 不是隔离字段，但是攻击面 | `cwd` 由镜像 `WORKDIR` 决定 | `cwd` 必须是容器内真实目录；见 6.6 的 CVE-2024-21626 |
 
-两点提醒。第一，`process.cwd` 长期被当成「方便性字段」，6.6 节会看到它如何变成逃逸入口。第二，Kubernetes 的 `securityContext` 与这张表一一对应：`allowPrivilegeEscalation: false` → `noNewPrivileges`，`capabilities.drop` → `process.capabilities`，`readOnlyRootFilesystem` → `root.readonly`，`seccompProfile.type: RuntimeDefault` → `linux.seccomp`，`runAsNonRoot` → `process.user`。Pod Security Standards 的 `restricted` 档本质上就是本章 6.4 清单的声明式版本。
+两点提醒。第一，`process.cwd` 长期被当成「方便性字段」，6.6 节会看到它如何变成逃逸入口。第二，Kubernetes 的 `securityContext` 与这张表一一对应（`allowPrivilegeEscalation` → `noNewPrivileges`、`capabilities.drop` → `process.capabilities`、`readOnlyRootFilesystem` → `root.readonly`），Pod Security Standards 的 `restricted` 档就是本章 6.4 清单的声明式版本。
 
 ### 6.2.2 从 `containerd` 到 `runc`：进程拉起链路
 
@@ -209,7 +209,7 @@ sequenceDiagram
 
 **（1）`runc init` 不是新程序，而是同一个二进制重新进入自己。** `runc` 用 `clone(2)`（`libcontainer/nsenter/nsexec.c`）造出子进程，子进程继续执行 `runc` 自己的代码路径进入 init 模式。因为是 fork 而非 `execve`，Go 运行时打开的文件描述符哪怕带着 `O_CLOEXEC` 也不会被内核关闭。这正是 6.6 节 CVE-2024-21626 的根因结构。
 
-**（2）cgroup 加入存在时序窗口。** runc 先 `clone`、再由父进程把 pid 写进 `cgroup.procs`，于是 init 的前几条指令可能在父 cgroup（甚至 root cgroup）里执行。社区用 `clone3(2)` 的 `CLONE_INTO_CGROUP`（Linux 5.7 引入）来消除这个窗口：`runc exec` 路径已经用上（runc #4812），容器 init 路径的推进见 runc #5544。对高密度场景（第 16 章），这类「先跑后进组」的窗口意味着第一个分配可能记到错误的账上。
+**（2）cgroup 加入存在时序窗口。** runc 先 `clone`、再由父进程把 pid 写进 `cgroup.procs`，于是 init 的前几条指令可能在父 cgroup 里执行，高密度场景下第一个分配会记错账（第 16 章）。解法是 `clone3(2)` 的 `CLONE_INTO_CGROUP`（Linux 5.7 引入）：`runc exec` 路径已经用上（runc #4812），容器 init 路径的推进见 runc #5544。
 
 **（3）PID 复用竞态。** shim 需要知道「我盯着的那个 pid 是不是原来那个容器进程」。传统做法是 pid + `/proc/<pid>` 启动时间戳双重校验，仍有窗口。runc 1.2 起提供 `--pidfd-socket`，让管理进程在创建时直接拿到容器 init 的 pidfd（第 4 章讲过 pidfd 与 TOCTOU 的关系），从机制上消除歧义。
 
@@ -246,7 +246,7 @@ c--------- 2 root root 0, 0 ... alpine-release            # 白出文件：字�
 drwxr-xr-x 2 root root 4096 ... periodic                 # opaque 目录，只含 newfile
 ```
 
-`docker diff` 的 `D`/`A`/`C` 三种标记正是白出文件、upper 新建、upper 拷贝改写的投影。`rm -rf /etc/periodic` 再 `mkdir` 之后，lower 层的 5 个周期任务目录没有「复活」，说明 opaque 生效；如果 opaque 缺失（某些 FUSE 或 NFS 后端不支持该 xattr），就会出现「删掉的镜像文件又出现了」的经典诡异现象。
+`docker diff` 的 `D`/`A`/`C` 三种标记正是白出文件、upper 新建、upper 拷贝改写的投影。`rm -rf /etc/periodic` 再 `mkdir` 之后 lower 层的 5 个目录没有「复活」，说明 opaque 生效；反之若后端不支持该 xattr（某些 FUSE/NFS），就会出现「删掉的镜像文件又出现了」的诡异现象。
 
 由此得到三条边界结论：
 
@@ -276,13 +276,13 @@ Podman 官方手册的说法是「Podman 启动容器时其实先执行 conmon�
 ```console
 $ podman run -d --name probe ch06/probe:latest
 $ ps -eo pid,ppid,args | grep -E 'conmon|crun'
-  ????     1  conmon -d ...                      # 留下：等 SIGCHLD、写退出码、代管 stdio
-  ????  ????  crun create/start ...              # 退出
+  44710      1  conmon -d ...                      # 留下：等 SIGCHLD、写退出码、代管 stdio
+  44736  44710  crun create/start ...              # 退出
 ```
 
 `conmon` 是几百 KB 的 C 程序，充当容器级 shim；`podman` CLI 执行完就退出，因此没有中心 daemon，也就没有「daemon 被攻破 = 全部容器失守」这个单点。默认 OCI runtime 由 `containers.conf` 决定，现代发行版普遍是 `crun`。rootless 语义上 Podman 比 Docker 更彻底：rootless 模式下每个容器默认就在 user namespace 里，`--userns=keep-id` 可把宿主机 uid 原样映射进容器（避免 bind mount 属主错乱）。systemd 那条路线（`systemd-nspawn --private-users`、unit 里的 `PrivateUsers=`/`DynamicUser=`）则是把同一批原语包成服务级开关，第 5 章已展开。
 
-**Rootless 的代价**必须说清楚：端口低于 1024 需要 RootlessKit 的 port driver 或调 `net.ipv4.ip_unprivileged_port_start`；宿主机网络配置能力（`tc`、`iptables` 直改、`AF_PACKET`）不在 user namespace 作用域内；CNI/bridge 网络与 `--privileged` 类需求基本无法在 rootless 下满足；`/proc`、`/sys` 的很多文件会变成只读或不可见。
+**Rootless 的代价**必须说清楚：低端口要 RootlessKit 的 port driver 或调 `net.ipv4.ip_unprivileged_port_start`；`tc`、`iptables` 直改、`AF_PACKET` 这类网络配置能力不在 user namespace 作用域内；CNI/bridge 与 `--privileged` 类需求基本无法满足；`/proc`、`/sys` 的许多文件变为只读或不可见。
 
 ### 6.3.3 Sysbox：让容器里跑 systemd 与 Docker-in-Docker
 
@@ -350,10 +350,10 @@ unshare(CLONE_NEWUSER)     FAIL errno=1 (Operation not permitted)
 6.5 节的实验会具体演示第一点，这里先给结论：
 
 1. **数据面的秘密**。环境变量、挂载进来的配置文件、镜像里残留的私钥，对容器内进程始终可读——加固清单调整的是「能做什么」，不是「能看见什么」。正确解法是不把秘密放进容器（占位符令牌与凭证代理，第 15 章）。
-2. **内核与运行时自身的缺陷**。加固清单作用在容器进程身上，`runc` 是容器**外面**的进程。
-3. **侧信道与容量邻居**。共享内核意味着共享计时器、共享缓存、共享 `/proc` 的全局视图（第 16 章给出密度与禁忌清单）。
+2. **内核与运行时自身的缺陷**。加固作用在容器进程身上，而 `runc` 是容器**外面**的进程。
+3. **侧信道与容量邻居**。共享内核就是共享计时器、缓存与 `/proc` 全局视图（第 16 章）。
 
-于是决策边界不再由「容器够不够安全」决定，而由「逃逸一次的成本」与「执行代码的可信度」共同决定：
+因此决策边界不在「容器够不够安全」，而在「逃逸一次的成本」与「执行代码的可信度」：
 
 | 负载 | 执行代码可信度 | 推荐 | 理由 |
 | --- | --- | --- | --- |
@@ -522,7 +522,8 @@ docker run --rm $ENVK \
 
 # C) Rootless 视角：uid 1000、无能力位，再套一层 user namespace（RootlessKit/Podman 的同一原语）
 podman run --rm $ENVK ch06/probe:latest            # 真正的 rootless Podman
-# 无 Podman 时可用等价原语复现（本表 C 列即由此测得）：
+# 无 Podman 时可用等价原语复现（本表 C 列即由此测得；seccomp 放开是因为这里手工 drop 了
+# 全部能力位，真实 rootless Podman 在 userns 内自带 CAP_SYS_ADMIN，用默认 profile 也能通过）：
 docker run --rm $ENVK --cap-drop=ALL --user 1000:1000 \
   --security-opt seccomp=unconfined \
   --entrypoint sh ch06/probe:latest -c 'unshare -Umr /usr/local/bin/probe; unshare -Umr cat /proc/self/uid_map'
@@ -547,7 +548,7 @@ docker run --rm $ENVK --cap-drop=ALL --user 1000:1000 \
 - **C 列的 `CapBnd` 全 1 不是提权。** 样本成功 `unshare(CLONE_NEWUSER)` 后在新命名空间里持有全部能力位，但这些能力只对该命名空间已映射的 uid/gid 有效，所以同一列读私钥与写 `/etc` 都是 `EACCES`（外部 uid 的文件对它显示为 `nobody`）。真正的 rootless Podman 里镜像层归宿主机上的当前用户所有，「打开私钥」会是 `OK`——差异在存储属主，不在 seccomp 或能力位。
 - **三列唯一的共同点是第一行。** 加固把 `mount`、写文件、读私钥三项从「可行」变成「失败」，但环境变量里的 API Token 一行未变：**加固收窄行为，收窄不了数据面**。
 
-补充：Podman 侧的等价加固命令（`--userns=keep-id` 解决 bind mount 属主，`--security-opt label=level:...` 对应 SELinux MCS）：
+补充：Podman 侧的等价加固命令（`--userns=keep-id` 解决 bind mount 属主问题）：
 
 ```bash
 podman run --rm \
@@ -575,20 +576,21 @@ podman run --rm \
 
 ```mermaid
 flowchart TD
-    A["runc 内部泄漏宿主机 /sys/fs/cgroup 的目录 fd"] --> B["fd 随 fork 进入 runc init<br/>（fork 而非 execve，O_CLOEXEC 不生效）"]
-    B --> C["容器进程可解析 /proc/self/fd/N 这一 magic link"]
-    C --> D1["攻击 1：镜像把 process.cwd 设为 /proc/self/fd/7"]
-    C --> D2["攻击 2：把管理员将使用的 runc exec --cwd 换成符号链接"]
-    C --> D3["攻击 3：process.args = /proc/self/fd/7/../../../bin/bash"]
-    D1 --> E["chdir 后容器 init 的 cwd 落在宿主机 mount namespace"]
+    A["runc 泄漏宿主机<br/>/sys/fs/cgroup fd"] --> B["fd 随 fork 进 init<br/>O_CLOEXEC 不生效"]
+    B --> C["容器可解析<br/>/proc/self/fd/N<br/>magic link"]
+    C --> D1["攻击 1：cwd 设为<br/>/proc/self/fd/7"]
+    C --> D2["攻击 2：exec --cwd<br/>换成符号链接"]
+    C --> D3["攻击 3：args =<br/>/proc/self/fd/7/<br/>../../../bin/bash"]
+    D1 --> E["chdir 后 cwd 落在<br/>宿主机 mount ns"]
     D2 --> E
-    E --> F["宿主机文件系统全可见 → 逃逸"]
-    D3 --> G["execve 宿主机二进制，再用 /proc/pid/exe 覆写它（CVE-2019-5736 手法）"]
+    E --> F["宿主机文件系统可见<br/>→ 逃逸"]
+    D3 --> G["execve 宿主机二进制<br/>/proc/pid/exe 覆写<br/>（CVE-2019-5736）"]
     G --> F
-    F -.被拦截.-> X1["修复 1：chdir 后 Getwd() 不得返回 ENOENT"]
-    F -.被拦截.-> X2["修复 2：execve 前 UnsafeCloseFrom(PassedFilesCount+3)"]
-    F -.被拦截.-> X3["修复 3：补掉 /sys/fs/cgroup 的泄漏"]
-    F -.被拦截.-> X4["修复 4：非 stdio fd 统一标记 O_CLOEXEC"]
+    F -.被拦截.-> X1["修复 1：chdir 后<br/>Getwd() 不返回 ENOENT"]
+    F -.被拦截.-> X2["修复 2：execve 前<br/>UnsafeCloseFrom(...)"]
+    F -.被拦截.-> X3["修复 3：补掉<br/>/sys/fs/cgroup 泄漏"]
+    F -.被拦截.-> X4["修复 4：非 stdio fd<br/>统一 O_CLOEXEC"]
+    X1 ~~~ X2 ~~~ X3 ~~~ X4
 ```
 
 四个环节缺一不可：
@@ -604,7 +606,7 @@ flowchart TD
 
 `runc` 1.1.12 的补丁是分层防御的教科书样本——**先补洞，再让同类洞无法被利用**：
 
-- `0994249 init: verify after chdir that cwd is inside the container`。Linux 的 `getcwd(2)` 恰好能识别 cwd 越过当前 mount namespace 根的情况（返回带 `(unreachable)` 前缀的字符串），glibc 的 `getcwd(3)` 与 Go 的 `os.Getwd()` 会把它转成 `ENOENT`。于是修复只要一行语义：`chdir` 之后调一次 `os.Getwd()`，出错即拒绝启动容器。这条校验独立于 fd 泄漏是否存在。
+- `0994249 init: verify after chdir that cwd is inside the container`。Linux 的 `getcwd(2)` 恰好能识别 cwd 越过当前 mount namespace 根（返回带 `(unreachable)` 前缀的字符串），glibc 的 `getcwd(3)` 与 Go 的 `os.Getwd()` 把它转成 `ENOENT`。于是修复只有一行语义：`chdir` 后再调一次 `os.Getwd()`，出错就拒绝启动。这条校验不依赖 fd 泄漏是否存在。
 - `284ba30 init: close internal fds before execve`。在 `runc init` 的最后阶段把所有内部 fd 关掉，上界由 `PassedFilesCount` 推出：stdio 三个 + 显式传给 init 的额外文件保留，其余全关。
 
   ```go
@@ -640,7 +642,7 @@ mkdir /app: not a directory: Are you trying to mount a directory onto a file (or
 
 检测与缓解按有效性排序：
 
-```bash
+```console
 # 1) runtime 版本：真正起作用的是宿主机上的 runc，而不是 docker 版本
 $ runc --version
 runc version 1.5.2 / commit: v1.5.2-0-g29dd3dc2 / spec: 1.3.0 / libseccomp: 2.5.4
@@ -655,7 +657,7 @@ $ sudo auditctl -a always,exit -F arch=b64 -S execve -F exe=/usr/bin/runc -k run
 $ sudo ausearch -k runc_cwd --start today | grep -F '/proc/self/fd'
 ```
 
-升级有一条容易被忽略的运维事实：**升级 `runc` 不影响已经在跑的容器**，因为 shim/容器进程与 `runc` 已经解耦——必须重建容器（`docker rm` + `run`，K8s 里是 pod 重建）才享受补丁。
+一条容易被忽略的运维事实：**升级 `runc` 不影响已经在跑的容器**（shim/容器进程已与 `runc` 解耦），必须重建容器或 pod 才享受补丁。
 
 ### 启示
 
@@ -694,11 +696,11 @@ $ sudo ausearch -k runc_cwd --start today | grep -F '/proc/self/fd'
 
 ## 延伸阅读
 
-- **GHSA-xr7r-f8xq-vfvv（CVE-2024-21626 通告）与 `runc` 1.1.12 CHANGELOG**——本章 6.6 的一手材料：四种攻击的完整构造、CVSS 打分理由、以及「其他 runtime 没有泄漏但缺少免疫」的逐家说明。
-- **`runc` 提交 `0994249`、`284ba30`、`b6633f4`、`683ad2f`、`fbe3eed`**——修复本身比漏洞更有教学价值：`getcwd(2)` 的 `(unreachable)` 语义、`UnsafeCloseFrom` 为何不能用 `close_range(2)`、以及 `//go:linkname internal/poll.IsPollDescriptor` 这种「危险但必要」的工程权衡。
-- **OCI Runtime Specification（`opencontainers/runtime-spec`）**——`config.json` 每个安全字段的权威语义，重点读 `linux.namespaces`、`linux.uidMappings`、`process.capabilities`、`linux.maskedPaths`/`readonlyPaths`、`linux.resources` 与 hooks 的执行时机。
+- **GHSA-xr7r-f8xq-vfvv（CVE-2024-21626 通告）与 `runc` 1.1.12 CHANGELOG**——6.6 节的一手材料：四种攻击的完整构造、CVSS 打分理由，以及「其他 runtime 没有泄漏但缺少免疫」的逐家说明。
+- **`runc` 提交 `0994249`、`284ba30`、`683ad2f`**——修复比漏洞更有教学价值：`getcwd(2)` 的 `(unreachable)` 语义、`UnsafeCloseFrom` 为何不能用 `close_range(2)`、以及 `//go:linkname internal/poll.IsPollDescriptor` 这种「危险但必要」的权衡。
+- **OCI Runtime Specification（`opencontainers/runtime-spec`）**——安全字段的权威语义，重点读 `linux.namespaces`、`uidMappings`、`process.capabilities`、`maskedPaths`/`readonlyPaths`、`resources` 与 hooks 的执行时机。
 - **containerd `docs/design/architecture.md` 与 shim-v2 接口定义**——shim 模型、为什么 daemon 可重启、`TaskCreate`/`TaskExit` 事件与 stdio FIFO 的归属。
 - **moby `profiles/seccomp`（`default.json`）与 `seccomp(2)`、`close_range(2)`、`clone3(2)` 手册页**——把 6.1.3 的每条规则（能力位例外组、`clone` 掩码 `0x7E000000`、`clone3 → ENOSYS` 回退）逐条对上内核语义；连同内核文档 `filesystems/overlayfs/overlayfs.rst`（白出文件与 opaque 目录的正式定义、`redirect_dir`/`index=on` 对「容器内再跑容器」的影响）一起读。
 - **RootlessKit 与 `passt`/`pasta` 项目文档**——父子进程分工、port driver 如何替非 root 绑定低端口、`pasta` 与 `slirp4netns` 的 NAT 语义差异。
-- **Sysbox `docs/user-guide/design.md` 与 `security.md`**——`sysbox-runc`/`sysbox-fs`/`sysbox-mgr` 分工、procfs 与 cgroupfs 虚拟化的具体做法、ID-Mapped Mounts 与 `shiftfs` 的内核版本分界，以及它明确声明的 OCI 不兼容清单。
+- **Sysbox `docs/user-guide/design.md` 与 `security.md`**——三组件分工、procfs 与 cgroupfs 虚拟化做法、ID-Mapped Mounts 与 `shiftfs` 的内核版本分界，以及它明确声明的 OCI 不兼容清单。
 - **Podman `rootless.md` 与 `podman-run(1)` 的 CONMON 一节**——双进程模型、`--userns=keep-id` 的适用场景，以及 Podman 5.0 换用 `pasta` 的理由。

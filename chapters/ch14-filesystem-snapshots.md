@@ -51,48 +51,48 @@ MicroVM 沙箱要在客户机（Guest）里读写宿主机（Host）准备的目
 
 **9P（Plan 9 Filesystem Protocol）**是最老的通用方案，QEMU 用 `virtio-9p` 暴露。它设计目标是跨网络跨架构，协议报文冗长，一个 `readdir` 要多次往返，元数据密集操作（`stat` 风暴、`git status`）性能极差。现代虚拟化共享里它基本沦为「能用就行」的兜底。
 
-**virtio-fs** 是为「本地 VM 共享目录」专门设计的：它把 FUSE 报文直接跑在 VirtIO 虚拟队列（virtqueue）上，跳过 TCP 与内核 FUSE 挂载点的多余拷贝，大幅削减每次请求的固定开销。更关键的是它有一个可选的 **直接访问（Direct Access, DAX）窗口**：一段宿主 Host 与客户机共享的内存窗口（映射为 Guest 的 `/dev/dX`），Guest 内核可把文件页直接映射到进程地址空间、由 Guest 页表指向宿主物理页，读密集文件（如只读 rootfs 里的动态库）几乎零 I/O 开销。FUSE 窗口负责所有元数据与写请求走 virtqueue，DAX 窗口负责热数据零拷贝映射——两个窗口配合是 virtio-fs 性能的核心。
+**virtio-fs** 是为「本地 VM 共享目录」专门设计的：它把 FUSE 报文直接跑在 VirtIO 虚拟队列（virtqueue）上，跳过 TCP 与内核 FUSE 挂载点的多余拷贝，大幅削减每次请求的固定开销。更关键的是它有一个可选的 **直接访问（Direct Access, DAX）窗口**：一段宿主机 Host 与客户机共享的内存窗口（在 Guest 内暴露为 DAX 字符设备，形如 `/dev/dax0.0`，注意不是块设备 `/dev/vda`），Guest 内核可把文件页直接映射到进程地址空间、由 Guest 页表指向宿主机物理页，读密集文件（如只读 rootfs 里的动态库）几乎零 I/O 开销。FUSE 窗口负责所有元数据与写请求走 virtqueue，DAX 窗口负责热数据零拷贝映射——两个窗口配合是 virtio-fs 性能的核心。
 
 ```mermaid
-flowchart LR
+flowchart TD
   subgraph Guest["Guest 虚拟机"]
     P["应用 read()/write()"]
     GK["Guest virtiofs 内核"]
-    PDAX["/dev/vda DAX 设备页映射"]
+    PDAX["/dev/dax0.0 DAX<br/>设备页映射"]
   end
   subgraph Host["Host 宿主机"]
-    VMM["VMM (virtiofsd / DAX window)"]
-    HFUSE["宿主 FUSE / 底层文件系统"]
-    SHM["共享内存窗口 (DAX)"]
+    VMM["VMM (virtiofsd /<br/>DAX window)"]
+    HFUSE["宿主机 FUSE /<br/>底层文件系统"]
+    SHM["共享内存窗口<br/>(DAX)"]
   end
   P --> GK
-  GK -->|"FUSE 报文经 virtqueue"| VMM
+  GK -->|"FUSE 报文<br/>经 virtqueue"| VMM
   VMM --> HFUSE
   GK -.->|"热数据直接映射"| PDAX
   PDAX -.-> SHM
   SHM -.-> HFUSE
 ```
 
-**FUSE-in-FUSE 陷阱**。virtiofsd 本身常以 FUSE 服务端形式挂在宿主上，而宿主下层可能又是另一个 FUSE（比如把镜像挂成 FUSE）。FUSE 默认禁止一个 FUSE 挂载点作为另一个 FUSE 挂载的底层，会报「too many levels of symbolic links」或 `ELOOP`。工程上要么下层用非 FUSE 文件系统，要么显式开 `-o allow_other` 并把嵌套层对齐到不同挂载命名空间——但后者打开了新的权限面，见下。
+**FUSE-in-FUSE 陷阱**。virtiofsd 本身常以 FUSE 服务端形式挂在宿主机上，而宿主机下层可能又是另一个 FUSE（比如把镜像挂成 FUSE）。FUSE 默认禁止一个 FUSE 挂载点作为另一个 FUSE 挂载的底层，会报「too many levels of symbolic links」或 `ELOOP`。工程上要么下层用非 FUSE 文件系统，要么显式开 `-o allow_other` 并把嵌套层对齐到不同挂载命名空间——但后者打开了新的权限面，见下。
 
-**符号链接攻击：一个必须亲手复现的问题。** 当宿主把一个 Guest 可写目录 bind mount 进沙箱、又在宿主侧以 root 读这个目录下的文件时，Guest 里创建一个指向宿主敏感路径的符号链接，宿主进程一旦不假思索地 `open()` 这个「用户提供的路径」，路径解析就会在**宿主的挂载视图**里把符号链接展开，读到 `/etc/shadow`。这是典型的困惑代理人（Confused Deputy）：宿主进程有权限，Guest 进程没权限，宿主替 Guest 打开了它不该打开的东西。
+**符号链接攻击：一个必须亲手复现的问题。** 当宿主机把一个 Guest 可写目录 bind mount 进沙箱、又在宿主机侧以 root 读这个目录下的文件时，Guest 里创建一个指向宿主机敏感路径的符号链接，宿主机进程一旦不假思索地 `open()` 这个「用户提供的路径」，路径解析就会在**宿主机的挂载视图**里把符号链接展开，读到 `/etc/shadow`。这是典型的困惑的代理人（Confused Deputy）：宿主机进程有权限，Guest 进程没权限，宿主机替 Guest 打开了它不该打开的东西。
 
 ```bash
 # 目标内核/OS：Ubuntu 24.04 / Linux 6.8；需要两个终端或 root
-# 场景：宿主把 /srv/agent-work 绑定进沙箱，并以 root 读取其中的 config.json
+# 场景：宿主机把 /srv/agent-work 绑定进沙箱，并以 root 读取其中的 config.json
 set -euo pipefail
 
-# —— 终端 A（宿主）：准备共享目录并以 root「善意地」读取用户配置 ——
+# —— 终端 A（宿主机）：准备共享目录并以 root「善意地」读取用户配置 ——
 sudo mkdir -p /srv/agent-work
-sudo chown "$USER" /srv/agent-work          # 沙箱用户对宿主目录可写（模拟 bind mount 同一 inode）
+sudo chown "$USER" /srv/agent-work          # 沙箱用户对宿主机目录可写（模拟 bind mount 同一 inode）
 
 # —— 终端 B（模拟沙箱内不可信代码，实际写入的是同一个 inode）——
 cd /srv/agent-work
 ln -sf /etc/shadow config.json               # 用符号链接顶替预期里的普通文件
 
-# —— 回到终端 A（宿主特权进程）——
+# —— 回到终端 A（宿主机特权进程）——
 # 危险写法：信任路径本身，未校验是否为符号链接就 open
-sudo cat /srv/agent-work/config.json         # 读取的是宿主 /etc/shadow，越权发生
+sudo cat /srv/agent-work/config.json         # 读取的是宿主机 /etc/shadow，越权发生
 # 安全写法：拒绝符号链接（O_NOFOLLOW），或解析后校验 realpath 落在共享目录内
 python3 - <<'PY'
 import os
@@ -101,11 +101,11 @@ fd = os.open("/srv/agent-work/config.json", os.O_RDONLY | os.O_NOFOLLOW)
 PY
 ```
 
-复现要点：`cat` 那一行**确实**打印了 `/etc/shadow` 内容（前提宿主 `/etc/shadow` 允许 root 读），这证明路径解析发生在宿主的挂载命名空间而非 Guest 视图。修复手段有三层：宿主读取用户路径时一律 `O_NOFOLLOW` 打开、或用 `openat2(2)` 配 `RESOLVE_BENEATH`/`RESOLVE_NO_SYMLINKS` 把解析锁死在目录树内；共享目录单独放一个文件系统并加 `nosuid`/`noexec`；根因层面——**永远不要在宿主用特权进程直接 `open()` Guest 可控路径**。
+复现要点：`cat` 那一行**确实**打印了 `/etc/shadow` 内容（前提宿主机 `/etc/shadow` 允许 root 读），这证明路径解析发生在宿主机的挂载命名空间而非 Guest 视图。修复手段有三层：宿主机读取用户路径时一律 `O_NOFOLLOW` 打开、或用 `openat2(2)` 配 `RESOLVE_BENEATH`/`RESOLVE_NO_SYMLINKS` 把解析锁死在目录树内；共享目录单独放一个文件系统并加 `nosuid`/`noexec`；根因层面——**永远不要在宿主机用特权进程直接 `open()` Guest 可控路径**。
 
-**路径遍历与 TOCTOU**：即使不玩符号链接，`../../etc/passwd` 这类字符串遍历也在提醒你不能靠拼字符串拼出安全路径，要靠 `openat` 系列在文件描述符（fd）层面锚定目录。更隐蔽的是检查时刻与使用时刻竞争（Time-of-Check to Time-of-Use, TOCTOU）：宿主先 `stat` 确认「是普通文件」，紧接着 `open`——攻击者在两步之间把文件替换成符号链接。正确姿势是先用 `O_NOFOLLOW`/`openat2` 拿到 fd，再对 fd 做 `fstat`，把「打开」作为信任边界，而不是「打开前的 stat」。
+**路径遍历与 TOCTOU**：即使不玩符号链接，`../../etc/passwd` 这类字符串遍历也在提醒你不能靠拼字符串拼出安全路径，要靠 `openat` 系列在文件描述符（fd）层面锚定目录。更隐蔽的是检查时刻与使用时刻竞争（Time-of-Check to Time-of-Use, TOCTOU）：宿主机先 `stat` 确认「是普通文件」，紧接着 `open`——攻击者在两步之间把文件替换成符号链接。正确姿势是先用 `O_NOFOLLOW`/`openat2` 拿到 fd，再对 fd 做 `fstat`，把「打开」作为信任边界，而不是「打开前的 stat」。
 
-**FUSE `allow_other` 与 user_id 映射**。默认只有挂载 FUSE 的用户能访问挂载点。沙箱要跨用户暴露文件就必须加 `-o allow_other`，于是宿主上其他 UID 也能访问——此时 `user_id`/`group_id` 选项决定 Guest 传来的 uid/gid 在宿主映射成谁。用 `-o uid=1000 -o allow_other` 会把所有 Guest 文件"伪装"成宿主某个 UID，权限模型瞬间从"每用户隔离"塌缩成"共享一个身份"。Rootless Podman 之所以默认不加 `allow_other`，正是因为多用户宿主上这条捷径不安全。共享目录的安全默认值应是：`allow_other` 关闭、或配合独立用户命名空间把映射收进沙箱自己的 UID 段。
+**FUSE `allow_other` 与 user_id 映射**。默认只有挂载 FUSE 的用户能访问挂载点。沙箱要跨用户暴露文件就必须加 `-o allow_other`，于是宿主机上其他 UID 也能访问——此时 `user_id`/`group_id` 选项决定 Guest 传来的 uid/gid 在宿主机映射成谁。用 `-o uid=1000 -o allow_other` 会把所有 Guest 文件"伪装"成宿主机某个 UID，权限模型瞬间从"每用户隔离"塌缩成"共享一个身份"。Rootless Podman 之所以默认不加 `allow_other`，正是因为多用户宿主机上这条捷径不安全。共享目录的安全默认值应是：`allow_other` 关闭、或配合独立用户命名空间把映射收进沙箱自己的 UID 段。
 
 ## 14.2 镜像极速分发与按需加载
 
@@ -134,9 +134,9 @@ sequenceDiagram
   SS->>REG: 按 TOC 预取后续常访问文件（预热）
 ```
 
-**eStargz** 改的是镜像格式本身：标准 `tar.gz` 只能顺序流式解，无法随机访问单个文件。eStargz 在 gzipped tar 里内嵌一份 TOC（Table Of Contents）索引，记录每个文件内容在压缩流中的偏移，配合一个解压Seekable gzip（如 `stargz-snapshotter` 的 lazystargz）就能**按文件随机读**，实现懒拉取；TOC 的「fs-verity / 预取信息」还让它能在启动时预测性预热常用文件。它兼容 OCI 分发，可在 push 后由 `ctd-stargz-tool` 从既有镜像离线转换（优先层转换 Prioritized-FTL 把高频文件排到前面）。
+**eStargz** 改的是镜像格式本身：标准 `tar.gz` 只能顺序流式解，无法随机访问单个文件。eStargz 在 gzipped tar 里内嵌一份 TOC（Table Of Contents）索引，记录每个文件内容在压缩流中的偏移，配合一个解压Seekable gzip（如 `stargz-snapshotter` 的 lazystargz）就能**按文件随机读**，实现懒拉取；TOC 的「fs-verity / 预取信息」还让它能在启动时预测性预热常用文件。它兼容 OCI 分发，可在 push 后由 `ctd-stargz-tool` 从既有镜像离线转换（配合优先级拉取 priority pulling，把高频文件的元数据排到镜像前部）。
 
-**Nydus** 走得更远：不保留 tar 结构，而是把文件切成内容寻址（content-addressed）的 chunk，组织成一个只读的、为顺序读优化的自定义格式（RAFS）。好处是相同 chunk 跨镜像去重、按 chunk 精确拉取。Nydus 的数据面有两条后端：一条是 FUSE（`nydusd` 直接做 FUSE 服务端），一条是把镜像做成 **EROFS（Enhanced Read-Only File System）经 fscache 的 on-demand 读**——把 Nydus blob 呈现为一个只读块设备，缺的块由守护进程按需填充，完全在内核 EROFS + cachefiles 里闭环，省掉 FUSE 上下文切换。EROFS 的 fscache 按需读模式自 Linux 5.19 起进入主线。对追求极致冷启动与安全边界的 MicroVM，EROFS-over-virtio-fs 是当下最激进的一条路：Guest 挂 virtio-fs 后端，缺页时触发宿主侧 Nydus 拉 chunk。
+**Nydus** 走得更远：不保留 tar 结构，而是把文件切成内容寻址（content-addressed）的 chunk，组织成一个只读的、为顺序读优化的自定义格式（RAFS）。好处是相同 chunk 跨镜像去重、按 chunk 精确拉取。Nydus 的数据面有两条后端：一条是 FUSE（`nydusd` 直接做 FUSE 服务端），一条是把镜像做成 **EROFS（Enhanced Read-Only File System）经 fscache 的 on-demand 读**——把 Nydus blob 呈现为一个只读块设备，缺的块由守护进程按需填充，完全在内核 EROFS + cachefiles 里闭环，省掉 FUSE 上下文切换。EROFS 的 fscache 按需读模式自 Linux 5.19 起进入主线。对追求极致冷启动与安全边界的 MicroVM，EROFS-over-virtio-fs 是当下最激进的一条路：Guest 挂 virtio-fs 后端，缺页时触发宿主机侧 Nydus 拉 chunk。
 
 ### 14.2.3 切换到 stargz-snapshotter：配置片段
 
@@ -161,7 +161,7 @@ ctr run --snapshotter stargz --rm \
   ghcr.io/stargz-containers/golang:1.20-org-esgz \
   lazy-demo sh -c 'ls /usr/local/go/bin >/dev/null; echo ready'
 # 预期：命令几乎瞬时返回 "ready"；在此之前本地磁盘上并无完整镜像层，
-# 宿主 netstat/流量曲线显示 go 二进制是容器 exec 之后才被按需拉取的。
+# 宿主机 netstat/流量曲线显示 go 二进制是容器 exec 之后才被按需拉取的。
 ```
 
 运维上的现实取舍：按需加载把「下载延迟」换成了「首次访问延迟 + 对 registry 的强依赖」。registry 抖动时正在运行的容器会卡在读上，所以生产要么配 `prefetch` + 本地缓存（Nydus 的 cache 目录 / stargz 的 local mode），要么对高优先级镜像仍做后台预热。它优化的是冷启动 P50/P99 的首字节时间，不是稳态吞吐。
@@ -194,7 +194,7 @@ stateDiagram-v2
 
 高密度沙箱里，一个失控 Agent `while true; do dd ...; done` 能同时**填满磁盘**和**吃光 I/O 带宽**。两类资源要分开治理。
 
-**磁盘/inode 配额：XFS Project Quota。** 传统做法给每个沙箱一个用户配额，但沙箱进程往往都跑在同一 UID 下，用户配额区分不开。XFS 的 Project Quota 把配额挂在「项目 ID」上而非 UID，正好映射「每个沙箱一个项目」。`chattr +P -p <id>`（或 `-p`）把一个目录钉到项目 ID，此后该子树的用量计入该项目。
+**磁盘/inode 配额：XFS Project Quota。** 传统做法给每个沙箱一个用户配额，但沙箱进程往往都跑在同一 UID 下，用户配额区分不开。XFS 的 Project Quota 把配额挂在「项目 ID」上而非 UID，正好映射「每个沙箱一个项目」。`-p <id>` 把一个目录钉到项目 ID、`+P` 让其下**新建**的子项继承该项目 ID，此后该子树的用量计入该项目。
 
 ```bash
 # 环境：Ubuntu 24.04，XFS 文件系统，root；验证 Project Quota 隔离两个沙箱
@@ -207,8 +207,8 @@ sudo mkdir -p /srv/sandboxes/{a,b}
 sudo chattr +P -p 101 /srv/sandboxes/a
 sudo chattr +P -p 102 /srv/sandboxes/b
 # 3) 各项目限额：软限 500M / 硬限 1G，inode 上限 200k
-sudo xfs_quota -x -c 'limit -p bhard=1g bsoft=500m isoft=200k ihard=250k a' /srv/sandboxes
-sudo xfs_quota -x -c 'limit -p bhard=1g bsoft=500m isoft=200k ihard=250k b' /srv/sandboxes
+sudo xfs_quota -x -c 'limit -p bhard=1g bsoft=500m isoft=200k ihard=250k 101' /srv/sandboxes
+sudo xfs_quota -x -c 'limit -p bhard=1g bsoft=500m isoft=200k ihard=250k 102' /srv/sandboxes
 # 4) 在 a 里写到超过 1G，第二次写入应报 EDQUOT「Disk quota exceeded」
 sudo fallocate -l 1500M /srv/sandboxes/a/blob   # 预期：fallocate failed: Disk quota exceeded
 # 5) 查看各项目用量
@@ -235,7 +235,7 @@ sudo cat "$CG/io.stat"
 # 预期 io.stat: rbytes/wbytes 增速被压在 ~20MiB/s 附近，rios/wios 增长同步受限
 ```
 
-这样任一沙箱都无法用 I/O 洪泛拖慢同宿主的其他沙箱——与第 16 章的高密度调度配套：调度器决定谁在哪跑，配额与 `io.max` 决定它们彼此能否真正互不干扰。
+这样任一沙箱都无法用 I/O 洪泛拖慢同宿主机的其他沙箱——与第 16 章的高密度调度配套：调度器决定谁在哪跑，配额与 `io.max` 决定它们彼此能否真正互不干扰。
 
 ## 14.4 动手实验：dm-thin 时间旅行与 OverlayFS 回滚
 
@@ -328,13 +328,13 @@ echo "前滚到CP1: $(cat "$B/mnt/hello.txt")"        # 预期: v2 edited
 
 **时间线**：2019 年 2 月 11 日，runc 披露 CVE-2019-5736，评级高危，几乎所有用 `runc` 跑容器的云和 CI 都在影响范围内，Docker、Kubernetes、containerd、CRI-O 无一幸免。
 
-**根因（文件系统视角）**。`docker exec`/`runc exec` 进入一个已运行容器时，`nsenter` 辅助进程需要执行**宿主机上的 runc 二进制**。它通过 `/proc/self/exe` 这条路径去定位自己——而 `/proc/self/exe` 是一个由内核维护的**符号链接**，指向当前进程的可执行文件。攻击者在容器里抢先做两件事：(1) 把 `/proc/sys/fs/binfmt_misc/register` 之类注册一个解释器脚本，让 runc 以 `/proc/self/exe` 作为解释器被执行；(2) 打开 `/proc/<runc_pid>/exe`——由于 runc 进程此时已进入容器的挂载命名空间、且非 dumpable 位被清除，容器内的恶意进程得以**以写模式打开这个指向宿主二进制的符号链接**，先 `truncate` 再写入。结果：宿主机上的 runc 二进制被替换成攻击者代码，下一次任何容器执行 `runc` 时就在**宿主机**上下文运行了恶意载荷。
+**根因（文件系统视角）**。`docker exec`/`runc exec` 进入一个已运行容器时，`nsenter` 辅助进程需要执行**宿主机上的 runc 二进制**。它通过 `/proc/self/exe` 这条路径去定位自己——而 `/proc/self/exe` 是一个由内核维护的**符号链接**，指向当前进程的可执行文件。攻击者在容器里抢先做两件事：(1) 把 `/proc/sys/fs/binfmt_misc/register` 之类注册一个解释器脚本，让 runc 以 `/proc/self/exe` 作为解释器被执行；(2) 打开 `/proc/<runc_pid>/exe`——由于 runc 进程此时已进入容器的挂载命名空间、且非 dumpable 位被清除，容器内的恶意进程得以**以写模式打开这个指向宿主机二进制的符号链接**，先 `truncate` 再写入。结果：宿主机上的 runc 二进制被替换成攻击者代码，下一次任何容器执行 `runc` 时就在**宿主机**上下文运行了恶意载荷。
 
-关键在于：`/proc/self/exe` 看起来只是个文件，但它跨过了命名空间边界把「容器内的一次 open」变成了「对宿主二进制的 open」——又一次 Confused Deputy，宿主内核替容器解析了一个它本不该解析到的符号链接目标。这与 14.1.2 的符号链接攻击是**同一个病根的两个实例**：路径解析发生在特权方的挂载视图里，不可信方却控制了路径末端的符号链接。
+关键在于：`/proc/self/exe` 看起来只是个文件，但它跨过了命名空间边界把「容器内的一次 open」变成了「对宿主机二进制的 open」——又一次困惑的代理人（Confused Deputy），宿主机内核替容器解析了一个它本不该解析到的符号链接目标。这与 14.1.2 的符号链接攻击是**同一个病根的两个实例**：路径解析发生在特权方的挂载视图里，不可信方却控制了路径末端的符号链接。
 
-**修复**。runc 的修复分两路：一是通过 `memfd_create(2)` 把自身二进制复制到一个内存文件描述符、再从 fd 执行，从此不再经由「宿主上可被覆盖的具名二进制」；二是确保 `nsenter` 在被污染前就以 `PR_SET_DUMPABLE=0` 让 `/proc/<pid>/exe` 变成不可被非属主读写的符号链接。核心思想是**把信任从「路径」迁移到「已打开的文件描述符」**——这正是 14.1.2 给出的通用处方。
+**修复**。runc 的修复分两路：一是通过 `memfd_create(2)` 把自身二进制复制到一个内存文件描述符、再从 fd 执行，从此不再经由「宿主机上可被覆盖的具名二进制」；二是确保 `nsenter` 在被污染前就以 `PR_SET_DUMPABLE=0` 让 `/proc/<pid>/exe` 变成不可被非属主读写的符号链接。核心思想是**把信任从「路径」迁移到「已打开的文件描述符」**——这正是 14.1.2 给出的通用处方。
 
-**启示**。procfs、sysfs 这些伪文件系统同样有「权限」与「跨边界引用」，不能因为它们是「内核给的元数据」就豁免威胁建模。任何特权进程在容器上下文附近触碰符号链接、或经由 `/proc/<pid>/` 间接引用宿主对象，都要按符号链接逃逸来审计。
+**启示**。procfs、sysfs 这些伪文件系统同样有「权限」与「跨边界引用」，不能因为它们是「内核给的元数据」就豁免威胁建模。任何特权进程在容器上下文附近触碰符号链接、或经由 `/proc/<pid>/` 间接引用宿主机对象，都要按符号链接逃逸来审计。
 
 ## 架构权衡与选型建议
 
@@ -344,12 +344,12 @@ echo "前滚到CP1: $(cat "$B/mnt/hello.txt")"        # 预期: v2 edited
 | MicroVM 磁盘快照/分叉 | dm-thin 或 qcow2 backing chain | 监控 thin pool 元数据设备，满了全 pool 只读 |
 | 检查点长期归档池 | ZFS/Btrfs 快照+clone | 数据库类随机写负载别放 CoW fs 上 |
 | 跨 VM 共享只读目录 | virtio-fs + DAX 窗口 | 9P 只作兜底；DAX 窗口注意内存共享面 |
-| 宿主读 Guest 可控路径 | `O_NOFOLLOW` / `openat2(RESOLVE_BENEATH)` | 绝不在宿主用特权 `open()` 未校验路径 |
+| 宿主机读 Guest 可控路径 | `O_NOFOLLOW` / `openat2(RESOLVE_BENEATH)` | 绝不在宿主机用特权 `open()` 未校验路径 |
 | 冷启动优先的大镜像 | eStargz/Nydus 按需加载 | 别裸依赖 registry，配缓存/预热 |
 | 多沙箱磁盘/inode 配额 | XFS Project Quota（+P） | 同 UID 多沙箱别指望用户配额 |
 | 防 I/O 洪泛 | cgroup v2 `io.max` | 配额挡总量不挡带宽，两者要同开 |
 
-一句话总纲：**文件系统的选型是「粒度 × 隔离边界 × 延迟位置」三者的联合决策**。CoW 粒度决定快照与克隆成本；共享边界（OverlayFS 在宿主 fs 内、dm-thin 在块层、virtio-fs 跨 VM）决定安全面大小；按需加载决定延迟从「启动前」挪到了「首次访问」。
+一句话总纲：**文件系统的选型是「粒度 × 隔离边界 × 延迟位置」三者的联合决策**。CoW 粒度决定快照与克隆成本；共享边界（OverlayFS 在宿主机 fs 内、dm-thin 在块层、virtio-fs 跨 VM）决定安全面大小；按需加载决定延迟从「启动前」挪到了「首次访问」。
 
 ## 本章小结
 

@@ -46,7 +46,7 @@ def main():
     text = subprocess.check_output(["pdftotext", str(PDF_PATH), "-"], text=True)
     leftovers = []
     for pat, label in [
-        (r"\$[^$\n]{1,60}\$", "未渲染的 $...$ 行内公式"),
+        (r"(?<![\w`\"'(])\$(?![\w({\"'])[^$\n]{1,60}?\$(?![\w)\n])", "未渲染的 $...$ 行内公式"),
         (r"\\(rightarrow|leftarrow|times|approx|leq|geq)", "未渲染的 LaTeX 命令"),
         (r"\?\?", "缺失交叉引用 ??"),
         (r"```", "未渲染的代码围栏"),

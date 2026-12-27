@@ -15,14 +15,14 @@
 unshare --user --map-root-user --mount --uts --ipc --net --pid --fork -- bash
 ```
 
-回车之后，一个全新的 shell 出现在眼前。执行 `id -u` 打印 `0`，`hostname sandbox && hostname` 打印你刚改的名字，`ps aux` 里只剩寥寥几个进程，`cat /proc/1/cmdline` 看到的就是你自己的 shell——你确实"成了 root"，PID 重新从 1 开始编号，主机名、网络栈、System V IPC 都和宿主主机（host）隔离开了。这一刻看起来非常像一个容器。
+回车之后，一个全新的 shell 出现在眼前。执行 `id -u` 打印 `0`，`hostname sandbox && hostname` 打印你刚改的名字，`ps aux` 里只剩寥寥几个进程，`cat /proc/1/cmdline` 看到的就是你自己的 shell——你确实"成了 root"，PID 重新从 1 开始编号，主机名、网络栈、System V IPC 都和宿主机主机（host）隔离开了。这一刻看起来非常像一个容器。
 
 但请冷静下来追问四个问题，它们正是本章要拆解的根本矛盾：
 
-1. **它没有限制资源。** 在这个 shell 里跑一个 `:(){ :|:& };:` fork 炸弹，或者一个不断 `malloc` 的进程，耗尽的是宿主主机的 PID 与内存——命名空间只隔离了"看得见什么"，不隔离"能用多少"。这就是 Cgroups 要补的洞。
-2. **它的文件系统根还是宿主主机的根。** `unshare --mount` 给了你一张独立的挂载点清单，但 `/` 仍然指向宿主机那块真实磁盘。你的进程仍然可以 `cat /etc/shadow`（只要你"觉得自己"是 root）。没有 `pivot_root` 把根真正切走、没有屏蔽敏感路径，文件系统的隔离就是空的。
+1. **它没有限制资源。** 在这个 shell 里跑一个 `:(){ :|:& };:` fork 炸弹，或者一个不断 `malloc` 的进程，耗尽的是宿主机主机的 PID 与内存——命名空间只隔离了"看得见什么"，不隔离"能用多少"。这就是 Cgroups 要补的洞。
+2. **它的文件系统根还是宿主机主机的根。** `unshare --mount` 给了你一张独立的挂载点清单，但 `/` 仍然指向宿主机那块真实磁盘。你的进程仍然可以 `cat /etc/shadow`（只要你"觉得自己"是 root）。没有 `pivot_root` 把根真正切走、没有屏蔽敏感路径，文件系统的隔离就是空的。
 3. **它的权限仍然是全能的 root。** 在新 user namespace 里你拿到了 41 个能力位（Capabilities）的满配。哪怕你只是想看个文件，内核也认为你能 `mount`、能 `mknod`、能加载内核模块。把"全能 root"收窄成"只给这一两枚能力位"，是 Capabilities 的活。
-4. **它的系统调用没有任何拦截。** 满配 root + 完整 syscall 表 = 内核漏洞的最佳试验田。`seccomp`、Landlock 不在本章主责范围，见第 4 章。
+4. **它的系统调用没有任何拦截。** 满配 root + 完整 syscall 表 = 内核漏洞的最佳试验田。`seccomp`、Landlock 不在本章主责范围，详见第 4 章。
 
 把这四个"差在哪"补齐，就得到了 Linux 进程级沙箱的三件套：**Namespace 管"视野"、Cgroups 管"用量"、Capabilities 管"身份"**。第 1 章的隔离光谱告诉我们，进程级原语位于光谱最"共享内核"的一端——启动快、开销小，但攻击面也最大；本章就是把这一端的三块地基逐字摸透，后面 `bwrap`、runc、gVisor、Firecracker 都是在不同高度上重新组合它们。
 
@@ -40,13 +40,13 @@ unshare --user --map-root-user --mount --uts --ipc --net --pid --fork -- bash
 | PID | `CLONE_NEWPID` | `pid` | 进程 ID 编号空间 | 2.6.24 | PID 从 1 重新编号 |
 | Network | `CLONE_NEWNET` | `net` | 网络设备、协议栈、端口、路由表、iptables | 2.6.29 | 独立网络栈 |
 | User | `CLONE_NEWUSER` | `user` | UID/GID 映射、能力位、keyring | 3.8（2013，完整可用） | Rootless 容器 |
-| Cgroup | `CLONE_NEWCGROUP` | `cgroup` | `/sys/fs/cgroup` 根视图 | 4.6 | 隐藏宿主 cgroup 树 |
+| Cgroup | `CLONE_NEWCGROUP` | `cgroup` | `/sys/fs/cgroup` 根视图 | 4.6 | 隐藏宿主机 cgroup 树 |
 | Time | `CLONE_NEWTIME` | `time` | `CLOCK_MONOTONIC`/`CLOCK_BOOTTIME` 偏移 | 5.6（须经 `clone3(2)`） | 时间欺骗 / 隔离计时 |
 
 几个容易踩坑的细节值得点破：
 
 - **`CLONE_NEWNS` 是历史遗留的命名事故。** 它比 `CLONE_NEWUSER` 早十年出现，名字里的"NS"其实指 Mount，导致后来所有"新建命名空间"的标志都只能另起名字。
-- **PID 命名空间影响的是子进程。** `clone`/`unshare` 带 `CLONE_NEWPID` 时，调用者自身的 PID 不变，只有它此后 `fork` 出来的子进程才进入新空间并看到 PID 从 1 开始；而且新空间里的第一个进程必须自己充当 init（PID 1），它要是死了，整个 PID 命名空间连同其中进程都会被内核回收。
+- **PID 命名空间只影响新成员，且 `clone` 与 `unshare` 语义不同。** `clone(CLONE_NEWPID)` 时，**新建的那个子进程**直接进入新空间并成为其中的 PID 1；`unshare(CLONE_NEWPID)` 时，调用者自身的 PID 不变、也不迁入新空间，只有它此后创建的子进程才进入新空间。两种情形下，新空间里的第一个进程都必须自己充当 init（PID 1），它要是死了，整个 PID 命名空间连同其中进程都会被内核回收。
 - **Time 命名空间只平移相对时钟。** 它给 `CLOCK_MONOTONIC` 与 `CLOCK_BOOTTIME`（以及由此派生的 `CLOCK_MONOTONIC_COARSE/RAW`、`CLOCK_BOOTTIME_ALARM`）设置偏移，但**不碰 `CLOCK_REALTIME`**——墙钟一旦可被随意改写，TLS 证书校验、日志时序、cron 都会失序，内核刻意留了这一道口子。
 - **`CLONE_NEWTIME` 用不了 `clone(2)`，只能用 `clone3(2)`。** 原因是 `clone(2)` 把 `flags` 参数的低字节当作 `exit_signal`（信号号），而 `CLONE_NEWTIME` 的位值恰好落在低字节里，二者冲突。`clone3(2)`（Linux 5.3 引入）把 64 位的 `flags` 与 32 位的 `exit_signal` 拆成两个字段，才腾出空间表达它。
 
@@ -74,7 +74,7 @@ struct nsproxy {
 
 1. **每个命名空间对象自身还持有它"归属"的 `user_namespace`。** 这是权限检查的根：内核判断你能不能 `setns` 加入某个 netns、能不能在其中 `mount`，问的是"你在**目标命名空间所属的那个 user namespace** 里有没有 `CAP_SYS_ADMIN`"，而不是问你在当前世界里是不是 root。理解这条归属链，才能理解 Rootless 的安全边界到底划在哪。
 2. **`nsproxy` 被引用计数保护，且 `mnt_ns`/`pid_ns` 的切换是"换指针"而非"拷贝数据"。** `unshare(2)` 把某个字段替换为新对象，`setns(2)` 把字段指向已有对象，代价极低，这也是命名空间能做到亚毫秒级启动的原因。
-3. **PID 命名空间是链表嵌套的。** `pid_namespace->parent` 指向上层，`level` 记录深度，因此一个进程在宿主主机看是 PID `40012`，在容器里看是 `1`——同一 `struct pid` 在不同 level 上有多套编号。
+3. **PID 命名空间是链表嵌套的。** `pid_namespace->parent` 指向上层，`level` 记录深度，因此一个进程在宿主机主机看是 PID `40012`，在容器里看是 `1`——同一 `struct pid` 在不同 level 上有多套编号。
 
 ### 3.1.3 四个系统调用：`clone(2)`、`unshare(2)`、`setns(2)`、`clone3(2)`
 
@@ -101,7 +101,7 @@ flowchart TD
 
 ### 3.1.4 User Namespace：Rootless 的引擎，也是攻击面的放大器
 
-User namespace 是最微妙的一块。它做的事情很简单：维护一张 UID/GID 映射表，把容器内的编号翻译到宿主主机的编号。`uid_map` 每行三个数 `inside outside count`，意思是"容器内从 `inside` 起的 `count` 个 UID，映射到宿主的 `outside` 起"。手动建立映射的完整过程如下（**需要 root**，因为 `nsenter` 加入他者 user ns 要求特权）：
+User namespace 是最微妙的一块。它做的事情很简单：维护一张 UID/GID 映射表，把容器内的编号翻译到宿主机主机的编号。`uid_map` 每行三个数 `inside outside count`，意思是"容器内从 `inside` 起的 `count` 个 UID，映射到宿主机的 `outside` 起"。手动建立映射的完整过程如下（**需要 root**，因为 `nsenter` 加入他者 user ns 要求特权）：
 
 ```bash
 #!/usr/bin/env bash
@@ -115,23 +115,23 @@ sleep 0.3   # 等它进入命名空间
 # 2) 在写入 gid_map 之前必须先禁掉 setgroups(2)，否则后续 gid_map 会被拒绝写入
 echo deny > /proc/$PID/setgroups
 
-# 3) 写映射：容器内 UID 0 映射到宿主 UID 1000，仅这一个
+# 3) 写映射：容器内 UID 0 映射到宿主机 UID 1000，仅这一个
 echo "0 1000 1" > /proc/$PID/uid_map
 echo "0 1000 1" > /proc/$PID/gid_map
 
 # 4) 加入该 user namespace（root 才有权限加入他者 user ns）
-nsenter --target "$PID" --user -- bash -c 'id; echo "容器内 id=$UID 即宿主 uid 1000"'
+nsenter --target "$PID" --user -- bash -c 'id; echo "容器内 id=$UID 即宿主机 uid 1000"'
 
 wait "$PID" 2>/dev/null || true
 ```
 
-进入后你 `id` 打印的是 `uid=0(root)`，但内核记账上你只是宿主的 `1000`。这种"内部全能、外部受限"的双重身份，正是 **Rootless 容器**（见第 6 章）的基石：普通用户能在自己的机器上创建 `mnt`/`pid`/`net` 等命名空间并在其中 `mount`、改路由，因为他在**这个** user namespace 里拥有 `CAP_SYS_ADMIN`。
+进入后你 `id` 打印的是 `uid=0(root)`，但内核记账上你只是宿主机的 `1000`。这种"内部全能、外部受限"的双重身份，正是 **Rootless 容器**（详见第 6 章）的基石：普通用户能在自己的机器上创建 `mnt`/`pid`/`net` 等命名空间并在其中 `mount`、改路由，因为他在**这个** user namespace 里拥有 `CAP_SYS_ADMIN`。
 
 而 `CAP_CHECKPOINT_RESTORE`（Linux 5.9 引入）是 user namespace 生态里一个值得点名的能力位。在此之前，检查点/恢复（CRIU）这类操作需要完整的 `CAP_SYS_ADMIN`，权限过重；内核专门拆出 `CAP_CHECKPOINT_RESTORE`，让需要读他进程 `/proc/<pid>/map_files`、改 `ns_last_pid` 的工具只拿这一枚位即可，是"能力位越拆越细"趋势的又一例证。
 
 **双刃剑的一面在于：user namespace 把原本只有 root 才能触及的许多内核代码路径，对非特权用户打开了。** 任何一处 `mount`、文件系统解析、cgroup 处理的越界漏洞，过去要拿到 root 才能触发，现在只要允许非特权 user namespace，攻击者就能在自己的 namespace 里 `unshare -Urm` 拿到"假 root"，进而利用这些路径把"假 root"变成"真 root"。两枚真实的 CVE 就是这条风险链的注脚（第 3 节末尾会完整复盘 CVE-2022-0492）：
 
-- **CVE-2022-0185（`legacy_parse_param` 堆溢出）。** 新挂载 API 的 `fsconfig(2)` 在处理 legacy 文件系统参数时，`fs/fs_context.c` 里的 `legacy_parse_param()` 用了一段**无符号**的边界判断 `PAGE_SIZE - 2 - size`。当累积参数长度 `size` 超过 `PAGE_SIZE - 2`，这个减法在无符号算术下**回绕成一个天文数字**，于是检查形同虚设，内核向 4 KiB 的 slab 对象越界写数据。攻击者只需 `unshare -Urm`（非特权 user ns + map root）拿到 `CAP_SYS_ADMIN`，循环调用 `fsconfig(2)` 即可触发，影响 Linux 5.1 至 5.16，修复在 5.15.16/5.16.2。它把"容器内非 root"直接升级成"宿主主机 root"。
+- **CVE-2022-0185（`legacy_parse_param` 堆溢出）。** 新挂载 API 的 `fsconfig(2)` 在处理 legacy 文件系统参数时，`fs/fs_context.c` 里的 `legacy_parse_param()` 用了一段**无符号**的边界判断 `PAGE_SIZE - 2 - size`。当累积参数长度 `size` 超过 `PAGE_SIZE - 2`，这个减法在无符号算术下**回绕成一个天文数字**，于是检查形同虚设，内核向 4 KiB 的 slab 对象越界写数据。攻击者只需 `unshare -Urm`（非特权 user ns + map root）拿到 `CAP_SYS_ADMIN`，循环调用 `fsconfig(2)` 即可触发，影响 Linux 5.1 至 5.16，修复在 5.15.16/5.16.2。它把"容器内非 root"直接升级成"宿主机主机 root"。
 - **CVE-2022-0492（cgroup v1 `release_agent` 提权）。** 详见本章 CVE 复盘。
 
 正因为这条链反复被利用，Debian 长期用 `kernel.unprivileged_userns_clone` sysctl 控制非特权用户能否创建 user namespace，Ubuntu 24.04 起则默认启用 AppArmor 的 `kernel.apparmor_restrict_unprivileged_userns`，对未授权程序收紧非特权 user namespace 的创建。代价是 Rootless Docker/Podman/Flatpak 等需要管理员显式放行。这是一个典型的"安全默认 vs 功能默认"权衡：内核把"是否把这条放大攻击面暴露给本地任意用户"的决定权交给了发行版策略，而非硬编码。
@@ -142,7 +142,7 @@ wait "$PID" 2>/dev/null || true
 
 1979 年的 `chroot(2)` 只做一件事：把进程的"根目录指针"换掉，于是路径解析里的 `/` 改指向新根。但它**不改当前工作目录、不关文件描述符、不切挂载、不降权限**。`chroot(2)` 的 man page 明确写着它不是安全防御手段。三类经典逃逸全部因此而来（以下均**需要 `CAP_SYS_CHROOT`，即 root**，仅供加固后理解风险，请勿用于未授权系统）。
 
-**逃逸一：`chdir("..")` 循环。** `chroot` 换了根却没动 `cwd`。只要进程的 `cwd` 还留在旧根之上一处目录，内核解析 `..` 用的是真实目录树的父子关系，而不是新根，于是反复向上就能爬到宿主主机的真实 `/`：
+**逃逸一：`chdir("..")` 循环。** `chroot` 换了根却没动 `cwd`。只要进程的 `cwd` 还留在旧根之上一处目录，内核解析 `..` 用的是真实目录树的父子关系，而不是新根，于是反复向上就能爬到宿主机主机的真实 `/`：
 
 ```bash
 # 在 root 环境或容器内演示（需 CAP_SYS_CHROOT）
@@ -151,7 +151,7 @@ chroot /srv/jail /bin/bash
 for i in $(seq 1 64); do cd ..; done   # 顺着 .. 爬到真实根
 pwd                                     # 输出 /
 chroot .                                # 把根重新设到真实 / —— 逃逸完成
-ls /etc/shadow                          # 看见宿主主机文件
+ls /etc/shadow                          # 看见宿主机主机文件
 ```
 
 **逃逸二：文件描述符逃逸。** `chroot` 不影响已经打开的目录 fd。进入 jail 之前先 `open` 一个 jail 之外的目录 fd，进入之后用 `fchdir(fd)` 跳回去，再 `chroot .` 把根挪过去：
@@ -166,7 +166,7 @@ os.chroot('.')                                 # 现在根是 jail
 os.fchdir(root_fd)                             # 用旧 fd 跳回真实根目录
 os.chroot('.')                                 # 把根重新设成真实根 -> 逃逸
 os.chdir('/')
-print(os.listdir('/'))                         # 宿主主机根目录一览无余
+print(os.listdir('/'))                         # 宿主机主机根目录一览无余
 ```
 
 **逃逸三：`mknod` 直接读磁盘。** 只要进程还保有 `CAP_MKNOD`，jail 拦不住设备节点。攻击者手工造一个块设备节点，直接 `dd` 出整块盘，在镜像里 grep 出 jail 外的敏感文件：
@@ -196,7 +196,7 @@ umount -l /newroot/.oldroot                # 延迟卸载，旧根从挂载树�
 rmdir /newroot/.oldroot
 ```
 
-为什么第一步非 `mount --make-rprivate /` 不可？这要从**挂载传播（Mount Propagation）**说起。一个挂载点可以是 `shared`（默认）：在它上面挂载/卸载会**自动传播**给同一传播组（peer group）的其他挂载。新建 mount namespace 时，内核只是复制了挂载清单，但**复制出来的挂载往往仍留在原来的 shared 传播组里**。后果有二：其一，`pivot_root(2)` 规定当新根或旧根处于 shared 挂载上时返回 `EINVAL`，所以不先变私有，`pivot_root` 直接失败；其二，就算切了根，你在容器里 `umount` 某目录，事件会传播回宿主主机，把宿主主机的挂载给卸了——隔离瞬间反噬。`--make-rprivate`（`MS_PRIVATE | MS_REC`）递归地把整棵挂载树改成 `private`，断开传播，才让切根既成功又安全。
+为什么第一步非 `mount --make-rprivate /` 不可？这要从**挂载传播（Mount Propagation）**说起。一个挂载点可以是 `shared`（默认）：在它上面挂载/卸载会**自动传播**给同一传播组（peer group）的其他挂载。新建 mount namespace 时，内核只是复制了挂载清单，但**复制出来的挂载往往仍留在原来的 shared 传播组里**。后果有二：其一，`pivot_root(2)` 规定当新根或旧根处于 shared 挂载上时返回 `EINVAL`，所以不先变私有，`pivot_root` 直接失败；其二，就算切了根，你在容器里 `umount` 某目录，事件会传播回宿主机主机，把宿主机主机的挂载给卸了——隔离瞬间反噬。`--make-rprivate`（`MS_PRIVATE | MS_REC`）递归地把整棵挂载树改成 `private`，断开传播，才让切根既成功又安全。
 
 四种传播类型一览：
 
@@ -295,10 +295,10 @@ exec bash    # 在受限 cgroup 中重开一个交互 shell
 
 这两个文件是理解 v2 内存治理的关键分野：
 
-- **`memory.max` 是硬天花板。** 触碰后内核先尽力在该 cgroup 内回收（reclaim），回收不出足够页就触发 **cgroup 级 OOM**——只在**本 cgroup 内**挑牺牲者杀掉（默认挑最"肥"的），**不影响其他 cgroup**。这正是沙箱最想要的隔离性：A 容器内存失控，被杀的是 A 自己的进程，宿主主机和其他容器毫发无损。
+- **`memory.max` 是硬天花板。** 触碰后内核先尽力在该 cgroup 内回收（reclaim），回收不出足够页就触发 **cgroup 级 OOM**——只在**本 cgroup 内**挑牺牲者杀掉（默认挑最"肥"的），**不影响其他 cgroup**。这正是沙箱最想要的隔离性：A 容器内存失控，被杀的是 A 自己的进程，宿主机主机和其他容器毫发无损。
 - **`memory.high` 是软压力线。** 超了**不会杀进程**，而是把超出的页强制同步回收，并对该 cgroup 的分配做节流（throttle），表现为变慢。把它设在 `memory.max` 略低处，相当于在硬杀之前先"减速带"，给应用一个自救（释放缓存、优雅退出）的窗口。
 
-OOM 的精细控制还看两个文件：`memory.oom.group=1` 让整个 cgroup 作为一组一起被杀（适合"要么全活要么全死"的一次性沙箱），`memory.events` 与 `memory.events.local` 里的 `oom`/`oom_kill` 计数器可被宿主机侧监听，用于事后归因（见第 18 章）。
+OOM 的精细控制还看两个文件：`memory.oom.group=1` 让整个 cgroup 作为一组一起被杀（适合"要么全活要么全死"的一次性沙箱），`memory.events` 与 `memory.events.local` 里的 `oom`/`oom_kill` 计数器可被宿主机侧监听，用于事后归因（详见第 18 章）。
 
 ### 3.3.4 PSI：在拥塞击穿之前感知压力
 
@@ -324,7 +324,7 @@ some avg10=0.00 avg60=2.10 avg300=0.43 total=124803
 full avg10=0.00 avg60=0.00 avg300=0.00 total=0
 ```
 
-容器内的"代理"（proxy）问题值得一提：被容器看到的 `/proc/pressure/*` 是宿主主机的全局值（procfs 在容器里若 bind 自宿主就是宿主数字），会误导。正确做法是在宿主主机侧读各 cgroup 的 `*.pressure` 来分别归因，或挂载 per-cgroup 的 procfs。更进阶的是 **PSI monitor**：往某个 `/proc/pressure/<res>` 写入形如 `full 1500000000 1000000`（格式为 `some|full <阈值µs> [窗口µs]`）的阈值，然后 `poll()` 该文件，内核会在该资源停摆超过阈值时主动唤醒监听者——比轮询省 CPU，是自动扩缩容与熔断（第 18 章 Kill Switch）的现成探针。
+容器内的"代理"（proxy）问题值得一提：被容器看到的 `/proc/pressure/*` 是宿主机主机的全局值（procfs 在容器里若 bind 自宿主机就是宿主机数字），会误导。正确做法是在宿主机主机侧读各 cgroup 的 `*.pressure` 来分别归因，或挂载 per-cgroup 的 procfs。更进阶的是 **PSI monitor**：往某个 `/proc/pressure/<res>` 写入形如 `full 1500000000 1000000`（格式为 `some|full <阈值µs> [窗口µs]`）的阈值，然后 `poll()` 该文件，内核会在该资源停摆超过阈值时主动唤醒监听者——比轮询省 CPU，是自动扩缩容与熔断（第 18 章 Kill Switch）的现成探针。
 
 ## 3.4 POSIX Capabilities 与特权收窄
 
@@ -352,22 +352,23 @@ full avg10=0.00 avg60=0.00 avg300=0.00 total=0
 P'(permitted)   = (P(inheritable) ∩ F(inheritable)) ∪ (F(permitted) ∩ P(bounding))
 P'(inheritable) =  P(inheritable)
 P'(effective)   =  F 设了 effective 位时取 P'(permitted)，否则清空
-P'(bounding)    =  F(bounding) ∩ P(bounding)
-若 F 无文件能力位且 uid≠0：P'(permitted/effective) 还会并入 P(ambient)（受 bset 约束）
+P'(bounding)    =  P(bounding)        # execve 不改变 Bounding，只能经 prctl(PR_CAPBSET_DROP) 单向收窄
+若 F 非特权（既非 setuid/setgid、也无文件能力位）：P'(permitted/effective) 还会并入 P(ambient)（受 bset 约束）
 ```
 
 ```mermaid
-flowchart LR
-    P0["execve 前进程<br/>Permitted / Effective / Inheritable / Bounding / Ambient"] --> EX["execve(F)"]
-    F0["文件 F 的能力位<br/>F_permitted / F_inheritable / F_effective / F_bounding"] --> EX
-    EX --> R1["P'(permitted) = (P_inh ∩ F_inh) ∪ (F_perm ∩ P_bset)"]
-    EX --> R2["P'(inheritable) = P_inheritable"]
-    EX --> R3["P'(effective) = P'(permitted)（若 F 置 exec 位）否则清空"]
-    EX --> R4["Bounding 单调收窄：P'(bset) = F_bset ∩ P_bset"]
+flowchart TD
+    P0["execve 前<br/>Permitted/Effective<br/>Inheritable/Bounding/Ambient"] --> EX["execve(F)"]
+    F0["文件 F 的能力位<br/>F_permitted / F_inheritable<br/>F_effective（文件无 bounding 集）"] --> EX
+    EX --> R1["P'perm =<br/>(P_inh∩F_inh)∪<br/>(F_perm∩P_bset)"]
+    EX --> R2["P'inh =<br/>P_inheritable"]
+    EX --> R3["P'eff = P'perm<br/>若 F 置 exec 位<br/>否则清空"]
+    EX --> R4["P'bset = P_bset<br/>（execve 不变，<br/>只能经 prctl 收窄）"]
     R1 --> P1["execve 后进程"]
     R2 --> P1
     R3 --> P1
     R4 --> P1
+    R1 ~~~ R2 ~~~ R3 ~~~ R4
 ```
 
 两个常被误解的点：**其一，Effective 清空意味着"有也等于没有"**——一个 Permitted 里有 `CAP_NET_BIND_SERVICE` 但 Effective 没有的程序，绑定 80 端口仍会 `EACCES`，必须显式把该位提进 Effective。**其二，Bounding 只能单向收窄**：`prctl(PR_CAPBSET_DROP)` 或 `capsh --bounding=` 能把某位永久从天花板抹掉，此后即使 `execve` 了一个 `setuid` 程序也无法再获得它——这正是"自我锁死、不可反悔"的安全范式，和 Landlock 策略不可撤销、`PR_SET_NO_NEW_PRIVS` 不可清除是同一条哲学主线。
@@ -398,20 +399,20 @@ Ambient 集合解决的痛点很具体：一个守护进程要**先以 root 绑�
 
 一句话：`execve` 从此不能再抬高权限。这听起来像一句普通的限制，但它其实是 seccomp 与 Landlock 能成立的**前置锁**：
 
-- **对 seccomp（见第 4 章）**：`seccomp(SECCOMP_SET_MODE_FILTER, ...)` 内核硬性要求调用者要么有 `CAP_SYS_ADMIN`，要么已设 `NO_NEW_PRIVS`。为什么？设想一个装了 seccomp 过滤器的进程，若没有 NNP，它随后 `execve` 一个 setuid-root 程序拿到 `CAP_SYS_ADMIN`，就能 `ptrace` 自己、清空过滤器，或者干脆靠更高权限绕过限制。**NNP 保证了"现在收紧的边界，之后无论怎么换程序都松不回去"**，这才让 seccomp 过滤器对"未来可能获得的特权"也有效。
-- **对 Landlock（见第 4 章）**：Landlock 的策略是"可堆叠、不可撤销"，但若进程还能靠 setuid 跳到一个不受 Landlock 约束的特权上下文，限制同样会被架空。NNP 把这条逃逸路径焊死，使策略一旦叠加就随进程生命单调生效。
+- **对 seccomp（详见第 4 章）**：`seccomp(SECCOMP_SET_MODE_FILTER, ...)` 内核硬性要求调用者要么有 `CAP_SYS_ADMIN`，要么已设 `NO_NEW_PRIVS`。为什么？设想一个装了 seccomp 过滤器的进程，若没有 NNP，它随后 `execve` 一个 setuid-root 程序拿到 `CAP_SYS_ADMIN`，就能 `ptrace` 自己、清空过滤器，或者干脆靠更高权限绕过限制。**NNP 保证了"现在收紧的边界，之后无论怎么换程序都松不回去"**，这才让 seccomp 过滤器对"未来可能获得的特权"也有效。
+- **对 Landlock（详见第 4 章）**：Landlock 的策略是"可堆叠、不可撤销"，但若进程还能靠 setuid 跳到一个不受 Landlock 约束的特权上下文，限制同样会被架空。NNP 把这条逃逸路径焊死，使策略一旦叠加就随进程生命单调生效。
 
 所以 `NO_NEW_PRIVS` 是这套"进程自我降权"体系的地基：**先焊死向上爬的梯子，再谈往下削的能力位与规则**。三者的固定顺序是 NNP → seccomp/Landlock → drop capabilities → 执行不可信代码。
 
 ## 3.5 动手实验：200 行微型隔离运行器
 
-下面用纯 C（约 190 行）实现一个最小隔离运行器 `miniso`：用 `clone3(2)` 一次性新建 **user + mount + pid + uts + ipc + net + cgroup + time** 八个命名空间，在其中做 `pivot_root` 真正切根、挂新的 `/proc`、由宿主主机侧父进程写入 `pids.max`/`memory.max`、再用 `capset(2)` 把能力清空、设 `NO_NEW_PRIVS`，最后 `execvp` 目标命令。
+下面用纯 C（约 190 行）实现一个最小隔离运行器 `miniso`：用 `clone3(2)` 一次性新建 **user + mount + pid + uts + ipc + net + cgroup + time** 八个命名空间，在其中做 `pivot_root` 真正切根、挂新的 `/proc`、由宿主机主机侧父进程写入 `pids.max`/`memory.max`、再用 `capset(2)` 把能力清空、设 `NO_NEW_PRIVS`，最后 `execvp` 目标命令。
 
-**环境要求**：Linux x86_64/ARM64，内核 ≥ 5.6；**需要 root**（要在宿主主机 `/sys/fs/cgroup` 建 cgroup 并写宿主映射）。依赖 `gcc`。先准备一个可执行根：
+**环境要求**：Linux x86_64/ARM64，内核 ≥ 5.6；**需要 root**（要在宿主机主机 `/sys/fs/cgroup` 建 cgroup 并写宿主机映射）。依赖 `gcc`。先准备一个可执行根：
 
 ```bash
 # 一次性：下载 static busybox 做一个自包含的极小 rootfs（避免动态链接库缺失）。
-# 关键：rootfs 必须放在与宿主主机根【不同文件系统】的位置——这里用 tmpfs 的 /dev/shm，
+# 关键：rootfs 必须放在与宿主机主机根【不同文件系统】的位置——这里用 tmpfs 的 /dev/shm，
 # 否则 pivot_root(2) 会因 new_root 与当前根同 fs 而返回 EINVAL。
 mkdir -p /dev/shm/miniroot/{bin,proc,sys,etc}
 # x86_64：
@@ -597,17 +598,17 @@ PID   USER     TIME  COMMAND
 
 #### 三个验证实验
 
-**实验一：看不到宿主主机 PID。** PID 命名空间生效——宿主上的 `sshd`/你的终端等任何 PID 都不可见，进程编号从 1 重新开始：
+**实验一：看不到宿主机主机 PID。** PID 命名空间生效——宿主机上的 `sshd`/你的终端等任何 PID 都不可见，进程编号从 1 重新开始：
 
 ```bash
-# 先记下宿主上一个稳定进程（如 sshd）的真实 PID
+# 先记下宿主机上一个稳定进程（如 sshd）的真实 PID
 pgrep -x sshd | head -1        # 例如 1234
 sudo ./miniso /dev/shm/miniroot -- /bin/sh -c 'cat /proc/1/cmdline | tr "\0" " "; echo; ls /proc | grep -E "^[0-9]+$"'
 ```
 
-预期：`ls /proc` 只列出个位数 PID，**不含** `1234`；`/proc/1/cmdline` 是沙箱自己的 init（`/bin/sh ...`），而非宿主主机的 `sshd`。
+预期：`ls /proc` 只列出个位数 PID，**不含** `1234`；`/proc/1/cmdline` 是沙箱自己的 init（`/bin/sh ...`），而非宿主机主机的 `sshd`。
 
-**实验二：内存被 `memory.max` 限住。** 编译一个静态分配器 `hog.c` 放进 rootfs，让它申请 1 GiB——远超 `memory.max` 的 512 MiB，被 cgroup 级 OOM 杀掉，宿主主机无恙：
+**实验二：内存被 `memory.max` 限住。** 编译一个静态分配器 `hog.c` 放进 rootfs，让它申请 1 GiB——远超 `memory.max` 的 512 MiB，被 cgroup 级 OOM 杀掉，宿主机主机无恙：
 
 ```bash
 # hog.c：申请 n MiB 并逐页写入，确保真实占用物理内存
@@ -630,9 +631,9 @@ gcc -static -O0 -o /dev/shm/miniroot/bin/hog hog.c
 sudo ./miniso /dev/shm/miniroot -- /bin/hog 1024
 ```
 
-预期：不打印 `allocated`，miniso 退出码 137、提示"子进程被信号 9 杀死"（OOM）；`dmesg | tail` 里能看到一条 cgroup OOM 记录，牺牲者限定在 `miniso-<pid>` 之内，宿主主机其他进程不受影响。
+预期：不打印 `allocated`，miniso 退出码 137、提示"子进程被信号 9 杀死"（OOM）；`dmesg | tail` 里能看到一条 cgroup OOM 记录，牺牲者限定在 `miniso-<pid>` 之内，宿主机主机其他进程不受影响。
 
-**实验三：fork 炸弹被 `pids.max` 拦下。** 64 的上限让 `:(){ :|:& };:` 在几十次分叉后立刻 `EAGAIN`，无法拖垮宿主主机：
+**实验三：fork 炸弹被 `pids.max` 拦下。** 64 的上限让 `:(){ :|:& };:` 在几十次分叉后立刻 `EAGAIN`，无法拖垮宿主机主机：
 
 ```bash
 sudo ./miniso /dev/shm/miniroot -- /bin/sh -c ':(){ :|:& };: ; echo done'
@@ -641,7 +642,7 @@ cat /sys/fs/cgroup/miniso-*/pids.current   # 顶到 64 即停
 cat /sys/fs/cgroup/miniso-*/pids.events    # max <计数> 表明命中上限次数
 ```
 
-预期：`pids.current` 卡在 64、`pids.events` 出现 `max N`，炸弹无法无限增殖，宿主主机 `nproc`/负载平稳。这正是"命名空间给了视野、cgroup 兜住了 DoS"的最直观演示。
+预期：`pids.current` 卡在 64、`pids.events` 出现 `max N`，炸弹无法无限增殖，宿主机主机 `nproc`/负载平稳。这正是"命名空间给了视野、cgroup 兜住了 DoS"的最直观演示。
 
 ## 3.6 事故复盘：CVE-2022-0492，一个被遗忘的能力检查
 
@@ -654,25 +655,25 @@ cat /sys/fs/cgroup/miniso-*/pids.events    # max <计数> 表明命中上限次�
 | 2022-02 | Linus Torvalds 合入修复补丁，新增对 `init_user_ns` 的 `CAP_SYS_ADMIN` 校验 |
 | 2022-03-03 | CVE 编号分配；修复进入 5.17-rc4 并回合至 5.16.x/5.15.x/5.10.x 稳定分支 |
 
-**机制与逃逸链**。cgroup v1 的 `devices` 子系统提供 `release_agent` + `notify_on_release` 两个文件：当某 cgroup 的最后一个进程退出且 `notify_on_release=1` 时，内核会用 `call_usermodehelper` 在**宿主主机的 init 上下文**里以 **root 身份**执行 `release_agent` 指向的程序。本意是让宿主主机在设备 cgroup 释放时回收资源，但它的两个属性合在一起极其危险——可写它意味着"在宿主主机上 root 执行任意路径"。
+**机制与逃逸链**。cgroup v1 的 `devices` 子系统提供 `release_agent` + `notify_on_release` 两个文件：当某 cgroup 的最后一个进程退出且 `notify_on_release=1` 时，内核会用 `call_usermodehelper` 在**宿主机主机的 init 上下文**里以 **root 身份**执行 `release_agent` 指向的程序。本意是让宿主机主机在设备 cgroup 释放时回收资源，但它的两个属性合在一起极其危险——可写它意味着"在宿主机主机上 root 执行任意路径"。
 
-漏洞在于内核的权限校验用错了"尺子"：`cgroup_release_agent_write()` 写 `release_agent` 时，只检查调用者是否在**该 cgroupfs 挂载所属的 user namespace** 里持有 `CAP_SYS_ADMIN`，而没有要求在**初始 user namespace（`init_user_ns`，即宿主主机真正的特权）** 里持有它。于是一个**特权容器**（`docker run --privileged`，或把 `/sys/fs/cgroup` 以读写方式挂进容器）里的"root"，在它自己的 user namespace 视角里通过检查，写入了 `release_agent`，内核却把程序拿到宿主主机上以真 root 执行——容器边界被一步击穿。可复现链条如下（**演示用，必须经授权**）：
+漏洞在于内核的权限校验用错了"尺子"：`cgroup_release_agent_write()` 写 `release_agent` 时，只检查调用者是否在**该 cgroupfs 挂载所属的 user namespace** 里持有 `CAP_SYS_ADMIN`，而没有要求在**初始 user namespace（`init_user_ns`，即宿主机主机真正的特权）** 里持有它。于是一个**特权容器**（`docker run --privileged`，或把 `/sys/fs/cgroup` 以读写方式挂进容器）里的"root"，在它自己的 user namespace 视角里通过检查，写入了 `release_agent`，内核却把程序拿到宿主机主机上以真 root 执行——容器边界被一步击穿。可复现链条如下（**演示用，必须经授权**）：
 
 ```bash
 # 容器内（特权，且 cgroup v1 + /sys/fs/cgroup 可写）
 CG=/sys/fs/cgroup/ct-escape
 mkdir -p $CG
 echo 1 > $CG/notify_on_release                   # 1) 开启"最后一个进程退出即回调"
-# 2) 把回调路径指向一个能在宿主主机命名空间里找到的脚本（借助挂载视图）
+# 2) 把回调路径指向一个能在宿主机主机命名空间里找到的脚本（借助挂载视图）
 echo "/tmp/escape.sh" > $CG/release_agent
 # 3) 放一个进程进该 cgroup 再让它退出 -> 触发 release_agent
 echo $$ > $CG/cgroup.procs; exec true              # 当前进程退出
-# 内核此时在宿主主机上以 root 运行 /tmp/escape.sh
+# 内核此时在宿主机主机上以 root 运行 /tmp/escape.sh
 ```
 
-**根因一句话**：写"会由内核在宿主主机特权上下文执行"的文件，必须用宿主主机尺子（`init_user_ns` 的 `CAP_SYS_ADMIN`）量权限，却误用了容器尺子。修复（`cgroup-v1: Require capabilities to set release_agent`）在 `release_agent_write`/`notify_on_release` 写入路径上加了 `ns_capable(init_user_ns, CAP_SYS_ADMIN)` 校验，容器内"假 root"再怎么写都 `EPERM`。
+**根因一句话**：写"会由内核在宿主机主机特权上下文执行"的文件，必须用宿主机主机尺子（`init_user_ns` 的 `CAP_SYS_ADMIN`）量权限，却误用了容器尺子。修复（`cgroup-v1: Require capabilities to set release_agent`）在 `release_agent_write`/`notify_on_release` 写入路径上加了 `ns_capable(init_user_ns, CAP_SYS_ADMIN)` 校验，容器内"假 root"再怎么写都 `EPERM`。
 
-**启示**。第一，**默认加固常常比补丁更早救命**：`runc` 早已默认把 `/sys/fs/cgroup` 以只读方式挂进容器，且非特权容器默认拿不到 `CAP_SYS_ADMIN`，这两道使绝大多数普通容器即便打未打补丁也打不穿——CVE-2022-0492 主要威胁的是 `--privileged` 与历史遗留的 cgroup 可写配置，这也解释了为什么"别用特权容器"是第 6 章反复强调的红线。第二，**能力检查一定要问"在哪个 user namespace"**：本章 3.1.2 那条 `nsproxy` 的归属链在这里再次成为安全边界所在——问错命名空间，等于在隔离里开了后门。第三，**cgroup v1 本身就是历史包袱**：推动全栈迁移到 v2、并由宿主主机侧统一管理 cgroup 视图（配合 `CLONE_NEWCGROUP` 隐藏宿主树），能从根上缩小这类攻击面。
+**启示**。第一，**默认加固常常比补丁更早救命**：`runc` 早已默认把 `/sys/fs/cgroup` 以只读方式挂进容器，且非特权容器默认拿不到 `CAP_SYS_ADMIN`，这两道使绝大多数普通容器即便打未打补丁也打不穿——CVE-2022-0492 主要威胁的是 `--privileged` 与历史遗留的 cgroup 可写配置，这也解释了为什么"别用特权容器"是第 6 章反复强调的红线。第二，**能力检查一定要问"在哪个 user namespace"**：本章 3.1.2 那条 `nsproxy` 的归属链在这里再次成为安全边界所在——问错命名空间，等于在隔离里开了后门。第三，**cgroup v1 本身就是历史包袱**：推动全栈迁移到 v2、并由宿主机主机侧统一管理 cgroup 视图（配合 `CLONE_NEWCGROUP` 隐藏宿主机树），能从根上缩小这类攻击面。
 
 ## 架构权衡与选型建议
 
@@ -682,7 +683,7 @@ echo $$ > $CG/cgroup.procs; exec true              # 当前进程退出
 | --- | --- | --- | --- |
 | 全部八大 Namespace | 需要独立文件/PID/网络视图的强隔离 | 极简工具只需个别隔离 | 每加一种 NS 多一次设置成本，按需最小化 |
 | `CLONE_NEWTIME` | 防计时探测、沙箱间时间不可关联 | 依赖墙钟做调度/证书的逻辑 | 只偏移单调时钟，碰不到实时时间，且须 `clone3(2)` |
-| 非特权 User NS | Rootless、本地无 root 沙箱 | 多租户宿主主机未收紧时 | 反复扩大本地内核攻击面（见 3.1.4 两枚 CVE） |
+| 非特权 User NS | Rootless、本地无 root 沙箱 | 多租户宿主机主机未收紧时 | 反复扩大本地内核攻击面（见 3.1.4 两枚 CVE） |
 | `pivot_root` vs `chroot` | 任何"以文件系统可见性为安全"的场景都用前者 | `chroot` 仅用于非安全目的 | `chroot` 三类逃逸均可破，非边界 |
 | Cgroups v2 | 新内核、需联合配额与一致记账 | 仍跑 v1-only 老栈 | v2 统一层级，但须处理"无内部进程约束" |
 | `memory.high` + `memory.max` 双设 | 生产级资源治理、防 OOM 误杀 | 一次性脚本只设 max | high 是硬杀前的节流缓冲带 |
@@ -694,7 +695,7 @@ echo $$ > $CG/cgroup.procs; exec true              # 当前进程退出
 ## 本章小结
 
 - **Namespace 隔离视野**：八大命名空间给内核全局资源各做一份副本，进程靠 `task_struct->nsproxy` 这组指针"活在哪个世界"；`clone3`/`unshare`/`setns` 三调用覆盖创建、脱离、加入，`setns` 加入须先 user 后其余，`CLONE_NEWTIME` 只能用 `clone3(2)`。
-- **User NS 是 Rootless 引擎，也是攻击放大器**：`uid_map`/`gid_map` 把容器内 root 翻译为宿主普通 uid，但 `CAP_SYS_ADMIN` 在 user ns 内可达，使 `legacy_parse_param`（CVE-2022-0185）这类内核越界漏洞对本地任意用户敞开——这正是 Debian/Ubuntu 默认关 `kernel.unprivileged_userns_clone` 的缘由。
+- **User NS 是 Rootless 引擎，也是攻击放大器**：`uid_map`/`gid_map` 把容器内 root 翻译为宿主机普通 uid，但 `CAP_SYS_ADMIN` 在 user ns 内可达，使 `legacy_parse_param`（CVE-2022-0185）这类内核越界漏洞对本地任意用户敞开——这正是 Debian/Ubuntu 默认关 `kernel.unprivileged_userns_clone` 的缘由。
 - **`chroot` 不是边界，`pivot_root` + 挂载传播 + Masked Paths 才是切根正解**：`fd`、`mknod`、`chdir("..")` 三类逃逸都因 `chroot` 只改一个指针；`pivot_root` 前必须 `--make-rprivate /`，敏感路径用空 tmpfs/`/dev/null` 覆盖。
 - **Cgroups v2 兜住用量**：统一层级靠 `subtree_control` 下放、靠"无内部进程约束"对齐记账；`cpu.max`/`memory.max`/`pids.max`/`io.max` 各挡一类 DoS，`memory.high` 是硬杀前的节流带，PSI 的 `some`/`full` 给拥塞提供领先信号。
 - **Capabilities 收窄身份**：五集合以 `execve` 公式流转，Bounding 单调收窄、`PR_SET_NO_NEW_PRIVS` 切断 setuid/file-cap 提权；NNP 是 seccomp/Landlock 不可绕过的前置锁，落地顺序是 NNP → 拦截规则 → drop caps → 跑不可信代码。

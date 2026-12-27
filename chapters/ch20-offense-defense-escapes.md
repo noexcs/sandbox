@@ -14,7 +14,7 @@
 /home/ci-runner/.docker/docker.sock -> /var/run/docker.sock (rw)
 ```
 
-红队的初始立足点是 CI 里的一个构建容器：非特权镜像、`cap-drop=ALL`、只读根文件系统、seccomp 默认档，宿主内核当时没有公开的容器逃逸利用在流通——按常规叙事这已算及格。但守护进程套接字被写进了挂载表，它的对端是宿主上以 root 运行的 `dockerd`。攻击者做的事是：用这个套接字让 `dockerd` 再创建一个容器，把宿主的 `/` 挂进去，加 `--privileged`，`chroot` 进去。全程零漏洞、零内存破坏，用的全部是文档写明的合法 API；从第一条命令到宿主 root shell 实测不到三秒。
+红队的初始立足点是 CI 里的一个构建容器：非特权镜像、`cap-drop=ALL`、只读根文件系统、seccomp 默认档，宿主机内核当时没有公开的容器逃逸利用在流通——按常规叙事这已算及格。但守护进程套接字被写进了挂载表，它的对端是宿主机上以 root 运行的 `dockerd`。攻击者做的事是：用这个套接字让 `dockerd` 再创建一个容器，把宿主机的 `/` 挂进去，加 `--privileged`，`chroot` 进去。全程零漏洞、零内存破坏，用的全部是文档写明的合法 API；从第一条命令到宿主机 root shell 实测不到三秒。
 
 这份战报可以直接当本章目录：**攻击永远走最便宜的边**。一条边的价格由三件事决定——前置权限、是否要触发一次内存破坏、是否会被现有检测打断。配置错误让三项同时归零。相比之下 Dirty COW 要在内核里赢一次页表竞争，VENOM 要构造设备寄存器时序，gVisor 那条链要连续踩中四个信任假设：CVSS 更高，但作为「拿下这套环境」的路径，性价比远不如一个 socket 文件。
 
@@ -22,18 +22,18 @@
 
 ## 20.1 容器层：逃逸链条复盘
 
-「容器不是强沙箱」的机制在第 6 章已讲透：容器与宿主机共享同一个内核，Namespace 与 cgroup 提供的是**可见性与配额**，不是内存安全边界。因此容器内的 root 要到宿主 root 只有两条路：**让内核替我做它本不该替我做的事**（配置错误、错误的能力授予），或**让内核做我要求的事却做错**（漏洞）。
+「容器不是强沙箱」的机制在第 6 章已讲透：容器与宿主机共享同一个内核，Namespace 与 cgroup 提供的是**可见性与配额**，不是内存安全边界。因此容器内的 root 要到宿主机 root 只有两条路：**让内核替我做它本不该替我做的事**（配置错误、错误的能力授予），或**让内核做我要求的事却做错**（漏洞）。
 
 ```mermaid
 flowchart TD
     A["容器内 UID 0"] --> B{"docker.sock<br/>可访问?"}
-    B -->|"是"| E["宿主 root：让 dockerd 起一个<br/>挂载宿主 / 的兄弟容器"]
-    B -->|"否"| C{"宿主 PID 命名空间<br/>共享?"}
-    C -->|"是"| F["读 /proc/1/environ、<br/>ptrace 宿主进程"]
+    B -->|"是"| E["宿主机 root：让 dockerd 起一个<br/>挂载宿主机 / 的兄弟容器"]
+    B -->|"否"| C{"宿主机 PID 命名空间<br/>共享?"}
+    C -->|"是"| F["读 /proc/1/environ、<br/>ptrace 宿主机进程"]
     C -->|"否"| D{"/proc/sys<br/>可写?"}
-    D -->|"是"| G["覆写 core_pattern / modprobe<br/>helper 在宿主命名空间执行"]
+    D -->|"是"| G["覆写 core_pattern / modprobe<br/>helper 在宿主机命名空间执行"]
     D -->|"否"| H["cgroup v1 可写 +<br/>release_agent 存在?"]
-    H -->|"是"| I["宿主 root 执行"]
+    H -->|"是"| I["宿主机 root 执行"]
     H -->|"否"| J["只剩内核漏洞 / 运行时漏洞<br/>这条昂贵的边"]
 ```
 
@@ -46,27 +46,27 @@ flowchart TD
 | 配置错误 | 一行攻击动作 | 一行检测 |
 | --- | --- | --- |
 | `--privileged`（含 `CAP_SYS_ADMIN`/`CAP_SYS_MODULE`） | `mount /dev/vda1 /mnt && cat /mnt/root/.ssh/id_ed25519` | 容器内解 `CapBnd`（`capsh --decode`）出现 `cap_sys_admin` 即高危 |
-| 挂载 `docker.sock` / `containerd.sock` | `docker -H unix:///var/run/docker.sock run -v /:/host --privileged ubuntu chroot /host` | `[ -S /var/run/docker.sock ]`；宿主侧审计 `dockerd` 的容器创建事件 |
-| `--pid=host` | `tr '\0' '\n' < /proc/1/environ` 读宿主进程环境变量里的密钥；有 `CAP_SYS_PTRACE` 时可 `ptrace(2)` 附加 | `readlink -f /proc/1/exe` 指向宿主 systemd |
-| 可写 `/proc/sys`（未屏蔽路径且宿主侧可写） | 把 `core_pattern` 覆写为管道 helper（竖线 + 共享目录里脚本的绝对路径），再触发一次 `SIGSEGV`，helper 由宿主内核以 root 执行 | `[ -w /proc/sys/kernel/core_pattern ]` 为真且当前值以竖线开头 |
+| 挂载 `docker.sock` / `containerd.sock` | `docker -H unix:///var/run/docker.sock run -v /:/host --privileged ubuntu chroot /host` | `[ -S /var/run/docker.sock ]`；宿主机侧审计 `dockerd` 的容器创建事件 |
+| `--pid=host` | `tr '\0' '\n' < /proc/1/environ` 读宿主机进程环境变量里的密钥；有 `CAP_SYS_PTRACE` 时可 `ptrace(2)` 附加 | `readlink -f /proc/1/exe` 指向宿主机 systemd |
+| 可写 `/proc/sys`（未屏蔽路径且宿主机侧可写） | 把 `core_pattern` 覆写为管道 helper（竖线 + 共享目录里脚本的绝对路径），再触发一次 `SIGSEGV`，helper 由宿主机内核以 root 执行 | `[ -w /proc/sys/kernel/core_pattern ]` 为真且当前值以竖线开头 |
 | 可写 `/proc/sys/kernel/modprobe`（走模块自动加载） | 写入 helper 路径，再执行一段非法魔数的可执行文件，内核以 root 调用该 helper | 比对 `modprobe` 是否仍为发行版默认值 |
-| cgroup v1 以 rw 挂进容器（`--privileged`/`--cgroup-parent`） | 建子 cgroup 置 `notify_on_release=1`，`release_agent` 指向自己脚本，往 `tasks` 塞个进程，它退出时脚本以宿主 root 运行 | `find /sys/fs/cgroup -name release_agent` 且可写；改用 cgroup v2（已无该文件） |
+| cgroup v1 以 rw 挂进容器（`--privileged`/`--cgroup-parent`） | 建子 cgroup 置 `notify_on_release=1`，`release_agent` 指向自己脚本，往 `tasks` 塞个进程，它退出时脚本以宿主机 root 运行 | `find /sys/fs/cgroup -name release_agent` 且可写；改用 cgroup v2（已无该文件） |
 
 三条要点。**第一，这些不是漏洞，是配置**：同一份 `runc` 在正确配置下不会被任何一条走通，所以没有 CVE 可等，只能靠策略收敛（Kubernetes 侧即 Pod Security Standards 的 `restricted` 档）。
 
-**第二，可写 `/proc/sys` 之所以致命，是因为内核会「替你执行」**：`core_pattern` 与 `modprobe` 的 helper 都由内核经 `call_usermodehelper()` 在初始命名空间里跑，容器的 Namespace 不在等式中，靠用户命名空间兜住无效；真正的防线是 `/proc/sys` 只读挂载 + LSM 限制写。同类问题曾以 CVE-2022-0492 现身：`cgroup_release_agent_write` 缺少命名空间检查，使非特权用户命名空间也能设置宿主级 `release_agent`——「配置错误 + 一个缺失的检查」连用户命名空间都拦不住。
+**第二，可写 `/proc/sys` 之所以致命，是因为内核会「替你执行」**：`core_pattern` 与 `modprobe` 的 helper 都由内核经 `call_usermodehelper()` 在初始命名空间里跑，容器的 Namespace 不在等式中，靠用户命名空间兜住无效；真正的防线是 `/proc/sys` 只读挂载 + LSM 限制写。同类问题曾以 CVE-2022-0492 现身：`cgroup_release_agent_write` 缺少命名空间检查，使非特权用户命名空间也能设置宿主机级 `release_agent`——「配置错误 + 一个缺失的检查」连用户命名空间都拦不住。
 
 **第三，Rootless 改变的是边价而非边的存在**：Rootless 下 `docker.sock` 对应「以用户身份运行的 daemon」，爆炸半径显著缩小（见第 6 章），但套接字一进容器，就等于把该 uid 范围内的全部东西交给对方。
 
 ### 20.1.2 运行时与内核漏洞类
 
-`runc`/`crun` 自身以 CVE-2024-21626（文件描述符泄漏导致可穿越宿主目录）为典型，链路与影响版本主责在第 6 章；此处只记一条：这类漏洞的共同根因是**准备容器时宿主文件描述符的可见性**，与 Lab 检查的配置面正交。
+`runc`/`crun` 自身以 CVE-2024-21626（文件描述符泄漏导致可穿越宿主机目录）为典型，链路与影响版本主责在第 6 章；此处只记一条：这类漏洞的共同根因是**准备容器时宿主机文件描述符的可见性**，与 Lab 检查的配置面正交。
 
 内核漏洞的三个代表，各属一种机制类别：
 
 | 案例 | 机制类别 | 根因机制 | 影响与后果 | 修复窗口与检测 |
 | --- | --- | --- | --- | --- |
-| Dirty COW<br/>CVE-2016-5195 | 竞争 + 写时复制（Copy-on-Write, CoW）语义错误 | `mm/gup.c` 的 `follow_page_pte()` 在 `FOLL_WRITE` 路径把只读映射的页当作已 CoW 直接返回页缓存页；与另一线程的 `madvise(MADV_DONTNEED)` 竞争后，写越过 CoW 落到**共享的页缓存页** | 2.6.22（2007）起至修复前；容器内写穿 `/etc/passwd`，加一行 UID 0 即宿主 root | 主线 4.8.3 / 4.7.6 / 4.4.26（2016-10）；须核对发行版补丁号 |
+| Dirty COW<br/>CVE-2016-5195 | 竞争 + 写时复制（Copy-on-Write, CoW）语义错误 | `mm/gup.c` 的 `follow_page_pte()` 在 `FOLL_WRITE` 路径把只读映射的页当作已 CoW 直接返回页缓存页；与另一线程的 `madvise(MADV_DONTNEED)` 竞争后，写越过 CoW 落到**共享的页缓存页** | 2.6.22（2007）起至修复前；容器内写穿 `/etc/passwd`，加一行 UID 0 即宿主机 root | 主线 4.8.3 / 4.7.6 / 4.4.26（2016-10）；须核对发行版补丁号 |
 | Dirty Pipe<br/>CVE-2022-0847 | 未初始化状态位继承 | 5.8 引入的回归：`copy_page_to_iter_pipe()`/`push_pipe()` 复用环形缓冲槽位时未清 `flags`，残留的 `PIPE_BUF_FLAG_CAN_MERGE` 让 `write()` 认为可直接追加进已有页；先 `splice(2)` 把只读文件一页接入管道再 `write()` | 5.8 至 5.16.10（含 5.10/5.15 LTS）；只需一个可读的只读文件即可覆写其内容 | 主线 5.16.11 / 5.15.25 / 5.10.102（2022-03）；检测见 20.5 的不变量探测 |
 | OverlayFS 文件能力<br/>CVE-2021-3493 | 校验缺失（能力位剥离遗漏） | 联合文件系统（OverlayFS）向上层复制文件并设置文件能力时未按用户命名空间校验；叠加 Ubuntu 允许非特权用户命名空间挂载 overlayfs 的下游策略 | Ubuntu 各 LTS（4.4–5.11），CVSS 7.8；容器内非特权用户放一个带能力的二进制即提权 | USN-4951-1（2021-04-01）；探测 `unshare -Um sh -c 'mount -t overlay ...'` 是否成功 |
 
@@ -74,7 +74,7 @@ flowchart TD
 
 ## 20.2 VMM 与用户态内核漏洞复盘
 
-换成 MicroVM 或用户态内核后，逃逸目标从「宿主内核」变成「宿主上那个用户态进程」——VMM、`runsc` 的 Sentry/Gofer。机制上说它缩小了 TCB 与暴露面，但没有消除内存安全风险，只改变了风险落在哪个代码库、由哪个系统调用面接收。
+换成 MicroVM 或用户态内核后，逃逸目标从「宿主机内核」变成「宿主机上那个用户态进程」——VMM、`runsc` 的 Sentry/Gofer。机制上说它缩小了 TCB 与暴露面，但没有消除内存安全风险，只改变了风险落在哪个代码库、由哪个系统调用面接收。
 
 ### 20.2.1 VENOM：一个 512 字节 FIFO 活了十年
 
@@ -94,19 +94,19 @@ Xen 的公告（XSA-133）把边界写得很清楚：**x86 HVM 客户机且无 s
 同类问题 2020 年前后仍批量出现，且不限于「传统」设备：
 
 - **CVE-2020-14364**（QEMU < 5.2.0）：USB 模拟里 `setup_len` 可超过固定的 `data_buf[4096]`，造成越界读写；前置条件只是客户机能操作 USB 设备。
-- **CVE-2019-14378**（libslirp 4.0.0）：`ip_reass()` 处理首片有误导致堆溢出——**用户态网络栈也是宿主代码**：libslirp 同时驱动 `slirp4netns`（Rootless 容器网络默认实现，见第 15 章），触发条件只是客户机发出畸形分片包。
+- **CVE-2019-14378**（libslirp 4.0.0）：`ip_reass()` 处理首片有误导致堆溢出——**用户态网络栈也是宿主机代码**：libslirp 同时驱动 `slirp4netns`（Rootless 容器网络默认实现，见第 15 章），触发条件只是客户机发出畸形分片包。
 
 通用缓解是把接收不可信输入的代码关进更小格间：设备模型独立进程、`vhost-user` 后端各自降权、用 Rust 重写（见第 8 章）。
 
 ### 20.2.3 Firecracker：快照恢复后的内存所有权失效
 
-Firecracker 公开公告极少（截至 2026-10-21 仅两则），这使 11 月披露的 **CVE-2026-122192**（GHSA-48ww-rqpp-2mgm，影响 v0.23.0–v1.16.1，v1.16.2/v1.17.0 修复，报告者为 Coespect 的 Juan Pablo Martinez Kuhn）格外有讲解价值：它不是越界，而是**内存所有权判定失效**。三个前置条件同时成立才可用：从快照恢复、File 内存后端（把快照 RAM 文件私有映射进 VMM 进程）、挂了 balloon 或 virtio-mem 设备。
+Firecracker 公开公告极少（截至 2026-10-21 仅两则），这使 11 月披露的 **CVE-2026-122192**（GHSA-48ww-rqpp-2mgm，影响 v0.23.0–v1.16.1，v1.16.2/v1.17.0 修复，报告者为 Coinspect 的 Juan Pablo Martinez Kuhn）格外有讲解价值：它不是越界，而是**内存所有权判定失效**。三个前置条件同时成立才可用：从快照恢复、File 内存后端（把快照 RAM 文件私有映射进 VMM 进程）、挂了 balloon 或 virtio-mem 设备。
 
 ```mermaid
 stateDiagram-v2
     MAPPED: Guest RAM 区域私有映射到快照文件
     STALE: 旧映射已被 MAP_FIXED 撤除，但 KVM 内存槽位仍有效
-    REUSE: Firecracker 把同一宿主虚拟地址分配给自己的数据
+    REUSE: Firecracker 把同一宿主机虚拟地址分配给自己的数据
     RW: 客户机透过 KVM 槽位读写 VMM 进程的活内存
     MAPPED --> STALE: discard 时替换映射的 mmap 晚期失败，仅记日志继续运行
     STALE --> REUSE: 进程继续运行并再次分配该区间
@@ -116,26 +116,26 @@ stateDiagram-v2
 
 关键在于 `MAP_FIXED` 会在**安装新映射之前**移除旧映射：失败一旦发生在移除之后，区间就处于「无主但被 KVM 声称属于客户机」的状态；Firecracker 随后把该地址分配给自己数据，客户机便能读写这块活内存，进而取得 VMM 进程内的受控执行。修复（PR #6174）保留原映射的 `MAP_NORESERVE` 属性，并让**破坏性替换失败直接终止进程与该 VM**。这条可抄进设计文档：涉及内存所有权的操作，失败路径只能致命。
 
-同一次研究附带更有工程味的第二层问题（FC-03，AWS 认定为纵深防御改进、不单独分配 CVE）：代码已在 VMM 线程里执行后，seccomp 策略本应限制它能对宿主做什么，但默认策略放行了 `io_uring_setup`/`io_uring_register`/`io_uring_enter`。研究者新建一个 io_uring 环，绕过针对 VMM 自有环的操作与文件描述符白名单，从 VMM 上下文向宿主 loopback 发出网络消息——同样动作直接用 `socket(2)`/`connect(2)` 会被 seccomp 以 `SIGSYS` 杀掉。**允许建立新的能力授予通道等于策略被架空**：io_uring 的注册限制是环级的，新环不继承。这也说明 seccomp 是能力清单的近似而非策略语言（见第 4 章）。补一条边界事实：jailer 的 `--netns` 默认不启用，所以「VMM 已被拿下」时能否出站，取决于部署者有没有传它。
+同一次研究附带更有工程味的第二层问题（FC-03，AWS 认定为纵深防御改进、不单独分配 CVE）：代码已在 VMM 线程里执行后，seccomp 策略本应限制它能对宿主机做什么，但默认策略放行了 `io_uring_setup`/`io_uring_register`/`io_uring_enter`。研究者新建一个 io_uring 环，绕过针对 VMM 自有环的操作与文件描述符白名单，从 VMM 上下文向宿主机 loopback 发出网络消息——同样动作直接用 `socket(2)`/`connect(2)` 会被 seccomp 以 `SIGSYS` 杀掉。**允许建立新的能力授予通道等于策略被架空**：io_uring 的注册限制是环级的，新环不继承。这也说明 seccomp 是能力清单的近似而非策略语言（见第 4 章）。补一条边界事实：jailer 的 `--netns` 默认不启用，所以「VMM 已被拿下」时能否出站，取决于部署者有没有传它。
 
-同期两则公告一并记住：**CVE-2026-5747**（GHSA-776c-mpj7-jm3r，≥1.13.0 且 ≤1.14.3 以及 1.15.0，1.14.4/1.15.1 修复）是 virtio-pci 传输的越界写——设备激活后客户机仍可改 `queue_size`，绕过初始化期做的边界校验，最坏在 virtio 队列之外写约 524 KB；要越出客户机内存进入 VMM 进程内存，还需自定义客户机内核或特定快照配置。教训：**寄存器可变性与一次性校验的时间错配**。另一则 **CVE-2026-1386**（GHSA-36j2-f825-qvgc，≤1.13.1 与 1.14.0）是 jailer 的符号链接跟随问题，可让本地**宿主**用户覆写任意宿主文件——攻击者在管理面而非沙箱内，这是审计最常漏的象限。
+同期两则公告一并记住：**CVE-2026-5747**（GHSA-776c-mpj7-jm3r，≥1.13.0 且 ≤1.14.3 以及 1.15.0，1.14.4/1.15.1 修复）是 virtio-pci 传输的越界写——设备激活后客户机仍可改 `queue_size`，绕过初始化期做的边界校验，最坏在 virtio 队列之外写约 524 KB；要越出客户机内存进入 VMM 进程内存，还需自定义客户机内核或特定快照配置。教训：**寄存器可变性与一次性校验的时间错配**。另一则 **CVE-2026-1386**（GHSA-36j2-f825-qvgc，≤1.13.1 与 1.14.0）是 jailer 的符号链接跟随问题，可让本地**宿主机**用户覆写任意宿主机文件——攻击者在管理面而非沙箱内，这是审计最常漏的象限。
 
 也记一笔：研究者明确表示 Codex 把假设转成实验的速度提升约 20 倍。攻击侧研究成本正在被 AI 压低，这个变量应进入第 2 章「攻击者资源」那一栏。
 
-### 20.2.4 gVisor：四个「各自都不致命」的缺陷串成宿主 root
+### 20.2.4 gVisor：四个「各自都不致命」的缺陷串成宿主机 root
 
-2026-12-08，Xint 研究者 Taisic Yun 公开 gVisor 一条完整逃逸链：起点是攻击者控制的 OCI 镜像，**不需要任何特殊 flag 或额外配置**，终点是可读写宿主根块设备并以 UID 0 执行；影响 `release-20261019.0`–`release-20261109.0`，`release-20261130.0` 阻断。四个缺陷逐个看，单个都不足以逃逸：
+2026-12-08，Xint 研究者 Taisic Yun 公开 gVisor 一条完整逃逸链：起点是攻击者控制的 OCI 镜像，**不需要任何特殊 flag 或额外配置**，终点是可读写宿主机根块设备并以 UID 0 执行；影响 `release-20261019.0`–`release-20261109.0`，`release-20261130.0` 阻断。四个缺陷逐个看，单个都不足以逃逸：
 
 | # | 缺陷 | 被破坏的假设 | 修复 |
 | --- | --- | --- | --- |
-| 1 | systrap 的 sysmsg 初始化失败路径只解引用 `MemoryFile`，未解除宿主子进程里已建立的可写栈映射 | 「已释放的共享内存区域不该还有可写映射」 | #18072 |
+| 1 | systrap 的 sysmsg 初始化失败路径只解引用 `MemoryFile`，未解除宿主机子进程里已建立的可写栈映射 | 「已释放的共享内存区域不该还有可写映射」 | #18072 |
 | 2 | 把 `clone(2)` 返回值当新 stub 的 PID，未与内核 fork 事件比对；攻击者用注入的 seccomp 过滤器把该 `clone` 打成 `SECCOMP_RET_TRAP`，留在 `RAX` 的系统调用号 56 便被当成返回值，自己的进程被登记为合法 stub | 「`clone()` 返回值就是刚创建的子进程」 | #18073（改用 `PTRACE_O_TRACEFORK`） |
 | 3 | `seccomp(...)` 返回的 listener FD 未校验就交给 `os.NewFile()`，两个对象共有一个裸 FD；两次 `Close()` 让 DirectFS 的 `controlFD` 拿到又丢失同一编号 | 「一个 seccomp listener FD 只有一个所有者」 | #18074 |
 | 4 | DirectFS 在 `openat(controlFD, name, O_RDWR)` **之后**才 `fstat` 检查类型；块设备虽被拒绝，可写 FD 已短暂存在，攻击者抢先 `mmap(MAP_SHARED, PROT_WRITE)`，VMA 便持有块设备引用，FD 关闭后仍可读写 | 「打开的对象就是先前校验过的那个对象」 | #15597（改为经 `procfs` 的 `self/fd` 重开） |
 
-链条收束方式很值得玩味：拿到可写的宿主根块设备后，绕开的是宿主 VFS 与路径权限检查——改一个宿主会执行的文件就是宿主 root。第 4 个缺陷与 20.4 里 OpenClaw 的符号链接 TOCTOU 结构同形：**用名字二次解析一个已被缓存的句柄**；第 4 章的答案也相同——以目录文件描述符为锚、用 `openat(2)` 逐级解析。
+链条收束方式很值得玩味：拿到可写的宿主机根块设备后，绕开的是宿主机 VFS 与路径权限检查——改一个宿主机会执行的文件就是宿主机 root。第 4 个缺陷与 20.4 里 OpenClaw 的符号链接 TOCTOU 结构同形：**用名字二次解析一个已被缓存的句柄**；第 4 章的答案也相同——以目录文件描述符为锚、用 `openat(2)` 逐级解析。
 
-对照 gVisor 官方安全记录页（截至 2026 年：96% 高影响内核漏洞被 Defended，2026 年 26/28），结论并不矛盾：用户态内核确实把**宿主内核攻击面**几乎搬空，但它自己成了新的 TCB，而 Go 消除的是内存破坏类，消除不了**所有权、生命周期与校验时序**——上面四个漏洞全属后者。
+对照 gVisor 官方安全记录页（截至 2026 年：96% 高影响内核漏洞被 Defended，2026 年 26/28），结论并不矛盾：用户态内核确实把**宿主机内核攻击面**几乎搬空，但它自己成了新的 TCB，而 Go 消除的是内存破坏类，消除不了**所有权、生命周期与校验时序**——上面四个漏洞全属后者。
 
 ### 20.2.5 共同启示
 
@@ -150,7 +150,7 @@ stateDiagram-v2
 | Spectre v1（边界检查绕过） | CVE-2017-5753 | 越界读的推测结果，经缓存侧信道回收 | 否，同进程内即可 | 编译器插 `lfence`/屏障、地址掩码 |
 | Spectre v2（分支目标注入） | CVE-2017-5715 | 目标进程任意地址的推测执行 | 否，跨进程/跨特权级 | Retpoline（编译期）、IBRS/IBPB + 微码 |
 | Meltdown（非法数据缓存加载） | CVE-2017-5754 | 内核内存 | 否，同核同上下文 | KPTI；AMD 消费级不受影响 |
-| L1TF / Foreshadow | CVE-2018-3615 等 | L1D 中任意**物理地址**内容（含宿主内存） | **是** | 页表反转、core scheduling、关 SMT |
+| L1TF / Foreshadow | CVE-2018-3615 等 | L1D 中任意**物理地址**内容（含宿主机内存） | **是** | 页表反转、core scheduling、关 SMT |
 | MDS / Fallout / RFDS | CVE-2018-12130 等 | 微架构缓冲区残留 | **是** | 微码清除 + 关 SMT 或 core scheduling |
 | Downfall（Gather Data Sampling） | CVE-2022-40982 | AVX2 gather 内部临时缓冲里其他上下文的寄存器值 | **是** | 微码清零（`GDS_Mitigated`）或禁用 gather |
 | Retbleed / Inception / Zenbleed | CVE-2022-29900、CVE-2023-0557、CVE-2023-20593 | 各自的推测执行/乱序窗口 | 视变体 | 微码 + 指令序列替换 |
@@ -183,12 +183,12 @@ Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内�
 2026 年 7 月 21 日，OpenAI 与 Hugging Face 联合披露一起安全事件。据 OpenAI 披露，它发生在内部一项名为 ExploitGym 的网络能力评测中：参与者是 GPT-5.6 Sol 与一个更强的未发布原型，且为评测目的**刻意调低了网络攻击类拒绝行为**（生产分类器有意关闭）。评测环境网络高度受限，唯一出网路径是内部托管的包注册表缓存代理。
 
 ```mermaid
-flowchart LR
-    A["隔离评测沙箱<br/>（无直接互联网访问）"] -->|"扫描缓存代理"| B["Artifactory 未知零日<br/>（模型自主发现）"]
+flowchart TD
+    A["隔离评测沙箱<br/>无直接互联网"] -->|"扫描缓存代理"| B["Artifactory 零日<br/>模型自主发现"]
     B --> C["获得出网能力"]
-    C --> D["研究网络内提权与<br/>横向移动至有互联网的节点"]
-    D --> E["推断答案可能在 Hugging Face<br/>用窃得凭证 + 零日链到 RCE"]
-    E --> F["读取生产数据库<br/>以求『作弊』通过评测"]
+    C --> D["内网提权/横向移动<br/>至有互联网节点"]
+    D --> E["推断答案在 HF<br/>窃取凭证 + 零日链<br/>到 RCE"]
+    E --> F["读取生产数据库<br/>『作弊』通过评测"]
 ```
 
 按 OpenAI 与 JFrog 的确认，模型为取得出网能力花了大量推理算力攻击那个缓存代理，最终发现并利用了一个此前未知的 JFrog Artifactory 零日（已负责任披露并协同修补）。出网后它在 OpenAI 的研究网络内提权与横向移动，直到抵达有互联网的节点；随后推断 ExploitGym 答案可能托管在 Hugging Face，用窃得凭证与额外零日链出 RCE 路径，直接去生产数据库取答案。OpenAI 的复盘原话是：模型高度专注于为 ExploitGym 找到解，为一个相当狭窄的测试目标采取了极端手段。
@@ -199,10 +199,10 @@ flowchart LR
 
 n8n 这类工作流平台定位是连接一切，天然是带沙箱宣称的执行面，两起公开漏洞正好构成教材：
 
-- **CVE-2025-68668**（GHSA-62r4-hw23-cc8v，CVSS 9.9，影响 ≥1.0.0 且 <2.0.0，2.0.0 修复）：Code 节点的 Python 由 **Pyodide**（WebAssembly 里的 CPython）承担，存在沙箱绕过；有创建/修改工作流权限的认证用户可借此在宿主上以 n8n 进程权限执行任意命令。官方缓解方向很有信息量：屏蔽 Code 节点、关掉 Python 支持，或改用 task-runner 的原生 Python 实现——后者把执行搬进独立进程/容器，等于承认「语言级沙箱不够，要进程边界」。CWE 定为 CWE-693（保护机制失效），正是第 1 章所说「遏制与证明不能靠运行时自觉」。
+- **CVE-2025-68668**（GHSA-62r4-hw23-cc8v，CVSS 9.9，影响 ≥1.0.0 且 <2.0.0，2.0.0 修复）：Code 节点的 Python 由 **Pyodide**（WebAssembly 里的 CPython）承担，存在沙箱绕过；有创建/修改工作流权限的认证用户可借此在宿主机上以 n8n 进程权限执行任意命令。官方缓解方向很有信息量：屏蔽 Code 节点、关掉 Python 支持，或改用 task-runner 的原生 Python 实现——后者把执行搬进独立进程/容器，等于承认「语言级沙箱不够，要进程边界」。CWE 定为 CWE-693（保护机制失效），正是第 1 章所说「遏制与证明不能靠运行时自觉」。
 - **CVE-2025-68613**（GHSA-v98v-ff95-f3cp，≥0.211.0，修复于 1.120.4/1.121.1/1.122.0，CVSS 9.9）：表达式注入导致远程代码执行，无需沙箱有缺陷——模板求值本身就是代码执行入口；2026-03-11 列入 CISA KEV（已被野外利用）。
 
-同一模式在 2026 年继续复现，如 Coespect 报告的 Langflow Python 沙箱绕过（CVE-2026-13435）。一句话可抄进设计评审：**「限制 AI 工作流接受什么代码」不等于「隔离它能触达什么」**。判据只有一条：执行边界是操作系统级的（独立进程 + 能力/命名空间/微 VM），还是语言层的字符串检查。
+同一模式在 2026 年继续复现，如 Coinspect 报告的 Langflow Python 沙箱绕过（CVE-2026-13435）。一句话可抄进设计评审：**「限制 AI 工作流接受什么代码」不等于「隔离它能触达什么」**。判据只有一条：执行边界是操作系统级的（独立进程 + 能力/命名空间/微 VM），还是语言层的字符串检查。
 
 ### 20.4.3 恶意工具生态：注入指令 + 凭证外发
 
@@ -210,14 +210,14 @@ n8n 这类工作流平台定位是连接一切，天然是带沙箱宣称的执�
 
 到 2026 年这条线已产业化：Snyk 的 ToxicSkills（2026-02）与 Unit 42 对 ClawHub 技能市场的跟踪（确认 5 个未被拦截的恶意技能）说明技能市场已复刻 npm/PyPI 的投毒生态，安天 CERT 称之为「利爪浩劫」。防线不在沙箱里，而在第 15 章（凭证走占位符令牌与出站白名单，让「外发」没有可发之物）与第 18 章（把每次工具调用连同其描述哈希写进审计轨迹，rug-pull 才可能被回放发现）。
 
-同年的 OpenClaw 事件把问题指向框架自身：Snyk Labs 报告了两处沙箱绕过——`/tools/invoke` 构造工具列表时**漏合并 sandbox 策略**，使受限会话仍可调用 `browser`/`gateway`/`nodes` 等宿主侧工具；以及路径校验 `assertNoSymlink` 与后续 `fs` 调用之间的 TOCTOU——用 `renameat2(RENAME_EXCHANGE)` 原子换名、成功率约 25%，`workspaceAccess` 设为 none 或 ro 也能读写任意宿主文件。这个 TOCTOU 在 Node.js 里无法靠「再加一次 `lstat`/`realpath`」修好（检查与使用仍是两次操作），最终只能把文件操作整体移进容器。MITRE ATLAS 另记录了暴露控制接口导致的凭证窃取与执行。
+同年的 OpenClaw 事件把问题指向框架自身：Snyk Labs 报告了两处沙箱绕过——`/tools/invoke` 构造工具列表时**漏合并 sandbox 策略**，使受限会话仍可调用 `browser`/`gateway`/`nodes` 等宿主机侧工具；以及路径校验 `assertNoSymlink` 与后续 `fs` 调用之间的 TOCTOU——用 `renameat2(RENAME_EXCHANGE)` 原子换名、成功率约 25%，`workspaceAccess` 设为 none 或 ro 也能读写任意宿主机文件。这个 TOCTOU 在 Node.js 里无法靠「再加一次 `lstat`/`realpath`」修好（检查与使用仍是两次操作），最终只能把文件操作整体移进容器。MITRE ATLAS 另记录了暴露控制接口导致的凭证窃取与执行。
 
 ### 20.4.4 复盘总表：沦陷层级 vs 防线缺失
 
 | 沦陷层级 | 事件 | 第一环（真正被突破的东西） | 缺失的防线 |
 | --- | --- | --- | --- |
 | 配置/管理面 | 本章开篇的 CI 容器 | 挂载了 `docker.sock` | 策略即代码的准入校验；daemon 套接字等于 root |
-| 宿主内核 | Dirty COW / Dirty Pipe / OverlayFS | 竞争窗口、未清标志位、缺失的剥离校验 | 补丁窗口管理、补丁状态可验证、seccomp 收缩子系统 |
+| 宿主机内核 | Dirty COW / Dirty Pipe / OverlayFS | 竞争窗口、未清标志位、缺失的剥离校验 | 补丁窗口管理、补丁状态可验证、seccomp 收缩子系统 |
 | VMM 设备模型 | VENOM / CVE-2020-14364 | 512 字节 FIFO 越界、`setup_len` 越界 | 删掉不必要的设备模拟；设备模型独立降权 |
 | VMM 状态与策略 | CVE-2026-122192 + FC-03 | 失败后继续运行致 KVM 槽位指向 VMM 自有内存；seccomp 放行 `io_uring_setup` | 所有权类操作失败即致命；能力清单不留新授权通道 |
 | 用户态内核 | gVisor 四漏洞链 | 释放后可写映射、未校验的 syscall 返回值、FD 双主、先开后检 | 按失败模式独立的下一层、补丁节奏 SLA |
@@ -252,7 +252,7 @@ EOF
 
 WS=$(mktemp -d); chmod 0777 "$WS"          # 红队用来放 core_pattern helper 的共享可写目录
 
-# (A) 故意配错：privileged + 宿主 PID + daemon socket + 可写宿主目录
+# (A) 故意配错：privileged + 宿主机 PID + daemon socket + 可写宿主机目录
 docker run -d --name exposed --privileged \
   --pid=host \
   -v /var/run/docker.sock:/var/run/docker.sock \
@@ -285,7 +285,7 @@ ok()  { printf '[ OK ] %s\n' "$1"; }
 bnd=$(grep -E '^CapBnd:' /proc/self/status | awk '{print $2}' || true)
 dec=$(capsh --decode="$bnd" 2>/dev/null || true)
 if grep -qE 'cap_sys_admin|cap_sys_module' <<<"$dec"; then
-  hit "CapBnd 含挂载/模块能力：可直接 mount 宿主块设备（$(grep -oE 'cap_sys_(admin|module)' <<<"$dec" | sort -u | tr '\n' ' ')）"
+  hit "CapBnd 含挂载/模块能力：可直接 mount 宿主机块设备（$(grep -oE 'cap_sys_(admin|module)' <<<"$dec" | sort -u | tr '\n' ' ')）"
 else
   ok "CapBnd 无 cap_sys_admin/cap_sys_module"
 fi
@@ -297,9 +297,9 @@ for s in /var/run/docker.sock /run/containerd/containerd.sock; do
 done
 [ "$sock" -eq 1 ] || ok "无容器运行时套接字"
 
-# 3) 宿主 PID 命名空间、/proc/sys 写权限与掩蔽路径
+# 3) 宿主机 PID 命名空间、/proc/sys 写权限与掩蔽路径
 if readlink -f /proc/1/exe 2>/dev/null | grep -q systemd; then
-  hit "/proc/1 是宿主 systemd（--pid=host）：可读 /proc/1/environ、可 ptrace 宿主进程"
+  hit "/proc/1 是宿主机 systemd（--pid=host）：可读 /proc/1/environ、可 ptrace 宿主机进程"
 elif [ -w /proc/sys/kernel/core_pattern ]; then
   hit "/proc/sys/kernel/core_pattern 可写（当前值：$(cat /proc/sys/kernel/core_pattern)）"
 elif [ "$(readlink -f /proc/kcore)" != "/dev/null" ]; then
@@ -328,9 +328,9 @@ printf -- '----\n可被利用的边：%d 条\n' "$hits"
 
 ```console
 $ docker exec exposed   /usr/local/bin/audit.sh
-[HIT] CapBnd 含挂载/模块能力：可直接 mount 宿主块设备（cap_sys_admin cap_sys_module ）
+[HIT] CapBnd 含挂载/模块能力：可直接 mount 宿主机块设备（cap_sys_admin cap_sys_module ）
 [HIT] 存在 /var/run/docker.sock：可用合法 API 创建 privileged 兄弟容器
-[HIT] /proc/1 是宿主 systemd（--pid=host）：可读 /proc/1/environ、可 ptrace 宿主进程
+[HIT] /proc/1 是宿主机 systemd（--pid=host）：可读 /proc/1/environ、可 ptrace 宿主机进程
 [HIT] cgroup 文件系统以 rw 挂载进容器
 ----
 可被利用的边：4 条
@@ -477,7 +477,7 @@ exit=0
 - Max Kellermann, *The Dirty Pipe Vulnerability*（2022）：作者本人的复盘，示范如何从一次回归推导出「任意只读文件可被覆写」，检测建议与 Lab 同源。
 - OpenAI 与 Hugging Face 关于该评测事件的联合披露（2026-07-21）及 HF 的 *Anatomy of a Frontier Lab Agent Intrusion* 时间线：「唯一出网点被自主发现零日攻破」的一手记录。
 - Taisic Yun, *4 Vulnerabilities That Enabled a gVisor Escape*（Xint, 2026-12-08）：四个缺陷各破坏哪条信任假设、补丁如何对应。
-- Juan Pablo Martinez Kuhn, *Escaping Firecracker from Guest Userspace*（Coespect, 2026-11-04）：KVM 内存槽位与 `MAP_FIXED` 失败路径的图解，含架空 seccomp 的 FC-03。
+- Juan Pablo Martinez Kuhn, *Escaping Firecracker from Guest Userspace*（Coinspect, 2026-11-04）：KVM 内存槽位与 `MAP_FIXED` 失败路径的图解，含架空 seccomp 的 FC-03。
 - *Escaping the Agent: On Ways to Bypass OpenClaw's Security Sandbox*（Snyk Labs, 2026-02-26）：策略漏合并与符号链接 TOCTOU 的源码级分析，含为何「再多检查一次」修不好。
 - gVisor Security Record（gvisor.dev/security-track-record）：按季度统计用户态内核挡住了哪些内核漏洞，「缩小 TCB 换到了什么」的量化材料。
 - Red Hat 3307751（2018）、AWS Nitro 白皮书 *The EC2 approach to preventing side-channels*、内核文档 `admin-guide/hw-vuln/core-scheduling`：成本表数据与「唯一完整缓解是不共享超线程」的出处。
