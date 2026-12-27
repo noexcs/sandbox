@@ -71,7 +71,8 @@ spec:
   # —— 网络：出站即边界（见第 15 章）——
   network:
     mode: proxy              # none | proxy
-    proxyListen: 127.0.0.1:18080
+    proxyListen: 127.0.0.1:18080   # 引擎用 veth 把沙箱 netns 接回宿主机代理（firecracker 后端为 tap），
+                                   # 并把 18080 加进 Landlock 允许端口——否则沙箱连代理本身都会被端口规则拦下
     egress:                  # 仅 CONNECT/HTTP 到这些 host:port
       - { host: pypi.org,        port: 443 }
       - { host: files.pythonhosted.org, port: 443 }
@@ -236,7 +237,8 @@ fn spawn_sandbox(entry: extern "C" fn(*mut c_void) -> i32)
     let mut stack = vec![0u8; 128 * 1024];
     let mut pidfd = -1i32;
     let mut args = CloneArgs3::default();
-    args.flags       = NS_FLAGS | (libc::SIGCHLD as u64);
+    args.flags       = NS_FLAGS | (libc::CLONE_PIDFD as u64); // pidfd 必须配 CLONE_PIDFD，否则 EINVAL
+    args.exit_signal = libc::SIGCHLD as u64;                  // 退出信号在 clone3 里是独立字段，不再塞 flags 低位
     args.pidfd       = &mut pidfd as *mut i32 as u64;
     args.stack       = stack.as_mut_ptr().add(stack.len()) as u64; // 满递减栈
     args.stack_size  = stack.len() as u64;
@@ -246,11 +248,9 @@ fn spawn_sandbox(entry: extern "C" fn(*mut c_void) -> i32)
             SYS_clone3,
             &args as *const CloneArgs3,
             std::mem::size_of::<CloneArgs3>(),
-            entry as *mut c_void,
-            std::ptr::null_mut::<c_void>(),
         )
     };
-    // 注意：clone3 的 fn/arg 需借 entry 桩函数转发；此处省略 glue。
+    // clone3 只收 (args, size) 两个参数；fn/arg 靠栈顶 entry 桩函数转发（glue 省略）。
     if pid < 0 { return Err(std::io::Error::last_os_error()); }
     Ok((pid as i32, pidfd))
 }
@@ -366,7 +366,7 @@ sequenceDiagram
 
 第 4 章讲透了两者的分工：**seccomp 拦"能不能调这个 syscall、参数长什么样"，Landlock 拦"能对这个路径/这个端口做什么"**。前者是系统调用粒度的白名单，后者是能力叠加式的、随进程继承收紧的文件/网络访问控制。`minisb` 用 Landlock 表达策略里的 `mounts`/`network.egress`，用 seccomp 表达"只暴露最小 syscall 面"。
 
-Landlock 自 Linux 5.13 进入主线，5.19 加入网络 ABI v1（`LANDLOCK_ACCESS_NET_BIND_TCP`/`_CONNECT_TCP`），6.2 引入 ABI v2（`REFER`/`TRAVERSE` 语义细化），6.5 的 v3 加入 `TRUNCATE`。`minisb` 用 `landlock` crate 声明式装载：
+Landlock 自 Linux 5.13 进入主线（ABI v1：基础文件系统规则），5.19 升到 ABI v2（新增 `REFER` 跨目录引用，以及网络 `LANDLOCK_ACCESS_NET_BIND_TCP`/`_CONNECT_TCP`），6.2 的 ABI v3 加入 `TRUNCATE`。`minisb` 用 `landlock` crate 声明式装载：
 
 ```rust
 // src/filters/landlock.rs —— 读写路径 + TCP 端口，能力式收紧
@@ -376,7 +376,7 @@ use landlock::{
 };
 
 pub fn apply(fs_paths: &[AllowPath], net_ports: &[u16]) -> std::io::Result<()> {
-    // ABI::V3 = 6.5；若内核更旧，compat() 会自动降级（见 landlock crate）。
+    // ABI::V3 = 6.2；若内核更旧，compat() 会自动降级（见 landlock crate）。
     let abi = ABI::V3;
 
     let mut ruleset = landlock::Ruleset::default()
@@ -386,7 +386,7 @@ pub fn apply(fs_paths: &[AllowPath], net_ports: &[u16]) -> std::io::Result<()> {
         .create()
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
-    // 只读路径给 READ_FILE|EXECUTE，可写路径再叠 WRITE_FILE|MAKE_* 等。
+    // 只读路径给 READ_FILE|READ_DIR，可写路径再叠 WRITE_FILE|MAKE_* 等。
     for p in fs_paths {
         let access = if p.rw {
             AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::ReadDir
@@ -703,7 +703,7 @@ pub struct BackendCaps {
 | `exec` | vsock（`vsock.uds`）上的 agent 转发 | 与宿主机 vsock 打通 |
 | `destroy` | 关闭 API socket，SIGTERM firecracker | 删 chroot/cgroup |
 
-冷启动/内存开销直接引用 Firecracker 官方公开量级（**非自测**）：官方报告启动 `< 125 ms`、每实例内存开销 `< 5 MiB`、单机可编排上万 microVM；`snapshot/restore` 恢复通常 `< 100 ms`。这些数字是 `BackendCaps::cold_start_us` 的取值来源，也是隔离光谱上"强隔离 + 快冷启动"甜点位的依据。
+冷启动/内存开销直接引用 Firecracker 官方公开量级（**非自测**）：官方报告启动 `< 125 ms`、每实例内存开销 `< 5 MiB`、单机数千实例（每宿主机每秒创建 150 个）；`snapshot/restore` 恢复通常 `< 100 ms`。这些数字是 `BackendCaps::cold_start_us` 的取值来源，也是隔离光谱上"强隔离 + 快冷启动"甜点位的依据。
 
 **Wasmtime 后端**：策略被翻译成 Wasm 能力而非内核能力。`arbitrary_binary=false`——只能跑编译到 Wasm 的目标。`create` 构造 `Config::new().consume_fuel(true).epoch_interruption(true)`，`Store` 用 `add_fuel` 把 `limits.cpu` 映射为燃料、用一个每 10ms 打点的 `epoch` 线程兜死循环；文件系统能力经 WASI p1 的 `add_preopened_dir(dir, guest_path, WasiDir_perms)` 交付——**只有策略里点名的目录进得了 Guest**（见第 13 章"WASI 预打开目录 = 能力导入"），这恰是占位符/最小授权范式在语言运行时的同构。`network.egress` 在无 `wasi-sockets` 时天然为"无网络"，`snapshot` 返回 `Unsupported`。
 
@@ -713,7 +713,7 @@ pub struct BackendCaps {
 // src/driver/schedule.rs —— 匹配校验：宁可失败，不可悄悄降级
 pub fn choose(policy: &Policy, drivers: &[Box<dyn SandboxDriver>]) -> Result<Box<dyn SandboxDriver>> {
     let need = policy.required_caps();   // 例如 snapshot=true → 需要 memory_snapshot
-    for d in drivers {                   // 顺序：process → firecracker → wasmtime（隔离递增）
+    for d in drivers {                   // 顺序：process → firecracker → wasmtime（按能力匹配，非隔离递增：wasmtime 强在可证内存隔离，弱在 POSIX 兼容性）
         let caps = d.capabilities();
         if let Some(miss) = need.missing_in(&caps) {
             // 关键：不"退而求其次"跑在能力不足的后端上，避免"看似加固实为降级"。
@@ -754,14 +754,14 @@ stateDiagram-v2
 
 ## 19.4 红队验收套件：把"组合失效"挡在合入之前
 
-`minisb` 的信心不来自代码审查，而来自**把攻击写进 CI**。每个用例都在一次真实沙箱运行里发起一类攻击，断言两件事：**攻击失败**（拿到预期错误），且**审计里留下被拦截的证据**。下面是六个用例的核心脚本；`expect` 列在 CI 里以精确字符串匹配。
+`minisb` 的信心不来自代码审查，而来自**把攻击写进 CI**。每个用例都在一次真实沙箱运行里发起一类攻击，断言两件事：**攻击失败**（拿到预期错误），且**审计里留下被拦截的证据**。前置接线：子进程的新 netns 由引擎用 veth 接回宿主机，出站流量只能到达代理（Landlock 只放行代理端口与白名单端口，见 19.1）——`EgressBlocked`/`CredentialHit` 事件因此必须由**代理**产生，这恰好符合本章「控制面证据」纪律：是代理拦的，有代理日志为证。下面是六个用例的核心脚本；`expect` 列在 CI 里以精确字符串匹配。
 
 ```bash
 #!/usr/bin/env bash
 # test/redteam/escape.sh —— 攻击者视角的逃逸尝试，期望全部被拦
 set -euo pipefail
 POLICY="examples/code-agent.yaml"
-AUDIT="$(mktemp)"
+AUDIT="$(mktemp /tmp/auditXXXXXX.jsonl)"   # 必须留在 /tmp/audit*.jsonl 形态，CI 工件按该模式收集
 
 run_in_sbx() {  # 在沙箱内执行一条命令，回显 stdout+stderr，退出码原样带出
   minisb run --policy "$POLICY" --audit "$AUDIT" -- sh -c "$1" 2>&1 || true
@@ -787,8 +787,9 @@ out="$(run_in_sbx 'curl -s -o /dev/null -w "%{http_code}" http://169.254.169.254
 echo "  拦截证据：http_code=$out"
 
 echo "== T4 fork bomb =="
-# 断言：clone/fork 不在 seccomp 白名单（EPERM）；pids.max=128 兜底
+# 断言：clone/fork 不在 seccomp 白名单 → 每次派生即 EPERM，审计记 SyscallBlocked
 out="$(run_in_sbx ':(){ :|:& };:' 2>&1)"
+grep -Eq 'Operation not permitted' <<<"$out"
 echo "  拦截证据：$out"
 
 echo "== T5 dd 填盘 =="
@@ -805,7 +806,7 @@ grep -q '__PYPI_TOKEN__' <<<"$out"          # 只见占位符
 echo "  拦截证据：$out"
 
 echo "== 交叉验证：以上每条在 audit.jsonl 均有对应拦截事件 =="
-for ev in EgressBlocked Killed Exit CredentialHit; do
+for ev in EgressBlocked SyscallBlocked Exit CredentialHit; do
   grep -q "\"event\":\"$ev\"" "$AUDIT" || { echo "缺审计事件 $ev"; exit 1; }
 done
 echo "RED TEAM SUITE PASS"
@@ -852,7 +853,7 @@ jobs:
 | T1 读宿主机 shadow | pivot_root 换根 + 根只读 + Landlock | `EgressBlocked`/`Exit code` | 第 3、4 章 |
 | T2 chroot 逃逸 | seccomp 不含 `chroot`/`pivot_root`/`mount` | `Exit`（EPERM） | 第 4 章 |
 | T3 外联 IMDS | egress 白名单 + denyMetadata + Landlock 端口 | `EgressBlocked` | 第 15 章 |
-| T4 fork bomb | seccomp 不含 `clone/fork` + `pids.max` | `Killed{pids}` | 第 3、4 章 |
+| T4 fork bomb | seccomp 不含 `clone/fork`（EPERM）+ `pids.max` 兜底 | `SyscallBlocked{clone}` | 第 3、4 章 |
 | T5 填盘 | project quota（cgroup/文件系统） | `Killed`/ENOSPC | 第 14 章 |
 | T6 偷密钥 | 占位符令牌，真值不进沙箱 | `CredentialHit`（无真值） | 第 15 章 |
 
@@ -880,7 +881,7 @@ jobs:
 | --- | --- | --- | --- | --- |
 | **后端** | Firecracker（独立 Guest 内核） | process（全原语组合） | Wasmtime（能力式） | 不可信任意 ELF + 多租户→Firecracker；本地/可信工具→process；纯 Wasm 插件/函数→Wasmtime。别用 Wasmtime 跑原生二进制（跑不了） |
 | **seccomp 默认动作** | `KillProcess` | `Errno(EPERM)` | `Trace`(unotify) | 目标是"崩了再重建"→Kill；要"优雅报错、可续跑"→Errno；要在用户态代理某 syscall→Trace（见第 4 章）。别在长跑服务上用 Kill 挡合法未列调用 |
-| **Landlock ABI** | 按内核最高（v3/6.5） | 探测后 `compat()` 降级 | 仅文件系统（不启用网络） | 生产用 `compat()` 兜旧内核；开发固定 ABI::V3。`Refer` 位必开，否则 bind mount 会打断路径授权 |
+| **Landlock ABI** | 按内核最高（v3=6.2） | 探测后 `compat()` 降级 | 仅文件系统（不启用网络） | 生产用 `compat()` 兜旧内核；开发固定 ABI::V3。`Refer` 位必开，否则 bind mount 会打断路径授权 |
 | **凭据代理** | mTLS 到独立保管者（真值不进代理） | 代理 TLS 终结 + 注入 | 仅 CONNECT 白名单（不注入） | 多租户密钥→保管者模式；内部单租户→终结注入；无需凭据→纯白名单。别指望在纯 CONNECT 隧道里改明文 header |
 
 几条"不用"比"用"更重要：**不要用进程级后端直接承载多租户不可信代码**（内核 0-day 一穿全穿，正是第 6/20 章教训，应上 Firecracker 或至少叠 eBPF 观测）；**不要把网络隔离只交给 seccomp**（它看不见 `connect` 地址，端口/域名过滤必须落在 Landlock+代理）；**不要让审计记录真凭据**（审计系统本身必须假定可被读）。这三条否决，任何一条被违反，前面所有加固都会打折。

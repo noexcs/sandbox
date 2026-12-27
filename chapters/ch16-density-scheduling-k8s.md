@@ -15,7 +15,7 @@
 - 冷启动 P99 必须小于 800 ms，因为调用方是同步等待的 Agent 工具循环；
 - 单台宿主机要跑 300 个 Firecracker 微型虚拟机（MicroVM），否则单位成本交不出利润。
 
-先把这四个数放在一起算一遍。按 Little 定律 $L = \lambda W$，稳定态并发是 $200 \times 90 = 18{,}000$ 个活沙箱；按每宿主机 300 个，需要 60 台宿主机。若每个沙箱对外销售 1 vCPU / 2 GiB，则每台宿主机要承载 600 GiB 的**标称**内存——而一台典型高密度宿主机的可售内存在 512 GiB 量级。也就是说，不做任何内存复用，第 301 个沙箱根本放不进去；要做复用，就必须让宿主机具备"看清客户机哪些页没用"的能力。
+先把这四个数放在一起算一遍。按 Little 定律 $L = \lambda W$，稳定态并发是 $200 \times 90 = 18{,}000$ 个活沙箱；按每宿主机 300 个，需要 60 台宿主机。若每个沙箱对外销售 1 vCPU / 2 GiB，则每台宿主机要承载 600 GiB 的**标称**内存——而一台典型高密度宿主机的可售内存在 512 GiB 量级。也就是说，512 GiB 最多放下 256 个，第 257 个就放不进去——300 个的目标本身已超出单机可售内存；要做复用，就必须让宿主机具备"看清客户机哪些页没用"的能力。
 
 再看延迟。800 ms 的预算里，一次完整的冷启动路径（控制面准入 → 调度打分 → 拉镜像 → 建虚拟网卡 → 起内核 → Guest 内服务监听端口 → 注入凭证）在任何已知的实现里都超过这个预算一个量级：Kubernetes 生态里"从零拉起一个 Pod"的口径普遍是 10–30 秒（agent-sandbox 项目文档给出的对比数字）。所以 800 ms 不是"把冷启动做快"，而是**冷启动几乎不允许出现在请求关键路径上**：路径上必须只有"从池里取一个已经活着的实例"或者"从快照恢复一个进程镜像"。
 
@@ -43,7 +43,7 @@
 | 误驱逐率 | 被空闲驱逐后 $N$ 分钟内又被唤醒（即"驱逐错了"）的比例 | 只看驱逐数量，不看返工 | ≤ 2% |
 | 宿主机 OOM 次数/万次创建 | 超卖带来的最坏后果，按宿主机打点 | 只在压测里看，不在生产看 | 0（硬约束） |
 
-两条纪律值得单独强调。第一，**元数据开销**要分开测：Firecracker 论文（NSDI'20）与仓库 `SPECIFICATION.md` 的公开口径是——1 vCPU / 128 MiB 规格、用其调优后的 Guest 内核时，VMM 线程内存开销小于 5 MiB、到应用代码启动小于 125 ms、单宿主机每秒最多创建 150 个 MicroVM。这三个数是"VMM 侧"的下界，不含 Guest 内核、页表与你为网络策略挂上的 eBPF 程序。第二，**衰减率不设单一门槛**：不同隔离家族的衰减来源根本不同，必须分家族、分维度报矩阵（见 16.1.4）。
+两条纪律值得单独强调。第一，**元数据开销**要分开测：Firecracker 论文（NSDI'20）与仓库 `SPECIFICATION.md` 的公开口径是——1 vCPU / 128 MiB 规格、用其调优后的 Guest 内核时，VMM 线程内存开销小于 5 MiB、启动小于 125 ms（论文口径为到应用代码，`SPECIFICATION.md` 口径为到 Guest `/sbin/init`）、单宿主机每秒最多创建 150 个 MicroVM。这三个数是"VMM 侧"的下界，不含 Guest 内核、页表与你为网络策略挂上的 eBPF 程序。第二，**衰减率不设单一门槛**：不同隔离家族的衰减来源根本不同，必须分家族、分维度报矩阵（见 16.1.4）。
 
 ### 16.1.2 冷启动分段拆解：把 800 ms 切成可归责的五刀
 
@@ -129,7 +129,7 @@ sequenceDiagram
 
 $$n^{*} = \left\lceil \lambda R + z\sqrt{\lambda R} \right\rceil$$
 
-再看它的两个副作用。（1）$R$ 由镜像就位与运行时启动决定，把 $R$ 从 5 s 压到 1 s，水位需求直接降 5 倍——这解释了为什么"补齐速度"比"池子大小"更值得投资。（2）水位与 $\lambda$ 近似线性、与 $\sqrt{\lambda}$ 成正比，所以流量翻倍水位约只需 2.1 倍而非 4 倍：高峰期的相对成本是下降的，这正是平台化多租户的经济学基础。
+再看它的两个副作用。（1）$R$ 由镜像就位与运行时启动决定，把 $R$ 从 5 s 压到 1 s，水位需求直接降 5 倍——这解释了为什么"补齐速度"比"池子大小"更值得投资。（2）水位主项与 $\lambda$ 线性、安全边际与 $\sqrt{\lambda}$ 成正比，所以流量翻倍时水位需求不足 2 倍（主项翻倍、边际只增 $\sqrt{2}$ 倍）：高峰期的相对成本是下降的，这正是平台化多租户的经济学基础。
 
 ```python
 #!/usr/bin/env python3
@@ -185,7 +185,7 @@ if __name__ == "__main__":
        200     200.0      287
 ```
 
-EWMA 对突刺友好但对**周期性**负载迟钝（早高峰到来前 30 秒你才看到流量上升）。生产上通常叠加一个按小时/星期的分位数预测（每个模板一张表），EWMA 只做残差修正；预测错了的兜底是"允许一部分请求走冷路径，但冷路径本身有独立的加速通道"（见 16.2.2）。
+EWMA 对突刺友好但对**周期性**负载迟钝（早高峰到来后 30 秒你才看到流量上升）。生产上通常叠加一个按小时/星期的分位数预测（每个模板一张表），EWMA 只做残差修正；预测错了的兜底是"允许一部分请求走冷路径，但冷路径本身有独立的加速通道"（见 16.2.2）。
 
 **空闲驱逐（LRU + TTL）**。暖池里的实例被取走后就变成租户资产，不再归池管；这里说的驱逐针对两类对象：池中长期无人认领的实例，以及租户侧空闲的会话型沙箱。空闲判定**不能只看墙上时钟**，否则跑长编译的会话（CPU 忙但无请求）会被误杀，挂着 shell 的僵尸会话反而留下。可用的信号：
 
@@ -234,7 +234,7 @@ KSM 自 Linux 2.6.32 进入主线，工作方式是：应用用 `madvise(2)` 打
 
 - **写计时探测**。对候选页发起写：若它已经与别人的页合并，会触发 CoW，明显更慢；若没合并则是一次普通写。于是"我的猜测字节序列是否出现在他人内存里"变成一次计时器读数。
 - **内存抽取（memory scraping）与推断（memory inference）**。Suzaki 等人（EuroSec'11，*Memory Deduplication as a Threat to the Guest OS*）演示了跨虚拟机攻击：攻击者先填充候选内容，等 ksmd 合并，再解除映射并观察可用物理页变化，从而读出他人内存；也演示了把他人页内容"吸"到自己地址空间的推断攻击。
-- **共驻检测**。Ristenpart 等人（ACM CCS 2009）用去重（内存/磁盘）作为共驻预言机，判定目标是否与自己在同一物理机，进而实施跨虚拟机侧信道提取 TLS 私钥。
+- **共驻检测**。Ristenpart 等人（ACM CCS 2009）用去重（内存/磁盘）作为共驻预言机，判定目标是否与自己在同一物理机；Zhang 等人（ACM CCS 2012）进一步在共驻成立后实施跨虚拟机侧信道，提取到对方的 TLS 私钥。
 - **利用原语化**。Bosman 等人（IEEE S&P 2016，*Dedup Est Machina*）把去重抽象成可组合的读写原语，与 Rowhammer 组合，在全防护开启的 Windows 10 上完整拿下 Microsoft Edge 进程——去重由此从"信息泄漏"升级为"可控写入"。
 - **工程侧的回归**。CVE-2024-0564（2024-01-30 披露）说明这不是纯学术问题：为控制反向映射遍历延迟引入的共享度上限 `max_page_sharing` 在计数时**没有把已经是 KSM 共享页的页计入**，于是已去重的页可以再次进入合并链，破坏了 CoW 不变式；攻击者通过反复映射/解除映射，利用"是否与受害页合并、是否额外产生物理页"导致的解除映射耗时差异泄漏数据（详见 16.5 复盘）。
 
@@ -536,7 +536,7 @@ kubectl exec sbx -- sh -c 'ls /dev | wc -l'   # 设备节点数量显著少于�
 
 **时间线**。
 
-- 2009 年，Ristenpart 等在 ACM CCS 发表跨虚拟机侧信道工作：用去重机制（含内存去重）作为共驻预言机判定"目标是否与我同机"，并在共驻成立后提取到对方 TLS 私钥。
+- 2009 年，Ristenpart 等在 ACM CCS 发表共驻预言机工作：用去重机制（含内存去重）判定"目标是否与我同机"；2012 年 Zhang 等在同一会议展示了共驻成立后的跨虚拟机侧信道——提取对方 TLS 私钥。
 - 2011 年，Suzaki 等（EuroSec'11）针对 Linux KSM 给出具体攻击：内存抽取（填充候选页 → 等 ksmd 合并 → 解除映射 → 观察物理页归还）与内存推断，证明**同一宿主机上的客户机可以读出彼此内存**。
 - 2016 年，Bosman 等（IEEE S&P'16 *Dedup Est Machina*）把去重效应抽象成可组合的读写原语，并与 Rowhammer 组合，在全防护的 Windows 10 上端到端拿下 Edge——去重从"泄漏"升级为"可控写"。
 - 2024-01-30，CVE-2024-0564 公开：KSM 的共享度上限 `max_page_sharing` 在计数时未考虑"已经是 KSM 合并结果"的页，导致已去重页可再次进入合并链，破坏 CoW 保护；Red Hat 与 NVD 的描述都指向同一条利用路径——攻击者通过构造映射与解除映射，利用"是否与受害页合并、是否额外产生物理页"带来的解除映射耗时差异，推断（泄漏）受害者的页内容。
@@ -589,7 +589,8 @@ kubectl exec sbx -- sh -c 'ls /dev | wc -l'   # 设备节点数量显著少于�
 - Agache et al., *Firecracker: Lightweight Virtualization for Serverless Applications*, NSDI 2020 —— 密度与启动指标的原始口径（<5 MiB、<125 ms、150 microVM/s/宿主机）及其测量条件。
 - `firecracker-microvm/firecracker` 仓库的 `SPECIFICATION.md`、`docs/ballooning.md`、`docs/memory-hotplug.md`、`docs/snapshotting/` —— 气球与空闲页上报的真实语义、`virtio-mem` 的 block/slot 粒度与客户机内核要求、快照/恢复的限制清单。
 - Linux 内核文档 `admin-guide/mm/ksm.html` —— `madvise(MADV_MERGEABLE)` 模型、`run`/`pages_to_scan`/`max_page_sharing` 与收益核算公式（`general_profit`），顺带理解 ksmd 为什么吃 CPU。
-- Ristenpart, Tromer, Shacham, Savage, *Hey, You, Get Off of My Browser: Cross-VM Side Channels and Their Use to Extract Private Keys*, ACM CCS 2009 —— 去重作为共驻预言机的开山之作，多租户隔离评审的必读书。
+- Ristenpart, Tromer, Shacham, Savage, *Hey, You, Get Off of My Cloud: Exploring Information Leakage in Third-party Compute Clouds*, ACM CCS 2009 —— 去重作为共驻预言机的开山之作，多租户隔离评审的必读书。
+- Zhang, Juels, Reiter, Ristenpart, *Cross-VM Side Channels and Their Use to Extract Private Keys*, ACM CCS 2012 —— 共驻成立后跨虚拟机提取 TLS 私钥，把共驻预言机升级为实际攻击。
 - Suzaki, Iijima, Yagi, Artho, *Memory Deduplication as a Threat to the Guest OS*, EuroSec 2011 —— KSM 内存抽取与推断攻击的最小可复现描述。
 - Bosman, Razavi, Bos, Giuffrida, *Dedup Est Machina*, IEEE S&P 2016 —— 把去重效应原语化并与 Rowhammer 组合成完整利用链；理解"泄漏"如何升级成"可控写"。
 - Gil Tene, *How NOT to Measure Latency*（公开演讲）—— 协调遗漏与"百分位不可平均"的最佳单一来源，16.1.5 的方法论几乎全部可追溯到它。

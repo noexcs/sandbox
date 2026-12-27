@@ -31,7 +31,7 @@
 - [ ] 只读根文件系统 + 显式 tmpfs 可写目录（`/tmp` 限大小、`noexec`/`nosuid` 视需要）。
   - 验证：`mount | grep ' / '` 含 `ro`；`findmnt` 核对选项。
 - [ ] 屏蔽敏感路径（`/proc/kcore`、`/proc/acpi`、`/sys/firmware`、`/sys/kernel/*` 等）+ `maskedPaths`。
-  - 验证：`ls -l /proc/kcore` 应显示其指向 `/dev/null`，`head -c1 /proc/kcore` 读不到真实内容（注意 maskedPaths 是指向 /dev/null 的符号链接，`ls` 本身会成功）。
+  - 验证：`stat -Lc '%Hr' /proc/kcore` 应输出 `1:3`（maskedPaths 是把 /dev/null bind-mount 到该路径——不是符号链接，`readlink` 看不到；真 kcore 是 1:1）。
 - [ ] 禁用/收紧 `ptrace`、`process_vm_readv`、`kexec_load`、`init_module`/`finit_module`、`userfaultfd`（若不需要）、`bpf`（沙箱内不该有）。
   - 验证：自定义 seccomp profile 覆盖清单 + `strace` 验证被 `EPERM/ENOSYS`。
 - [ ] seccomp 采用**白名单**（或官方默认 profile 之上裁剪），且**同时检查 arch 字段**（防 x32/i386 ABI 混淆绕过）。

@@ -514,7 +514,7 @@ bpftool map update pinned /sys/fs/bpf/sbx_set key hex ${KEY} \
 echo "cgroup id = ${CGID}"
 
 # 3) 只抓这个沙箱：exec / 文件打开 / 出站连接，三条独立流
-sudo execsnoop-bpfcc  --cgroupmap /sys/fs/bpf/sbx_set -T -U
+sudo execsnoop-bpfcc  --cgroupmap /sys/fs/bpf/sbx_set -T -U -M
 # 另开终端： sudo opensnoop-bpfcc  --cgroupmap /sys/fs/bpf/sbx_set
 # 另开终端： sudo tcpconnect-bpfcc --cgroupmap /sys/fs/bpf/sbx_set
 ```
@@ -721,7 +721,7 @@ exit=1
 
 ### 案例一：SolarWinds SUNBURST（2020，公开事实）
 
-时间线（均为公开披露内容）：2020 年初 SolarWinds 构建环境被入侵（构建环节的植入追踪为 SUNSPOT）；2020 年 2 月起发布的 Orion 若干版本（2019.4 至 2020.2.4）中，正常组件 `SolarWinds.Orion.Core.BusinessLayer.dll` 被植入后门（SUNBURST，别名 Solorigate）；后门在程序集文件最后写入时间之后 12–14 天才活动（阈值随机取值），先用 DNS 查询算法生成的域名、以 A 记录应答决定后续行为，再以 HTTPS 连命令控制端（披露域名之一为 `admin.monitoring-system.app`），并通过 DNS 应答下发指令；应答中落在特定网段的地址即为终止开关，会阻止后门再次执行（配置键 `ReportWatcherRetry`）。2020 年 12 月 13 日 FireEye 公开 Sunburst，CISA 随后发布 MAR-10318845-1 与 AR21-039A；事后统计有上万个 Orion 实例拉取了被污染版本，含多家美国政府机构与大型企业。
+时间线（均为公开披露内容）：2020 年初 SolarWinds 构建环境被入侵（构建环节的植入追踪为 SUNSPOT）；2020 年 2 月起发布的 Orion 若干版本（2019.4 至 2020.2.1 HF2；修复版 2020.2.4 不在此列）中，正常组件 `SolarWinds.Orion.Core.BusinessLayer.dll` 被植入后门（SUNBURST，别名 Solorigate）；后门在程序集文件最后写入时间之后 12–14 天才活动（阈值随机取值），先用 DNS 查询算法生成的域名、以 A 记录应答决定后续行为，再以 HTTPS 连命令控制端（公开披露的域名以 CISA AA20-352A 与微软分析为准，其中 `avsvmcloud.com` 报道最充分），并通过 DNS 应答下发指令；应答中落在特定网段的地址即为终止开关，会阻止后门再次执行（配置键 `ReportWatcherRetry`）。2020 年 12 月 13 日 FireEye 公开 Sunburst，CISA 随后发布 MAR-10318845-1 与 AR21-039A；事后统计有上万个 Orion 实例拉取了被污染版本，含多家美国政府机构与大型企业。
 
 三条与本章逐条对应的教训：
 
