@@ -21,6 +21,8 @@
 
 贯穿本章的动机只有一句：**不依赖任何单层**。runc 那次逃逸之所以穿透了 namespaces、pivot_root、seccomp、capability 四道防线，是因为它们共享同一份内核对象视图——一个泄漏的 fd 就是一次"能力句柄"的越界交付。`minisb` 从第一行代码起就把"不要把多余能力递进沙箱"当作设计约束，而不是事后加固。
 
+把这套东西称作"生产级"，不是说它比 Docker 更安全，而是它满足三条可检验的工程标准：意图唯一（一份策略，没有藏在命令行或源码常量里的第二份真相）、决策可审计（每一次否决、每一次放行都落进同一条审计流）、行为可回归（同样的策略加同样的攻击，CI 里今天红明天不能绿）。这三条恰恰是"往现成件上打补丁"最难守住的——补丁的意图散落在代码注释里，补丁的边界没人再跑一遍全集。本章用 `minisb` 把这三条做成骨架：策略层收敛意图，引擎层执行意图，审计层独立记录，红队层负责证伪。隔离光谱、权限范式转移、遏制（Containment）与可证明性（Proof）三条主线，会在这三层的每一次交互里反复现身。
+
 ## 19.1 声明式策略规范：让组合可审计
 
 `minisb` 的入口不是命令行参数，而是一份 `policy.yaml`。它是全书"最小授权原则（POLA）"与"能力安全"的落地载体：策略里没有"给容器开什么"，只有"沙箱被交付了哪些能力句柄"——可读写的路径、可连接的端口、可替换的凭据占位符。任何没在策略里点名的东西，默认不存在（Default-Deny）。
@@ -147,6 +149,8 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 ```
 
 第 3 条"能力上限"是 `minisb` 与配置类工具的分水岭：策略表达意图，引擎保留否决权。即便某租户的 YAML 写了 `memory: 1Ti`，引擎也会用自己的上限夹逼或直接拒绝，并把这条否决写进审计。**校验器的价值不在于拦住明显的错误，而在于拦住"每一层都对、拼起来才错"的组合**——这与 19.4 节红队套件、19.5 节 CVE 复盘构成同一条逻辑链。
+
+值得多说一句为什么选 YAML 而非 JSON 当策略格式：策略是要被人读、被人在 PR 里逐行 diff 的安全契约，YAML 的缩进结构能一眼看出 `mounts` 与 `limits` 的归属，注释还能就地解释"这条 ro 挂载是给谁的"。但 YAML 的灵活性也是风险（锚点、多文档、隐式类型），所以 `minisb` 解析后立刻反序列化成强类型 `Policy`，后续所有逻辑只认强类型视图，不再碰原始字符串——这与校验器的"路径绝对化、重叠检测、能力上限"三道闸是同一思路：把带歧义的文本尽早折叠成无歧义的数据结构。从能力安全视角看，这份策略本质是一张能力清单（capability list）：它不写"沙箱被授予了 root"，只写"沙箱拿到了这三个路径的读写、这两个端口的连接、这个占位符的替换权"，环境权限（Ambient Authority）在这里被逐条替换成了显式授权。
 
 下图给出 `minisb` 的整体数据流：策略是唯一的真相源，四个模块消费同一份策略，后端由 `SandboxDriver` 分派，审计在旁路收集证据。
 
@@ -351,6 +355,8 @@ sequenceDiagram
   CH->>SB: execve(目标命令)
   Note over PR,SB: 子经 pidfd 追踪，回收时对整棵进程树发信号
 ```
+
+父进程那三件事里藏着模块一最阴的一个失效模式：**`uid_map` 竞态**。`clone3` 带回 `CLONE_NEWUSER` 后，子进程立刻处于新用户命名空间，但此时 `uid_map` 还是空的——内核把它的 uid 映射到 overflowuid，任何对宿主属主文件的访问都会 `EPERM`。若子进程在父进程写好 `uid_map` 之前就抢先 `pivot_root` 或 `openat`，会得到与"权限真被拒"无法区分的错误，导致偶发启动失败。`minisb` 用一个匿名 `socketpair` 握手把它钉死：子进程进入后第一件事是在 socket 上 `read` 阻塞，父进程写完 `uid_map`/`gid_map`（且先 `deny` 写 `setgroups`，否则非特权下写 `gid_map` 直接 `EPERM`）再 `write` 一字节放行，子进程才继续后面的挂载序列。这类"顺序对了才安全、顺序错了偶发失败"的坑，正是组合式沙箱比单层封装更容易翻车、也因此更需要 19.4 红队回归的地方。
 
 ### 模块二：Landlock + seccomp（文件系统与系统调用收紧）
 
@@ -649,7 +655,7 @@ minisb/
 └── examples/code-agent.yaml  # 19.1 策略样例
 ```
 
-`main.rs` 里被省略的 `env_for_sandbox`、`ChildCtx` 装配、同步 socket 握手，以及各 `*.rs` 里 `mount_bind`、`read_counter`、`resolve_target`、`find_placeholder` 等 helper，都按上面这张图就近放在对应模块里——它们机械但无悬念，本章正文只保留能体现设计取舍的关键片段。读者若把这棵树补全，就能得到一个真正能跑通 19.4 红队套件的引擎：遏制（Containment）由 isolator+filters+proxy 提供，可证明性（Proof）由 auditor 独立旁路提供，二者刻意解耦，正如全书主线三所强调——**产生隔离的组件，不应该同时是自己是否被绕过的唯一裁判**。
+`main.rs` 里被省略的 `env_for_sandbox`、`ChildCtx` 装配、同步 socket 握手，以及各 `*.rs` 里 `mount_bind`、`read_counter`、`resolve_target`、`find_placeholder` 等 helper，都按上面这张图就近放在对应模块里——它们机械但无悬念，本章正文只保留能体现设计取舍的关键片段。读者若把这棵树补全，就能得到一个真正能跑通 19.4 红队套件的引擎：遏制由 isolator+filters+proxy 提供，可证明性由 auditor 独立旁路提供，二者刻意解耦，正如全书主线三所强调——**产生隔离的组件，不应该同时是自己是否被绕过的唯一裁判**。
 
 ## 19.3 可插拔后端：SandboxDriver 与策略驱动混合调度
 
@@ -680,7 +686,7 @@ pub struct BackendCaps {
 
 三个后端的实现思路（进程级给出实现骨架，Firecracker/Wasm 给契约要点）：
 
-**进程级后端（完整实现，即 19.2 的引擎）**：`create` 组装 rootfs+cgroup，`start` 走 `clone3`+`child_entry`，`pause` 写 `cgroup.freeze`，`snapshot` 在装了 CRIU 时调 `criu dump/restore`（否则返回 `Unsupported`），`destroy` 走 `kill_tree`+删 cgroup。`capabilities()` 报告 `{arbitrary_binary: true, kernel_isolation: false, memory_snapshot: false（无 CRIU 时）, cold_start_us: 3000}`。
+**进程级后端（完整实现，即 19.2 的引擎）**：`create` 组装 rootfs+cgroup，`start` 走 `clone3`+`child_entry`，`pause` 写 `cgroup.freeze`，`snapshot` 在装了 CRIU 时调 `criu dump/restore`（否则返回 `Unsupported`），`destroy` 走 `kill_tree`+删 cgroup。`capabilities()` 报告 `{arbitrary_binary: true, kernel_isolation: false, memory_snapshot: false（无 CRIU 时）}`，`cold_start_us` 取全书附录 A 给出的 OS 进程原语 `< 10 ms` 量级（引用值，非本章自测）。
 
 **Firecracker 后端**：分工是 **jailer 管进程级加固、Firecracker API 管设备与生命周期**（见第 9 章）。jailer 用 chroot、cgroup、dropped caps、seccomp 把 Firecracker 进程本身包起来；`minisb` 通过 Unix socket 上的 HTTP API 驱动 VM，调用表如下：
 
@@ -739,6 +745,8 @@ stateDiagram-v2
     wasmtime: Unsupported
   end note
 ```
+
+快照这条线要额外提防一个安全陷阱，呼应第 9 章：**快照不是纯性能特性，它把内存原样冻结再原样解冻**。Firecracker 的 `PUT /snapshot/create` 把整块 Guest 内存写进 `mem_file_path`，里面可能有刚解密的数据、会话密钥、Landlock 也挡不住的已打开 fd 状态——恢复出来的 VM 会重新拥有这一切。所以 `minisb` 把快照文件视为机密：落在 jailer chroot 内、`0600`、属主受控，且默认不进 Git、不进普通对象存储。Wasmtime 在 `capabilities()` 里直接报 `memory_snapshot: false`，一部分原因也是它的线性内存语义与"冻结整块内存"根本不是一回事，硬凑只会制造"以为能快照、其实语义不对"的错觉——这正是要拒绝静默降级的又一例。**混合调度的实际样子**是这样的：一次 Agent 运行里，"给模型算一段 Python 取结果"是任意 ELF + 多租户，走 Firecracker；"解析一段用户已上传的 Wasm 插件"走 Wasmtime，冷启动微秒级、天然无网络；"跑一个团队自己维护的可信 lint 工具"走进程级，省去 VM 开销。三者共用同一份 `policy.yaml` 字段集，调度器只做能力匹配，不替负载发明新语义。
 
 ## 19.4 红队验收套件：把"组合失效"挡在合入之前
 
@@ -844,17 +852,21 @@ jobs:
 | T5 填盘 | project quota（cgroup/文件系统） | `Killed`/ENOSPC | 第 14 章 |
 | T6 偷密钥 | 占位符令牌，真值不进沙箱 | `CredentialHit`（无真值） | 第 15 章 |
 
+读这套用例的产物时有两个纪律。**其一，区分"拦截证据"与"环境缺失"**：T3 期望 `403`/`000`，但如果 CI runner 根本没有外网，`curl` 也会返回 `000`——那不代表防线生效。所以脚本对 T3 还额外要求审计里出现 `EgressBlocked` 事件：真正证明"是代理拦的"，而不是"网络本来就不通"。**其二，红队脚本自身要防漂移**：`set -euo pipefail` 加精确字符串断言，任何一条断言失败立刻让 CI 变红；而需要 `/dev/kvm` 的 Firecracker 后端用能力探测后 `skip` 而非 `fail`，把"这台机器跑不了"和"防线失效"分成两种信号，否则套件会退化成一个人人无视的长红。只有当"该拦的必红、环境不具备的必灰、一切正常的必绿"三者界限清晰，这套红队脚本才真正承担得起"把组合失效挡在合入前"的职责——它是 19.1 静态校验器与 19.2 结构性 `close_range` 之外的第三道、也是唯一在真机内核上跑起来的一道防线。
+
 ## 19.5 事故复盘：CVE-2024-21626 与"组合失效"
 
-**时间线**。2024 年 1 月 31 日，一组 runc 漏洞以 "Leaky Vessels" 之名公开，其中 **CVE-2024-21626** 是文件描述符泄漏（file descriptor leak）。影响 `runc` 1.0.0-rc93 至 1.1.11，修复于 1.1.12（并回补 1.0.x 末支）。
+**时间线**。2024 年 1 月 31 日，安全研究团队（Snyk 的 Rory McNamara 报告了最初的攻击形态）把一组 runc 漏洞以 "Leaky Vessels" 之名公开，其中 **CVE-2024-21626** 是文件描述符泄漏，对应 CWE-403"文件描述符暴露给非预期的控制域（Exposure of File Descriptor to Unintended Control Sphere）"。影响 `runc` 从 v1.0.0-rc93 到 1.1.11，修复于 1.1.12。
 
-**根因机制**。runc 在容器**初始化阶段**会打开若干指向宿主机文件系统的内部 fd（用于挂载、路径解析等）。这些 fd 未设 `O_CLOEXEC`。当 runc `execve` 容器的 init 进程（即镜像的 `ENTRYPOINT`）时，这些 fd 随 exec 继承进了容器 PID 1。于是恶意镜像入口只需 `ls /proc/self/fd` 就能发现这些 fd，再用 `fchdir(fd)` / `openat(fd, ...)` 把 fd 指向的**宿主机目录**当作当前工作目录，绕开 `pivot_root` 已经切好的根——因为 `pivot_root` 换的是进程看到的根挂载，而一个直接引用宿主 inode 的 fd 不受根切换影响。据此可在宿主机任意读写，进而通过覆盖宿主上的可执行文件实现容器逃逸。
+**根因机制**。runc 在容器**初始化阶段**会打开若干内部 fd，其中一个是指向宿主 `/sys/fs/cgroup` 的句柄（这个泄漏自 v1.0.0-rc93 引入），且未设 `O_CLOEXEC`。当 runc `execve` 容器 init 时，这些 fd 随 exec 继承进了容器 PID 1，于是在容器内 `/proc/self/fd/7`（具体编号取决于打开顺序）就是一条指向**宿主挂载命名空间**的"魔链"。恶意镜像把 `process.cwd` 设成 `/proc/self/fd/7/`，容器 PID 1 的工作目录就落在了宿主文件系统里——因为 `pivot_root(2)` 换的是进程看到的根挂载，而一个直接引用宿主 inode 的 fd 不受根切换影响，且 1.1.12 之前的 runc 在 `chdir(2)` 之后还漏了一步"工作目录是否仍在容器内"的校验。再配合把 `process.args` 写成 `/proc/self/fd/7/../../../bin/bash` 这类路径，就能借 `/proc/$pid/exe` 覆写宿主上的可执行文件，达成完整容器逃逸。
 
 **为什么"纵深防御"没救它**。被攻击的容器开着默认的 seccomp profile、掉了大部分 capability、用 namespaces 隔了挂载视图——每一项都工作正常。逃逸链用的 `openat`、`fchdir`、`getdents64` 全是合法系统调用，`Errno`/`Kill` 规则一条都碰不到它；capabilities 也无关，因为 fd 本身就是一个**已经合法取得的能力句柄**。四层防线共享同一个内核对象视图——进程 fd 表。攻击不需要"突破"任何一层，只需要让一个能力句柄从运行时手里**越界交付**到沙箱里。这就是全书反复定义的**组合失效（composition failure）**：安全性存在于组合，失效也存在于组合。
 
-**修复**。上游把相关 fd 全部改为 `O_CLOEXEC` 并显式管理生命周期。
+**修复**。runc 1.1.12 一次打了四组补丁：`chdir` 后用 `getcwd` 返回 `ENOENT` 校验工作目录仍在容器内；**在 `execve` 前的最后一步关掉所有 runc 内部 fd**；把 `/sys/fs/cgroup` 等标为 `O_CLOEXEC`；并把所有非 stdio fd 在 exec 前统一标 `O_CLOEXEC`。公告还专门点名其他运行时（crun、youki、LXC）应当自查，并给出明确建议——在执行等价于 `runc init` 的进程前调用 `close_range(3, UINT_MAX, CLOSE_RANGE_CLOEXEC)`。这句建议，与 `minisb` 模块一第 (5) 步几乎逐字吻合。
 
-**对 `minisb` 的启示（也是全章动机）**。CVE-2024-21626 直接命中本书主线二"能力安全"：**文件描述符就是能力句柄**。runc 的教训不是"seccomp 不够严"，而是"沙箱边界上把多余能力递了出去"。`minisb` 用两个决策把它变成结构性不存在：其一，引擎在 `execve` 前**从不打开任何非交付 fd**；其二，模块一第 (5) 步无条件 `close_range(3, …, 0)`。于是不管宿主运行时是否带此类 bug，`minisb` 的沙箱里都拿不到跨边界 fd——这不是"再加一层"，而是"让漏洞无处安放"，是"不依赖单层"最扎实的一次具象化。
+**对 `minisb` 的启示（也是全章动机）**。CVE-2024-21626 直接命中本书主线二"能力安全"：**文件描述符就是能力句柄**。runc 的教训不是"seccomp 不够严"，而是"沙箱边界上把多余能力递了出去"。`minisb` 用两个决策把它变成结构性不存在：其一，引擎在 `execve` 前**从不打开任何非交付 fd**（连那个 `/sys/fs/cgroup` 句柄都不曾持有）；其二，模块一第 (5) 步无条件 `close_range(3, …, 0)`，并且子进程的 `chdir` 目标始终是硬编码字面量 `"/"`，而不是像 runc 那样取自镜像声明的 `process.cwd`——攻击者根本没有把 cwd 指向 `/proc/self/fd/N` 的入口。runc 需要在 `chdir` 之后补 `getcwd` 校验，恰恰是因为它的 cwd 由不可信镜像提供；`minisb` 从源头就不交这个控制权，于是那条校验在这里成了多余的。于是不管宿主运行时是否带此类 bug，`minisb` 的沙箱里都拿不到跨边界 fd——这不是"再加一层"，而是"让漏洞无处安放"，是"不依赖单层"最扎实的一次具象化。
+
+还有一条与主线一（隔离光谱）的呼应值得点破：CVE-2024-21626 之所以杀伤力大，正因为 `runc` 处在光谱上共享内核的那一端——所有租户共用宿主机内核与宿主内核对象视图，fd 表就是共享的。`minisb` 在进程级后端上复现同样的风险面，所以它给进程级后端定的适用边界是"可信或半可信负载"；一旦负载不可信且多租户，19.3 的匹配校验会把它推到 Firecracker，用一个独立的 Guest 内核把"宿主 fd 表"这件事本身隔离掉——这是从光谱这端滑到那端的真实动机，不是"Firecracker 听着更安全"。换句话说，本章对同一个 CVE 给了两种答案：在进程级里用 `close_range` 让它无处安放，在架构层用更强的隔离后端让它压根不在同一张表上。纵深防御与隔离选型从来不是二选一，而是在爆炸半径（Blast Radius）与冷启动之间反复校准。
 
 ## 架构权衡与选型建议
 
@@ -882,7 +894,7 @@ jobs:
 
 ## 延伸阅读
 
-- **runc "Leaky Vessels" 安全公告（GHSA-xr7r-f87q-f5r4，2024）**：读 CVE-2024-21626 的 fd 泄漏根因与 `O_CLOEXEC` 修复，以及同批次的 CVE-2024-23651/23652/23653（卷挂载与符号链接竞争），对照 19.5 节"能力句柄越界交付"的框架。
+- **runc "Leaky Vessels" 安全公告（GHSA-xr7r-f8xq-vfvv，2024）**：读 CVE-2024-21626 的 `/sys/fs/cgroup` fd 泄漏根因、`getcwd`/`O_CLOEXEC`/`close_range` 三组修复，以及对 crun/youki/LXC 的 `close_range(3, UINT_MAX, CLOSE_RANGE_CLOEXEC)` 建议——这正是 `minisb` 模块一第 (5) 步的出处。
 - **Landlock LSM 内核文档（`Documentation/userspace-api/landlock.rst`）**：读 ABI v1/v2/v3 的能力位增量与 `REFER`/`PATH_BENEATH` 语义，理解为何 bind mount 场景必须开 `Refer`。
 - **`seccomp(2)` 手册页与 seccomp-bpf 论文（`Seccomp-unotify`, LWN 2019 系列）**：读过滤器安装的前置 `PR_SET_NO_NEW_PRIVS`、默认动作语义与 unotify 用户态代理，理解模块二"Errno vs Kill vs Trace"的选择。
 - **rust-vmm `seccompiler` 与 Firecracker 设计文档（firecracker github, `docs/design.md`, `docs/snapshotting/`）**：读 `SeccompFilter` 的编译管线与 jailer 的 chroot/cgroup/caps 分工、快照文件布局，直接对应 19.3 节的 Firecracker 调用表。

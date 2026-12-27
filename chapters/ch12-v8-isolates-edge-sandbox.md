@@ -1,0 +1,355 @@
+# 第 12 章 V8 Isolates 与边缘函数沙箱
+
+> **本章学习目标**：
+> 1. 讲清 V8 隔离堆（V8 Isolate）的内存隔离机制与毫秒/亚毫秒级冷启动的四根支柱，并准确说出这条隔离边界画在引擎内部而非内核边界的代价。
+> 2. 推演「共享进程地址空间」的爆炸半径：JIT 引擎漏洞与 Spectre 类侧信道，以及计时器冻结、动态进程隔离、信任分片这一整套缓解体系的设计逻辑。
+> 3. 复现 Node.js `vm` 模块的逃逸链，并用 `worker_threads` + 消息边界 + 权限白名单重写一个不可信代码宿主。
+> 4. 判断 isolate 家族沙箱对边缘函数与 AI Agent 负载的适用边界。
+
+## 12.0 开篇：为什么不用容器
+
+一个东京用户的 HTTP 请求到达边缘数据中心。平台要在离用户最近的这台机器上运行一段**别的租户写的** JavaScript：可能是改写一个响应头，可能是查一次键值存储，可能只是跑 200 微秒的 JWT 校验。如果按标准做法——为这个租户冷启动（Cold Start）一个容器里的 Node.js 进程——即使用上快照与镜像懒加载，从调度到首字节也要几十到几百毫秒（见第 6、9、14 章），而这段代码本身只值 0.2 毫秒。更要命的是密度：一台机器上躺着成千上万个租户，绝大多数每秒只有几个请求，绝大多数时候无事可做。为每个租户常驻一个进程，光页表、任务结构、运行时副本就把机器吃满了。
+
+Cloudflare Workers 给出的答案是把隔离边界从操作系统再往上收：一台机器的一个进程里跑成百上千个租户，边界不是进程，而是 JavaScript 引擎里的一个 V8 隔离堆。官方文档给出的公开对比是：一个 isolate 的启动比在容器/虚拟机里冷启动一个 Node 进程快约百倍，启动内存占用低一个数量级；Workers 团队的公开复盘则补充了另一半——如果强制「每租户一进程」，同一台机器的 CPU 开销轻松膨胀 10 倍，边缘计算就只能卖给少数付得起的大客户了。
+
+于是隔离光谱（Isolation Spectrum，见第 1 章）的最左端出现了一台工程奇迹：**亚毫秒级的租户切换、单进程数千租户、按请求计费的粒度**。但它的阿喀琉斯之踵同样醒目：所有租户的代码共享同一个进程地址空间，隔离它们的不是硬件页表、不是独立内核，而是 V8——一个数百万行 C++ 组成的解析器、解释器、JIT 编译器、垃圾回收器的集合体。它的正确性，就是成千上万租户彼此不见面的全部理由。本章把这台机器的引擎盖掀开：12.1 看它如何隔离与如何快，12.2 看共享地址空间欠下的安全账以及如何一笔笔还，12.3 划清它与生俱来的能力边界；Lab 用 Node.js 亲手复现「隔离但不安全」，案例复盘用真实的 CVE-2020-6418 回答一个问题——当引擎本身有漏洞时，进程内沙箱还剩什么。
+
+## 12.1 进程内多租户隔离架构
+
+### 12.1.1 Isolate 到底隔离了什么
+
+V8 的对象模型里有两个粒度。粗的是 `v8::Isolate`：**一个独立的 VM 实例**——独立的新生代/老生代堆、独立的垃圾回收器、独立的句柄（handle）体系、独立的编译流水线与代码空间（code space）。多个 isolate 可以共存于同一操作系统进程，名字里的「隔离」指的就是堆：GC 不需要全局锁，一个 isolate 的堆破坏不会自然渗漏成另一个 isolate 的合法对象。细的是 `v8::Context`：一组全局对象加一套内建对象（intrinsics），相当于规范意义上的 realm——同一个 isolate 里可以开多个 context，各自看到各自的 `globalThis` 和 `Object`。
+
+关键的限制要说到机制层面：isolate 保证的是 **JS 对象层的互达性为零**——不同 isolate 的堆对象之间不共享引用，跨界只能靠宿主显式实现的序列化/克隆（结构化克隆算法，structured clone）；但 isolate **不保证任何虚拟内存层面的边界**。同一进程里所有 isolate 的堆内存同居一个地址空间，指针宽度内互相可达。所以引擎文档与嵌入方的口径始终是：isolate 是内存隔离域（memory isolation domain），**不是安全边界（security boundary）**。一旦引擎自身出了内存破坏型 bug（类型混淆、越界读写），「隔离堆」这堵墙对攻击者就是一层纸——这正是 Node.js 官方文档对同引擎 `vm` 模块那句警告的由来（12.4 节原文引用）。
+
+与两个近亲对齐坐标系：
+
+- **Web Worker（浏览器）**：Chromium 中一个 dedicated worker 通常独占一个线程和一个 isolate，它与页面是否共享进程由站点隔离（Site Isolation）策略决定——进程边界由安全需要画，isolate 边界由运行时需要画（见第 11 章）。
+- **Node.js `worker_threads`**：每个 Worker 线程持有自己的 V8 isolate，与宿主线程不共享 JS 堆，通信用消息端口 + 结构化克隆；`resourceLimits` 就是施加在这个独立堆上的上限。同一进程、同一 uid、同一 seccomp(2) 过滤器——线程给了你 isolate，不给你内核边界。
+
+| 粒度 | 隔离了什么 | 仍然共享什么 | 失效域（单点 bug 波及） | 切换/启动成本 |
+| :--- | :--- | :--- | :--- | :--- |
+| V8 Context（realm） | 全局对象、内建对象一套 | **整个堆**、GC、进程 | 几乎无失效域（同堆对象互可达） | 微秒级 |
+| V8 isolate | 堆、GC、句柄、代码空间 | **进程虚拟地址空间**、内核资源 | 引擎内存破坏漏洞 → 全进程 | 毫秒级（快照加速后亚毫秒） |
+| `worker_threads` | isolate + 独立线程 + 栈 | 进程地址空间、uid、文件描述符 | 同上 + 原生层（libuv/V8 C++） | 毫秒级 |
+| OS 进程 | 虚拟地址空间、页表 | 内核、CPU 缓存、（同容器时）其余一切 | 内核漏洞 | 亚毫秒—毫秒（fork/exec 与页表开销） |
+
+这张表就是本章的核心张力：**从 `worker_threads` 行到 OS 进程行，换来的是地址空间边界，付出的是每事件数千倍的用户态/内核态往返**。边缘函数赌的是「引擎足够被千锤百炼」，MicroVM 赌的是「硬件页表不会写错」。
+
+### 12.1.2 亚毫秒冷启动的四根支柱
+
+「比容器冷启动快百倍」不是魔法，四根支柱每一根都在削减同一段启动路径：
+
+1. **V8 启动快照（startup snapshot）**。V8 从源码引导自身要执行几十毫秒的自举——构建内建函数、内建对象、原型链。`mksnapshot` 在构建期把「引导完成时的堆」序列化成二进制 blob，运行期用 `v8::SnapshotCreator` 路径直接反序列化，把引导成本一次性摊进构建。
+2. **用户代码字节码缓存**。租户脚本在部署期就被编译成 Ignition 字节码随代码分发，isolate 启动时反序列化而非重新解析编译；TurboFan 的机器码优化按 isolate 内的热度自行分层（tier-up），冷代码不付 JIT 的钱。
+3. **isolate 热驻留与池化**。最后一次请求之后，isolate 会再驻留数秒，期间新请求直接落进「热」租户——绝大多数线上请求根本没有经历冷启动；运行时还会维护预建、预反序列化的 isolate 池，把偶发的冷启动压到毫秒内。
+4. **请求级上下文切换**。事件到达一个已存在的工作进程后，宿主只做「切到目标 isolate、投递事件」这样的用户态动作——没有 `fork(2)`/`execve(2)`，没有页表切换，没有运行时镜像加载。官方口径的单核每秒可在数千租户间往返，正是这种切换的量级。
+
+顺带一提，同一套可抢占性（preemption）后面还会再救场：isolate 可以被宿主随时挂起、驱逐、迁移到别的进程或别的机器——这是租户「自愿交出控制权」换来的机动性，容器与虚拟机做不到这么便宜。
+
+### 12.1.3 权限才是真边界：workerd 与 Deno 的分层设计
+
+只谈隔离会漏掉这个家族的另一半——它们对「能做什么」的设计与「看不见什么」同样激进。先看 Cloudflare 的公开架构（官方博客《Mitigating Spectre and Other Security Threats》与官方文档「Security model」页记述的是同一套设计）：
+
+**API 即攻击面，减法即加固。** 托管版 Workers 没有文件系统 API——「没有 API 就意味着没有访问权」，租户代码从签名上就表达不出「读文件」这个意图。KV/R2/D1/Queues 这些存储与消息服务以 **bindings** 的形式注入：宿主把一组能力对象（capability handle）挂进 `fetch(request, env, ctx)` 的 `env` 参数，租户对存储的每一次读写都是对一个不透明句柄的方法调用，底层走 Cap'n Proto RPC——一种原生以能力对象为一等公民的 RPC 协议——发往沙箱**进程之外**的服务进程。这是第 1 章能力安全主线的工业样本：能力从部署期精确接线，运行期无法枚举、无法伪造、无法提权。
+
+**沙箱进程之外才有真相。** 一个 supervisor 进程按密钥供给代码与密钥：工作进程收到新 Worker 的请求时才拿到该 Worker 代码的解密密钥，凭钥取码；它不能枚举机器上还有哪些租户，更不能索取本租户 HTTPS 流量的 TLS 私钥——私钥在运行时之外的入站代理里完成终结，永不进入执行进程。出站同理：没有 socket API，HTTP 出网被交给本地出站代理，由它校验目标是公网或本租户自己的源站——内网与元数据服务（IMDS）在第一跳就被拦下（出站边界的完整讨论见第 15 章）。
+
+**外层再套 OS 兜底。** 工作进程启动、在**任何 isolate 加载之前**，用 Linux 命名空间与 seccomp(2) 把自己焊死：挂载命名空间是空的，文件系统相关系统调用被全部屏蔽，网络栈被禁止，只剩与同机进程通话的 UNIX 域套接字。官方特别指出这比容器引擎能做的更狠——容器不能禁光文件系统，因为 `exec()` 还得从磁盘加载程序；而这里的「客户机」不是原生二进制，运行时镜像早已加载完毕（原语细节见第 3、4 章）。在此之上还有信任分片（cordon）：同一台机器跑多组运行时实例，免费计划与企业的租户永不进同一进程——为「V8 出零日」这个假设留纵深。被调试器附加的 Worker 会被挪进独立进程加进程序沙箱，理由坦率得可爱：调试器协议历史上只面向浏览器自己，受的审计比 V8 其余部分少。
+
+Deno 是同一条光谱上的另一台车：同样以 V8 isolate 为核，但它把「浏览器 + Node 级别」的完整系统 API 给了代码，于是权限层从「无 API」变成「有 API、默认拒绝（Default-Deny）」：
+
+```bash
+# 默认全拒;按能力逐项放行,可细到主机与路径
+deno run --allow-net=api.example.com:443 --allow-read=/etc/hosts bot.ts
+
+# 也可反向精确撤销
+deno run --allow-read --deny-read=/etc/shadow tool.ts
+```
+
+机制上，权限检查**不在 JS 层**：`Deno.readFile` 这类调用跨 JS/Rust 边界进入嵌入层的 op，嵌入层先对照权限描述符（permission descriptor，形如 `{ name: "read", path: "/etc/hosts" }`）裁决，才执行真正的系统调用——JS 侧没有任何 `process`/`require` 可以「自己去检查」，自然也无从伪造。演进轨迹是清晰的权限范式转移（第 1 章主线二）：1.x 靠 CLI 显式 flag、粗粒度到细粒度参数；2.x 把 `Deno.permissions` 程序化 API（`query`/`request`/`revoke`/`check`）转正，权限描述符成为运行期可查询、可主动放弃的一等对象——库可以「自报所需、按需索要」，这正是 POLA 与防困惑代理人（Confused Deputy）的实现形状。但要看清这层权限挡的是**越权意图**，挡不住**内核漏洞与进程内内存破坏**：Deno 进程仍运行在宿主上，生产环境托管不可信代码，外层仍要 namespace/seccomp 或 gVisor 包一层（第 4、7 章）。
+
+```mermaid
+flowchart TB
+    subgraph HOST["宿主机（第 3/4 章原语兜底）"]
+        subgraph SANDBOX["运行时沙箱进程（启动后、加载 isolate 前 lockdown）"]
+            direction LR
+            L2["namespaces + seccomp(2)<br/>空文件系统 · 无网络<br/>仅 UNIX 域套接字"]
+            I1["隔离堆 #1（租户 A）<br/>env.bindings = 能力句柄"]
+            I2["隔离堆 #2（租户 B）"]
+            I3["隔离堆 #3（可疑租户→<br/>可被动态迁出）"]
+            L2 --- I1
+            L2 --- I2
+            L2 --- I3
+        end
+        SUP["supervisor 进程<br/>按密钥供码 · 永不见 TLS 私钥"]
+        EGP["出站代理<br/>默认拒绝 · 防 SSRF"]
+        INP["入站代理<br/>TLS 终结 · 路由分派"]
+        SANDBOX -- "Cap'n Proto RPC（能力对象）" --> SUP
+        SANDBOX -- "HTTP/1.1 over UDS" --> EGP
+        INP -- "事件投递" --> SANDBOX
+    end
+```
+
+一句话总结分层：**isolate 管「看不见」，权限与 bindings 管「做不到」，namespace/seccomp 管「做不到还硬做时死得难看」。**
+
+## 12.2 极致密度下的安全博弈
+
+### 12.2.1 共享地址空间的宿命：引擎 bug 即逃逸
+
+把 12.1.1 的表格倒过来读就是威胁模型：隔离边界画在引擎内部，于是可信计算基（Trusted Computing Base, TCB）也画在引擎内部——解析器、正则引擎、解释器、两个 JIT、并发 GC，全部直接躺在攻击面后面。一个类型混淆就够了：伪造对象引用 → 任意读写 → 整个进程里所有租户的堆、宿主注入的每一个能力句柄。没有内核替你兜底，进程内沙箱对内存破坏型漏洞的遏制力**严格为零**。
+
+这个赌局的两面。好的一面：V8 大概是史上被模糊测试（fuzzing）最狠、赏金最重的「沙箱」——Chrome 安全团队与 Pwn2Own 级别的对抗常年打磨它，五位数美元的逃逸赏金让良性研究者比黑产先到场。坏的一面：漏洞总会被找到，于是安全性收敛成一场**补丁间隙（patch gap）竞速**——从公开修复到全部生产机器完成部署的时间。Chrome 公开的补丁间隙从 33 天砍到 15 天；Workers 因为直接控制全部机器、构建发布全自动化，公开口径压到 24 小时以内。注意这里的主语：安全控制不是某个机制，而是**发布流水线本身**——这也是「遏制 vs 证明」（主线三）在进程内世界的变形：既然遏制不了引擎 bug，就只能证明「我补得比你利用得快」。
+
+平台同时留了弹性肌肉：isolate 可抢占，可疑租户——触发资源上限、被检测器盯上、或者只是行为异常——会被立即驱逐或迁进独立进程。这在 12.2.2 里会看到更体系化的用法。
+
+### 12.2.2 Spectre：进程内的邻居在读你的密钥
+
+Spectre 类攻击让 CPU 在分支预测失败前「先斩后奏」地用敏感数据做投机计算，事回滚后痕迹（主要是缓存状态）仍留在微架构里，被定时侧信道读出来。对所有多租户平台这都是一笔账，但进程内 isolate 的处境最糟：跨租户数据**就在同一个堆、同一个地址空间里**，攻击者要「够到」邻居的字节，只需要骗过引擎的边界检查——不，甚至不需要，投机执行可以越过边界检查本身去访问本就在射程内的地址。页表保护、KPTI、微码补丁这些进程/虚拟机层面的解法在这里使不上劲，因为邻居根本不在对面。V8 团队的公开立场很干脆：引擎自身防不住 Spectre（v8.dev 的 Spectre 系列文章与 arXiv:1902.05178）。
+
+Workers 的策略值得逐层抄下来，它是「级联减速（cascading slow-downs）」的教科书：**不求杀死攻击，只求把它减速到检测器来得及反应、反应手段来得及叠加**。
+
+- **第 0 层：不收原生代码。** 只接受 JS 与 Wasm，由宿主二重编译成机器码。这一层本身不防 Spectre，但它决定了后面的自由度：接受原生二进制，你就无法禁止 `CLFLUSH` 这类几乎只为侧信道而存在的指令，也无法关掉高精度计时器（会弄坏半个软件生态）。抽象中间格式 = 宿主对执行过程保留最终解释权。
+- **第 1 层：没收本地时钟。** `Date.now()` 返回的不是当前时间，而是**上一次 I/O 到达的时刻**，代码执行期间它冻结不动；不提供任何高精度单调计时器；禁止多线程与 `SharedArrayBuffer`——线程竞态可以被改造成「自制计时器」，那就不给线程。于是 12.4 里那种「跑一百万次投机读取然后掐表」的攻击在本机连秒表都没有。Cloudflare 强调这套设计落地于 2017 年中——早于 Spectre 公布，防的是泛指的时间侧信道。
+- **第 2 层：远程计时 + 检测 + 动态进程隔离（DyPris）。** 本机没表，客户端还能掐响应时间，用统计放大噪声——慢，但理论上没死。于是当攻击被迫以小时、天为单位蠕动时，它反而暴露在行为特征里：Spectre 载荷会制造异常高的分支预测失败率，这类特征能被 CPU 性能计数器以极低成本采到。Workers 与 Spectre 联合发现者所在的 TU Graz 合作上线了动态进程隔离：性能计数器发现「长得像攻击」的 Worker（顺带也包括一切高 CPU 事件的重租户，隔离它们的边际成本本来就低），把它的 isolate 搬进专属进程——从此刻起，OS 级的 Spectre 缓解重新对它生效。误报无害：正常应用只是多付一点进程开销。
+- **第 3 层：天级重排。** 每日重启整个运行时，让堆上所有对象——包括任何值得偷的密钥的位置——重新洗牌；周期性跨机器、跨 cordon 重排租户，把「与高价值邻居同住」的时间窗切成片段。攻击慢到以天计之后，这些廉价的日常动作本身就成了防御。
+
+```mermaid
+sequenceDiagram
+    participant A as 恶意租户 isolate
+    participant R as 运行时（同进程）
+    participant O as 观测/调度层
+    A->>A: 投机读取邻居内存, 缓存留痕
+    A->>A: 本机掐表计时 → Date.now() 冻结在 I/O 时刻, 无单调时钟, 无线程
+    A->>R: （退而求其次）请求出站, 试图从响应延迟提取比特
+    O->>O: 远程计时统计放大: 每比特需海量次试验, 攻击拖入小时级
+    O->>O: 性能计数器异常（分支预测失败率）→ 命中 DyPrIs 规则
+    O->>R: 该 isolate 迁出共享进程 → 专属进程 + 进程级沙箱
+    O->>O: 天级: 运行时重启/跨机重排, 密钥位置洗牌
+```
+
+2021 年 Cloudflare 依据对远程计时攻击的评估把 DyPrIs 推上生产；2026 年学术界提出「远程计时即服务」（Remote-Timer-as-a-Service，arXiv:2608.17043）重新测量了攻击者可借助第三方服务降低远程计时噪声的程度，Cloudflare 随即发布复盘文章检视现有防线的成色——攻防两边都在更新，没有「已修复」。对照第 11 章的浏览器：Chrome 无法没收高精度时钟（Web 兼容性包袱），只能走站点隔离 + 计时量化（clamp 到百微秒级）+ 引擎内屏障的另一条路；Workers 能把计时器从 API 面上整个拿掉，因为它是绿地平台。**能定义 API 面，就是进程内沙箱最大的结构性红利。**
+
+## 12.3 能力边界：能跑什么，不能跑什么
+
+边界由机制直接推导，不需要背清单：
+
+**适合**——短生命周期 JS/TS、请求级 API 胶水（鉴权、改写响应、A/B 路由、边缘渲染）、WebAssembly 计算单元、事件驱动的存储读写。理由：事件驱动模型与 isolate 的驻留/切换/驱逐机制同构；Web 标准 API 签名天然不表达文件系统/子进程/原始 socket，代码从源头就「无依赖可声明」；纯 JS 的依赖树冷启动时只是反序列化，不需要镜像层。
+
+**不适合**——一切要碰原生代码的负载，以及一切长而重的东西：
+
+- **原生扩展**：Node 的 `.node`（N-API/C++ addon，如图像、密码学加速、数据库驱动）是进程内的原生动态库，与「JS 与引擎之外没有第三方代码」的前提直接冲突，平台也不提供 `dlopen` 类 API。
+- **长 CPU 任务**：平台对单事件 CPU 时间与墙钟设有硬上限（见官方 limits 页），设计前提就是「事件短暂、随时可抢占」；批处理属于第 9、16 章的世界。
+- **系统依赖**：子进程、文件、非 HTTP 协议、任意 Linux 二进制——不是「受限」，是没有。
+
+**JS 生态覆盖率**是这个家族被低估的选型维度，值得单列：npm 的纯 JS 包（同构工具库、框架、厂商 SDK）迁移成本近似为零，兼容层（如 Workers 的 `nodejs_compat`）还补齐了大量 Node 惯用 API 的垫片；但一旦依赖树触到原生 addon——在图像/视频、原生加密、系统调用绑定这几类里并不罕见——覆盖率立刻从「几乎全部」跌到「零」，没有任何中间地带。这是「二值悬崖」型的覆盖率；相比之下 Wasm 家族对「愿意编译到目标格式的 Rust/C/C++」覆盖良好、对「现成的 Linux 二进制」为零（第 13 章），容器/虚拟机家族则是另一种零成本全覆盖。完整对比表放在下一节与附录 A 对齐口径。
+
+## 12.4 动手实验：「隔离但不安全」的三级阶梯
+
+环境：Node.js ≥ 20（本章输出采自 v26，macOS/Linux 均可，无需 root）。三个实验逐级搭建隔离强度：`vm` 上下文 → `worker_threads` 独立 isolate → `--permission` 运行期默认拒绝。
+
+### 12.4.1 vm：上下文隔离是真的，安全是假的
+
+Node 官方文档在 `vm` 模块开篇的原话：**“The `node:vm` module is not a security mechanism. Do not use it to run untrusted code.”** 下面复现为什么——不是背书，是拿到证据。
+
+```js
+// lab1_vm_escape.js —— Node vm 模块:隔离是真的,安全是假的
+'use strict';
+const vm = require('node:vm');
+
+// 主进程里放一个“沙箱不该看到的”机密
+process.env.LAB_SECRET = 'db-password-123456';
+
+// [1] 朴素认知:新上下文里没有 process
+console.log('[1] 沙箱内 typeof process =', vm.runInNewContext('typeof process'));
+
+// [2] 经典逃逸:sandbox 是个宿主 realm 的普通对象字面量
+//     this.constructor → 宿主 realm 的 Object → .constructor → 宿主 Function
+//     Function("return process") 在宿主 realm 编译,作用域链直达 process
+const escaped = vm.runInNewContext(
+  'this.constructor.constructor("return process")().env.LAB_SECRET',
+  { /* 你以为的“空房间” */ });
+console.log('[2] 逃逸后读到的机密 =', escaped);
+
+// [3] 换 null 原型沙箱,这条链断了……
+const nullBox = Object.create(null);
+vm.createContext(nullBox);
+try {
+  vm.runInContext('this.constructor.constructor("return process")()', nullBox);
+  console.log('[3] 仍然逃逸');
+} catch (e) { console.log('[3] 此链被阻断:', e.message); }
+
+// [4] ……但只要任何宿主函数(连一个 console.log)漏进去,门就重新打开
+nullBox.log = console.log; // contextify 后的属性直接成为沙箱全局
+try {
+  const secret = vm.runInContext(
+    'log.constructor.constructor("return process")().env.LAB_SECRET', nullBox);
+  console.log('[4] 经宿主函数逃逸,读到机密 =', secret);
+} catch (e) { console.log('[4] threw:', e.message); }
+```
+
+```bash
+$ node lab1_vm_escape.js
+[1] 沙箱内 typeof process = undefined
+[2] 逃逸后读到的机密 = db-password-123456
+[3] 此链被阻断: process is not defined
+[4] 经宿主函数逃逸,读到机密 = db-password-123456
+```
+
+机制逐条对质：`[1]` 说明上下文确实换掉了全局——沙箱里 `process` 不存在；`[2]` 说明换个门把手就够了——`vm.runInNewContext` 的 sandbox 默认是**宿主 realm 创建的 `{}`**，contextify 只是加了一面镜子，全局属性查找会经由这个对象的原型链走到**宿主 realm** 的 `Object.prototype`，于是 `constructor.constructor(...)` 拿到的 `Function` 在宿主 realm 编译执行，作用域链上 `process` 赫然在目；`[3]` 换 `Object.create(null)` 原型链就断了——注意这只堵住了**这一条**链；`[4]` 把任何宿主函数（示例里只是一个 `console.log`）放进沙箱，realm 边界瞬间重新透明——函数对象自带其出生 realm 的一切。历史上还有更省事的门：旧版 Node 直接把 C++ 内建模块入口 `process.binding()` 挂在对象图上（现已弃用，实验所在的 v26 仍可调用，见 Node 弃用清单 DEP0111）。结论与文档一致：`vm` 给你的是**执行上下文管理**，不是沙箱；逃逸链不需要内存破坏，一条属性查找就够——这比 12.5 的引擎漏洞廉价一万倍。
+
+### 12.4.2 重写：worker_threads + 显式消息边界 + 能力白名单
+
+正确姿势的第一步是承认「不给共享堆，只给消息」；第二步是承认「权限判断放在沙箱外的宿主，而不是求沙箱自律」。
+
+```js
+// lab2_worker_host.js —— 宿主:worker_threads + 显式消息边界 + 出站白名单
+'use strict';
+const path = require('node:path');
+const { Worker } = require('node:worker_threads');
+
+const ALLOWED_HOSTS = new Set(['example.com']);       // 部署时注入的出站白名单
+
+function runUntrusted(code, requestHost) {
+  return new Promise((resolve, reject) => {
+    const w = new Worker(path.join(__dirname, 'lab2_worker_sandbox.js'), {
+      // 堆上限:超限直接终止,防资源耗尽(单位 MB)
+      resourceLimits: { maxOldGenerationSizeMb: 32 },
+      workerData: { code, requestHost },
+      stdout: true, stderr: true,
+    });
+    const timer = setTimeout(() => { w.terminate(); reject(new Error('超时,已强制回收')); }, 2000);
+    w.on('message', (msg) => {
+      if (msg.type === 'fetch') {                     // 沙箱唯一对外能力:经宿主代理取数
+        if (!ALLOWED_HOSTS.has(msg.host)) {
+          w.postMessage({ type: 'fetch-result', error: `出站被拒:${msg.host} 不在白名单` });
+        } else {
+          w.postMessage({ type: 'fetch-result', body: `【模拟】从 ${msg.host} 取回的数据` });
+        }
+        return;
+      }
+      clearTimeout(timer); w.terminate(); resolve(msg);
+    });
+    w.on('error', (e) => { clearTimeout(timer); reject(e); });
+  });
+}
+
+(async () => {
+  // 被托管的“租户代码”:没有 require/fs/net,想出站只能向宿主申请
+  const evil = `const r = await host.fetch('internal-admin.corp'); return r;`;
+  console.log('[A] 恶意域名:', JSON.stringify(await runUntrusted(evil, 'x')));
+  const good = `const r = await host.fetch('example.com'); return r;`;
+  console.log('[B] 白名单域名:', JSON.stringify(await runUntrusted(good, 'x')));
+})();
+```
+
+```js
+// lab2_worker_sandbox.js —— 沙箱侧:独立 V8 isolate,与宿主无共享 JS 堆
+'use strict';
+const { workerData, parentPort } = require('node:worker_threads');
+
+const host = {
+  fetch(hostName) {                                   // 能力句柄:只是一次消息投递
+    return new Promise((resolve) => {
+      parentPort.postMessage({ type: 'fetch', host: hostName });
+      parentPort.once('message', (m) => resolve(m));  // 等宿主代回
+    });
+  },
+};
+
+(async () => {
+  // 租户代码包进严格模式异步函数:作用域里没有 require/process
+  const fn = new Function('host', `"use strict"; return (async () => { ${workerData.code} })();`);
+  try {
+    parentPort.postMessage({ type: 'result', ok: true, result: await fn(host) });
+  } catch (e) {
+    parentPort.postMessage({ type: 'result', ok: false, error: e.message });
+  }
+})();
+```
+
+```bash
+$ node lab2_worker_host.js
+[A] 恶意域名: {"type":"result","ok":true,"result":{"type":"fetch-result","error":"出站被拒:internal-admin.corp 不在白名单"}}
+[B] 白名单域名: {"type":"result","ok":true,"result":{"type":"fetch-result","body":"【模拟】从 example.com 取回的数据"}}
+```
+
+对照 12.1.3：`fetch` 能力就是 bindings 的微缩模型——句柄不透明、裁决在沙箱外、消息协议只有三种类型；`resourceLimits` 与超时对应平台的 CPU/内存硬限；租户代码拿不到任何宿主 realm 的对象，12.4.1 的构造器链无从下手（结构化克隆会克隆**值**，不会把宿主函数带进去）。但保持诚实：Worker 与宿主同进程、同 uid、同 seccomp 域，libuv 与原生层的 bug 依旧共享地址空间——这就是为什么 Node 官方从未宣称 worker_threads 是安全边界，它只是让 vm 那种「一条属性链」的逃逸不再可能。
+
+### 12.4.3 再进一步：运行期默认拒绝
+
+Node 20 引入 `--experimental-permission`（今已转正为 `--permission`），把 Deno 的默认拒绝语义搬进运行时——检查点在 C++/内建模块层，不在 JS 层：
+
+```bash
+$ echo 'TOP-SECRET' > secret.txt
+$ node --permission -e "try{require('node:fs').readFileSync('secret.txt','utf8')}catch(e){console.log('默认拒绝:',e.code,'->',e.resource)}"
+默认拒绝: ERR_ACCESS_DENIED -> /private/tmp/booklab/secret.txt
+$ node --permission --allow-fs-read=$(pwd -P)/secret.txt -e "console.log('白名单文件:', require('node:fs').readFileSync('$(pwd -P)/secret.txt','utf8').trim()); try{require('node:fs').readFileSync('/etc/hosts','utf8')}catch(e){console.log('其余仍拒:',e.code,'->',e.resource)}"
+白名单文件: TOP-SECRET
+其余仍拒: ERR_ACCESS_DENIED -> /etc/hosts
+```
+
+三级阶梯走完：realm 隔离（可逃逸）→ isolate + 消息边界（堵属性链，仍共享进程）→ 运行期权限语义（默认拒绝，挡越权不挡内存破坏）。**真要托管不可信代码，要么换权限语义完备的运行时并在进程外再套 OS 边界，要么直接上 namespace/seccomp/gVisor/MicroVM**——Cloudflare 的托管架构正是「本节的最终形态 + 第 3/4 章外层兜底」的产品化。
+
+## 12.5 案例复盘：CVE-2020-6418——「编译器认为不可能」不等于不可能
+
+| 时间 | 事件 |
+| :--- | :--- |
+| 2017 年（Chrome 60 时代） | 引入缺陷的改动合入 TurboFan（Project Zero 公布的 Bug-Introducing CL） |
+| 2020-02-24 | Chrome 80.0.3987.122 修复；Project Zero 定性为 TurboFan 副作用建模错误（incorrect side-effect modelling） |
+| 2020-02~03 | Google TAG 的 Clément Lecigne 确认**在野利用**：与 Windows 零日、Android n-day 串联，用于钓鱼站点（watering hole）攻击 |
+| 2020-08-05 / 2021-01 | Samuel Groß 与 Sergei Glazunov 先后发布 RCA 与 In-the-Wild 系列分析 |
+
+**根因（机制层）**。TurboFan 做类型推断时，`NodeProperties::InferReceiverMapsUnsafe` 沿副作用链（effect chain）回溯对象出生点，推断它的 Map——V8 的隐藏类（hidden class），决定对象字段布局与数组元素种类（elements kind）。推断结论分两档：「可靠」（运行时必然还是这个 Map）与「不可靠」（曾经是这个 Map，调用方必须插 `CheckMap` 或走 CodeDependencies 复查）。推断规则一路走一路检查节点的 `kNoWrite` 标志：遇到可写副作用的节点就降级为「不可靠」。唯独对 `kJSCreate` 节点——创建对象的操作——处理写岔了：当被推断的对象不是这个 JSCreate 的产物时，循环直接越过它继续走，**忘了降级**。可 `JSCreate` 是有副作用的：构造器或 `Reflect.construct` 的 `new.target`/handler 可以跑任意 JS——比如一个 Proxy 钩子，在编译期无法预见的时机把目标数组的元素种类从 SMI（小整数编码）改成 Double（浮点数组），即一次 Map 转换。于是已生成的机器码拿着过期的 Map 假设继续写元素：按 SMI 的宽度和编码往一个已经变成 Double 布局的堆缓冲区里写——**SMI/Double 类型混淆**。
+
+**利用链**。类型混淆给出 `fakeobj`（让引擎把一个任意数值当作对象指针解引用）；用它在堆上伪造一个 TypedArray 对象，`buffer` 指向攻击者选的地址——任意读写达成；最后一步，覆写一段 **JIT 编译出的 WebAssembly 函数的机器码**为 shellcode。注意这一跳：平台「只允许 JS 和 Wasm」并没有把攻击留在语言沙箱里——引擎把 Wasm 编译成真正的本机代码，而那段本机代码就在同进程、同地址空间里，是现成的 RWX 落点。
+
+**修复与纵深**。补丁把 JSCreate 的推断按规则降级（JSCreate 早被正确标注了副作用，是**消费推断结果的代码**给它开了后门）。Project Zero 在 RCA 里点出两件让防御者睡不着的事：其一，这类 JIT 副作用 bug 通常**不产生可观察的运行时错误**，通用模糊测试很难撞见，该漏洞更可能出自对安全关键函数的人工审计；其二，副作用建模类缺陷「在所有主流引擎中都曾被发现和利用」——这是一个 bug 类，不是孤例。此后 Chromium 的应对是结构性的：堆内指针破坏圈进 V8 堆沙箱（V8 Sandbox）、JIT/Wasm 代码页用 MPK/PKU 管理读写权限、隔间化编译流水线——全部是第 11 章的主责，此处只需记住一句：这些加固是在**补进程内模型的债**。
+
+**对进程内沙箱的四条启示**：
+
+1. **引擎 bug 即逃逸**。对 isolate 型沙箱，JIT 编译器的正确性就是内核的级别；TCB 不是「V8 的核心解释器」，是「V8 的全部优化假设」。
+2. **逻辑 bug 不崩溃，fuzzer 失明**。类型推断错误只在「恰好按错的假设算下去」时显形，这决定了引擎类漏洞的供给曲线比内存安全语言更陡——密度型平台必须假设漏洞持续存在（12.2.1 的补丁间隙竞速因此是刚需而非锦上添花）。
+3. **exploit 链的最后一段总是机器码页**。现代 V8 利用几乎都经 `fakeobj` → 伪造 TypedArray → 改写 JIT 代码页这条公路；Wasm 为它多铺了一条车道（第 13 章从格式一侧再看这个问题）。
+4. **发布流水线是安全控制**。CVE-2020-6418 被在野利用时，它已在受支持版本修复——没打补丁的终端就是靶子。对 Workers 这类平台，「24 小时内全机器换 runtime」与「装 seccomp」同级。
+
+## 架构权衡与选型建议
+
+口径与附录 A 对齐，按本章主线补三列：
+
+| 维度 | 进程内 Isolate（workerd/Deno） | WebAssembly（Wasmtime 等） | 容器/加固容器 | gVisor | MicroVM |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| 隔离边界 | 引擎内存域（语言运行时） | 线性内存 + 边界检查 + 能力导入 | 共享内核（策略受限） | 用户态内核 | 硬件虚拟化 + 独立内核 |
+| 冷启动 | 亚毫秒—毫秒（快照+热驻留） | 微秒—毫秒 | 50–300 ms | ~100 ms | 100–250 ms（快照恢复更低） |
+| 单租户内存 | MB 级，单进程数千租户 | 极低 | MB 级 | 10–30 MB | 5–20 MB |
+| 任意 Linux 二进制 | 否（JS/TS/Wasm） | 否（需编译到 Wasm） | 是 | 高兼容 | 是 |
+| **JS 生态覆盖率** | 纯 JS ≈100%（含兼容层）；**原生 addon = 0**，悬崖式 | 纯 JS 无关；JS 引擎本身可编译为 Wasm 间接跑 | 100%（含原生 addon） | 近 100% | 100% |
+| **单引擎漏洞的爆炸半径** | 全进程全部租户 | 单实例（边界由格式性质给出） | 全节点（共享内核） | Sentry 内全租户 | 单 VM |
+| **可抢占/动态迁移** | 极强：isolate 随时驱逐/迁进程/迁机 | 强：实例可序列化 | 中 | 中 | 弱（迁移重） |
+| 典型场景 | 边缘函数、请求级 API 胶水、插件热路径 | 插件/MCP 工具、零权限函数组合 | 内部微服务、CI | 无 KVM 的多租户 K8s | 不可信代码默认层 |
+
+结论：
+
+- **用**：负载是纯 JS/TS、生命周期以毫秒计、租户密度是核心成本、且你能像 Cloudflare 一样把「API 减法 + 能力注入 + 外层 OS 兜底」三件套做全。三件套缺一件就不算这套架构，只是「碰巧没人攻击的共享进程」。
+- **不用**：代码要碰原生扩展或任意二进制；单任务 CPU 以分钟计；安全评审不肯接受「V8 的 TCB + 24 小时补丁竞速」这个假设；以及——最常见的错误——只是想「比容器轻一点」却拿它当多租户安全边界。
+- 面向 Agent 负载：LLM 生成代码的默认层仍是 MicroVM/gVisor（第 17 章决策树）；isolate 家族的用武之地是 Agent 工具面里那层「高频、轻、纯 JS」的胶水执行，或以 Wasm 形态与下一站汇合。
+
+## 本章小结
+
+- isolate 隔离的是堆、GC 与代码空间，不是虚拟地址空间：它是内存隔离域，不是安全边界——这是本章一切安全推理的公理。
+- 亚毫秒冷启动靠快照、字节码缓存、热驻留与请求级上下文切换四根支柱；换来的密度（单进程数千租户、约百倍于容器的启动速度、10 倍级的进程隔离开销差）是这台机器的全部商业理由。
+- 权限层是另一半设计：Workers 用「无 API 即无访问」+ bindings 能力注入 + supervisor/代理进程 + 启动后即焊死的 namespace/seccomp；Deno 用默认拒绝 + 权限描述符 + 嵌入层检查。两者都是主线二（Ambient → Capability）的机制例证。
+- 共享地址空间欠两笔账：引擎漏洞（爆炸半径 = 全进程，补丁间隙竞速是唯一解）与 Spectre（没收本地时钟、级联减速、DyPrIs 动态迁移、天级重排）。Lab 与案例从两端夹击同一命题：`vm` 的一条属性链能逃逸，TurboFan 的一个建模错误也能逃逸——**引擎 bug 即逃逸**。
+- 下一章预告：既然进程内模型的安全终究要押注引擎正确性，能不能把「信任对象」从庞大的引擎换成一份**可静态验证的字节码格式**？第 13 章进入 WebAssembly——线性内存与护栏页、结构化控制流带来的先天 CFI、Fuel 计量与 WASI 的能力导入，看看「格式即沙箱」的赌注能走多远。
+
+## 延伸阅读
+
+- Samuel Groß & Sergei Glazunov，*CVE-2020-6418: Chrome incorrect side-effect modelling issue in Turbofan leading to type confusions*，Project Zero，2020-08。一个 JIT 逻辑漏洞的完整因果链与在野利用路径，读「推断可靠/不可靠」的契约如何被违反。
+- Sergei Glazunov，*In-the-Wild Series: Chrome Exploits*，Project Zero，2021-01。本案例的实战语境：与 Windows/Android 漏洞的串联方式与攻击场景。
+- Samuel Groß，*Exploiting Logic Bugs in JavaScript JIT Engines*，Phrack #24，2019。JIT 逻辑漏洞利用方法论的权威综述，理解为何类型混淆是引擎逃逸的「万能钥匙」。
+- Kenton Varda，*Mitigating Spectre and Other Security Threats: The Cloudflare Workers Security Model*，Cloudflare Blog，2020。两层沙箱、能力 RPC、级联减速的第一手设计陈述；官方文档「Security model」页是其文档化版本。
+- Cloudflare × TU Graz，*Dynamic Process Isolation*（2021）与 *A revisit of remote Spectre attacks on Cloudflare Workers*（2026）。前者是性能计数器检测与动态进程隔离上线记，后者是对远程计时攻击的再测量——攻防均未结束的活教材。
+- 浏览器引擎侧的对照：*A year with Spectre*（v8.dev/blog/spectre）与 arXiv:1902.05178。读引擎能做什么、做不到什么。
+- Cloudflare Workers 文档 *How Workers works* 与 *Security model* 页。isolate 生命周期、驱逐条件、cordon、supervisor、补丁间隙的当前口径。
+- Deno 文档 *Security and permissions* 与 Node.js 文档 *vm* 模块警告节。两代运行时对「默认拒绝」与「什么不是安全机制」的表述。
+- workerd 源码仓库（`github.com/cloudflare/workerd`）。读 `src/workerd/` 下的 Cap'n Proto 接口定义，能力注入不是比喻，是 `.capnp` 文件。
