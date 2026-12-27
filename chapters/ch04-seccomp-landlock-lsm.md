@@ -432,14 +432,14 @@ int main(void)
 
 ```mermaid
 flowchart TD
-    A["沙箱进程发起 syscall"] --> B{"seccomp 拦截点（系统调用入口）<br/>可见：nr / arch / args 原始寄存器"}
-    B -->|"ERRNO / KILL"| X["调用未进内核：-EPERM 或进程终止"]
-    B -->|"USER_NOTIF"| M["用户态监控进程<br/>（须防 TOCTOU：检查即代办 + fd 注入）"]
-    B -->|"ALLOW / LOG"| C["进入系统调用实现路径"]
-    C --> D{"LSM 钩子（语义决策点）<br/>Landlock 检查：解析后的 inode / 本地端口<br/>AppArmor/SELinux/KRSI 检查：标签与系统策略"}
-    D -->|"拒绝"| Y["-EACCES / -EPERM<br/>io_uring 折叠的 openat/connect 同走此门"]
-    D -->|"允许"| E["VFS / 网络栈 / 驱动<br/>真实资源访问"]
-    M -.->|"pidfd_getfd / NOTIF_ADDFD<br/>注入能力句柄（fd）"| A
+    A["沙箱进程<br/>发起 syscall"] --> B{"seccomp拦截点<br/>（系统调用入<br/>口）<br/>可见：<br/>nr/arch/args<br/>原始寄存器"}
+    B -->|"ERRNO / KILL"| X["调用未进内核：<br/>-EPERM 或<br/>进程终止"]
+    B -->|"USER_NOTIF"| M["用户态监控进程<br/>（须防 TOCTOU<br/>检查即代办 +<br/>fd 注入）"]
+    B -->|"ALLOW / LOG"| C["进入系统调用<br/>实现路径"]
+    C --> D{"LSM 钩子<br/>（语义决策点<br/>）<br/>Landlock检查<br/>：<br/>解析后的inode<br/>/本地端口<br/>AppArmor/<br/>SELinux/KRSI<br/>检查：<br/>标签与系统策<br/>略"}
+    D -->|"拒绝"| Y["-EACCES/-EPERM<br/>io_uring 折叠<br/>openat/connect<br/>同走此门"]
+    D -->|"允许"| E["VFS /<br/>网络栈 / 驱动<br/>真实资源访问"]
+    M -.->|pidfd_getfd/<br/>NOTIF_ADDFD<br/>注入能力句柄<br/>（fd）| A
 ```
 
 | 维度 | seccomp-bpf | Landlock |

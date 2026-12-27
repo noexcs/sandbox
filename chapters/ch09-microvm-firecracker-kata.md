@@ -67,28 +67,28 @@ seccomp 过滤器则由 Firecracker 进程自己在启动时按线程角色加�
 
 ```mermaid
 flowchart TB
-    subgraph guest["microVM（客户机）"]
+    subgraph guest["microVM 客户机"]
         WK["不可信工作负载"] --> GK["独立客户机内核"]
     end
-    subgraph fc["Firecracker 进程<br/>（jailer 已加固）"]
-        API["API 线程<br/>Unix socket REST"]
-        VMMT["VMM 线程<br/>epoll + virtio-mmio<br/>串口 / i8042"]
+    subgraph fc["Firecracker<br/>进程<br/>（jailer<br/>已加固）"]
+        API["API 线程<br/>Unix socket<br/>REST"]
+        VMMT["VMM 线程<br/>epoll +<br/>virtio-mmio<br/>串口 / i8042"]
         VC["vCPU 线程 × N<br/>阻塞在 KVM_RUN"]
     end
-    subgraph jail["jailer 约束（进程级）"]
-        C1["pivot_root + chroot<br/>文件监狱"] ~~~ C2["cgroup v1/v2<br/>资源隔离"]
+    subgraph jail["jailer 约束<br/>（进程级）"]
+        C1["pivot_root +<br/>chroot<br/>文件监狱"] ~~~ C2["cgroup v1/v2<br/>资源隔离"]
         C2 ~~~ C3["setuid/setgid<br/>降权"]
         C3 ~~~ C4["setrlimit<br/>资源上限"]
         C4 ~~~ C5["seccomp 白名单<br/>约二十余个调用"]
     end
-    HK["宿主机内核：KVM<br/>/dev/kvm"]
-    WK -.->|"系统调用只触及客户机内核"| GK
-    GK ==>|"VM-Exit（硬件边界）"| VC
+    HK["宿主机内核：<br/>KVM<br/>/dev/kvm"]
+    WK -.->|"系统调用<br/>只触及<br/>客户机内核"| GK
+    GK ==>|"VM-Exit<br/>（硬件边界）"| VC
     VC --- VMMT
     API --- VMMT
     fc --- jail
     VMMT -->|"virtio 后端<br/>内核文件/TAP"| HK
-    VC -->|"ioctl(2)<br/>仅 30 个 KVM 调用"| HK
+    VC -->|"ioctl(2)，仅<br/>30 个 KVM 调用"| HK
 ```
 
 ### 9.1.4 Snapshot API：把「恢复」也做成极简

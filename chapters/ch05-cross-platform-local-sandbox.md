@@ -162,19 +162,19 @@ Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一�
 
 ```mermaid
 flowchart TD
-    U["用户终端 / IDE"] --> A["本地 Agent 主进程<br/>持 TCC 授权"]
+    U["用户终端 / IDE"] --> A["本地 Agent<br/>主进程<br/>持 TCC 授权"]
     A -->|"生成 SBPL"| H["sandbox-exec<br/>子进程"]
     subgraph SB["Seatbelt 沙箱"]
         H --> B["不可信构建脚本<br/>npm ci / make"]
     end
-    B -->|"syscall"| MAC["TrustedBSD MAC<br/>vnode/ipc/signal"]
+    B -->|"syscall"| MAC["TrustedBSD MAC<br/>vnode/ipc/<br/>signal"]
     MAC -->|"deny → EPERM"| K["XNU 内核"]
     MAC -.->|"违规裁决"| SD["sandboxd"]
     MAC -.->|"违规日志"| LOG["统一日志<br/>Sandbox deny"]
     A -.->|"TCC 判定"| TCC["tccd"]
-    TCC -.->|"桌面/稿/钥匙串"| K
-    EXT["Endpoint Security<br/>系统扩展"] -.->|"ES 事件"| K
-    VZ["强隔离兜底<br/>Virtualization.framework<br/>vfkit"]
+    TCC -.->|"桌面/稿/<br/>钥匙串"| K
+    EXT["Endpoint<br/>Security<br/>系统扩展"] -.->|"ES 事件"| K
+    VZ["强隔离兜底<br/>Virtualization.<br/>framework<br/>vfkit"]
     A -.->|"迁入 Guest"| VZ
     VZ -.->|"vsock/utun"| K
     TCC ~~~ VZ
@@ -364,12 +364,12 @@ pub trait Backend {
 
 ```mermaid
 flowchart TD
-    S["SandboxSpec<br/>workspace/deny_read<br/>network/limits"] --> P{"能力探测<br/>capabilities()"}
-    P -->|"Linux：userns+Landlock"| L["bwrap 参数拼装<br/>cgroup 限额<br/>seccomp FD"]
-    P -->|"macOS：sandbox-exec"| M["动态生成 SBPL<br/>deny regex<br/>network 收口"]
-    P -->|"Windows：AppContainer"| W["受限令牌 + IL<br/>AppContainer ACL<br/>Job Object"]
-    P -->|"探测失败"| X["Fallback::FailClosed<br/>拒绝执行<br/>不可信命令"]
-    L --> R["LaunchPlan<br/>argv + env<br/>profile/ACL 副作用"]
+    S["SandboxSpec<br/>workspace/<br/>deny_read<br/>network/limits"] --> P{"能力探测<br/>capabilities()"}
+    P -->|Linux：<br/>userns+Landlock| L["bwrap 参数拼装<br/>cgroup 限额<br/>seccomp FD"]
+    P -->|macOS：<br/>sandbox-exec| M["动态生成 SBPL<br/>deny regex<br/>network 收口"]
+    P -->|Windows：<br/>AppContainer| W["受限令牌 + IL<br/>AppContainer<br/>ACL<br/>Job Object"]
+    P -->|"探测失败"| X["Fallback::<br/>FailClosed<br/>拒绝执行<br/>不可信命令"]
+    L --> R["LaunchPlan<br/>argv + env<br/>profile/ACL<br/>副作用"]
     M --> R
     W --> R
     R --> PR["进程拉起<br/>代理端点<br/>reap 句柄"]

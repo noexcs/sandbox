@@ -56,12 +56,12 @@ MicroVM 沙箱要在客户机（Guest）里读写宿主机（Host）准备的目
 ```mermaid
 flowchart TD
   subgraph Guest["Guest 虚拟机"]
-    P["应用 read()/write()"]
-    GK["Guest virtiofs 内核"]
-    PDAX["/dev/dax0.0 DAX<br/>设备页映射"]
+    P["应用<br/>read()/write()"]
+    GK["Guest<br/>virtiofs 内核"]
+    PDAX["/dev/dax0.0<br/>DAX<br/>设备页映射"]
   end
   subgraph Host["Host 宿主机"]
-    VMM["VMM (virtiofsd /<br/>DAX window)"]
+    VMM["VMM<br/>(virtiofsd /<br/>DAX window)"]
     HFUSE["宿主机 FUSE /<br/>底层文件系统"]
     SHM["共享内存窗口<br/>(DAX)"]
   end

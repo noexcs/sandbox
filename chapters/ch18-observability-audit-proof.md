@@ -201,14 +201,14 @@ sudo auditctl -b 8192        # backlog 上限；打满时内核在 dmesg 里丢�
 
 ```mermaid
 flowchart TD
-  subgraph G["沙箱内部（不可信域）"]
+  subgraph G["沙箱内部<br/>（不可信域）"]
     P["沙箱进程 /<br/>工具执行体"]
-    IN["沙箱内探针<br/>LD_PRELOAD / Sidecar"]
+    IN["沙箱内探针<br/>LD_PRELOAD /<br/>Sidecar"]
   end
-  subgraph H["宿主机 + 控制面（信任域）"]
-    K["内核 eBPF/LSM<br/>fork/exec/open/connect"]
+  subgraph H["宿主机<br/>+ 控制面<br/>（信任域）"]
+    K["内核 eBPF/LSM<br/>fork/exec/<br/>open/connect"]
     PR["出站代理日志<br/>SNI/URL/字节数<br/>拒绝原因"]
-    CT["控制面 API 日志<br/>sandbox.start<br/>exec/工具调用"]
+    CT["控制面 API<br/>日志<br/>sandbox.start<br/>exec/工具调用"]
     CO["采集器：<br/>赋时戳/脱敏<br/>编号 seq"]
     DE["规则引擎<br/>+ 熔断状态机"]
     CH["哈希链<br/>+ Merkle 封印"]
@@ -216,13 +216,13 @@ flowchart TD
   P -->|"自报事件<br/>可省略可伪造"| IN
   IN -.->|"仅作提示<br/>不入证据链"| CO
   P ==>|"特权边界<br/>沙箱无权卸载"| K
-  P ==>|"网络路径在沙箱之外"| PR
+  P ==>|"网络路径<br/>在沙箱之外"| PR
   CT --> CO
   K --> CO
   PR --> CO
   CO --> DE
   CO --> CH
-  DE -->|"限速 · 冻结 · 销毁"| P
+  DE -->|"限速 ·<br/>冻结 ·<br/>销毁"| P
 ```
 
 ### 18.1.5 时钟与顺序：谁的时间戳才算数

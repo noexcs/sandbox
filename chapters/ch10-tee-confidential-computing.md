@@ -128,28 +128,28 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 
 ```mermaid
 flowchart TD
-    subgraph CVM["客户机私有内存（TEE 边界内）"]
-        K["模型权重（明文）"]
-        DRV["GPU 驱动<br/>+ SPDM 会话密钥"]
-        RTMR["RTMR / 度量寄存器"]
+    subgraph CVM["客户机私有内存<br/>（TEE 边界内）"]
+        K["模型权重<br/>（明文）"]
+        DRV["GPU 驱动<br/>+ SPDM<br/>会话密钥"]
+        RTMR["RTMR /<br/>度量寄存器"]
     end
-    subgraph SHARED["宿主机可见共享内存"]
-        BB["加密跳板缓冲区<br/>密文 + virtqueue 环"]
+    subgraph SHARED["宿主机可见<br/>共享内存"]
+        BB["加密跳板缓冲区<br/>密文 +<br/>virtqueue 环"]
     end
-    subgraph GPU["H100（GPU 安全边界内）"]
-        SEC["GPU 安全逻辑<br/>度量 + 设备证书"]
-        VRAM["HBM 显存（明文）"]
+    subgraph GPU["H100（GPU<br/>安全边界内）"]
+        SEC["GPU 安全逻辑<br/>度量 +<br/>设备证书"]
+        VRAM["HBM 显存<br/>（明文）"]
     end
-    HOST["宿主机 root / VMM<br/>（假定攻击者）"]
-    VER["验证方 + 策略引擎<br/>RIM/证书链/TCB"]
+    HOST["宿主机 root /<br/>VMM<br/>（假定攻击者）"]
+    VER["验证方 +<br/>策略引擎<br/>RIM/证书链/TCB"]
 
-    K -->|「驱动加密后再出边界」| BB
-    BB -->|「DMA + PCIe IDE」| SEC
+    K -->|驱动加密后再<br/>出边界| BB
+    BB -->|DMA+PCIeIDE| SEC
     SEC -->|「入卡解密」| VRAM
-    DRV -.->|「SPDM 双向认证」| SEC
-    SEC -.->|「设备度量报告」| RTMR
-    RTMR -.->|「签名报告 + 证据」| VER
-    VER -.->|「验证通过才释放密钥」| DRV
+    DRV -.->|SPDM双向认证| SEC
+    SEC -.->|设备度量报告| RTMR
+    RTMR -.->|签名报告+证据| VER
+    VER -.->|验证通过才释<br/>放密钥| DRV
     HOST -.->|「看得见密文/DMA<br/>看不到明文权重」| BB
 ```
 

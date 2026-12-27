@@ -112,16 +112,16 @@ veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可�
 
 ```mermaid
 flowchart TD
-  ETH0["eth0（沙箱 ns 内端）"]
-  subgraph HOST["宿主机网络命名空间"]
+  ETH0["eth0<br/>（沙箱 ns<br/>内端）"]
+  subgraph HOST["宿主机网络<br/>命名空间"]
     ETH0 ---|"内核内直接入队<br/>不经任何'线'"| VE["veth 主机端"]
-    VE --> BR["Linux Bridge / OVS"]
-    BR --> NF["nftables / iptables<br/>默认拒绝 + 端口白名单"]
+    VE --> BR["Linux Bridge<br/>/ OVS"]
+    BR --> NF["nftables /<br/>iptables<br/>默认拒绝 +<br/>端口白名单"]
     VE -.->|"XDP：最早点<br/>仅能丢弃"| X["XDP_DROP<br/>DDoS/恶意 IP"]
     VE -->|"TC clsact<br/>eBPF + L3/L4"| TC["tc eBPF<br/>Cilium bpf_lxc"]
-    NF -->|"仅放行 :53"| DNS["DNS 白名单解析器"]
-    NF -->|"仅放行 8080/443"| PX["出口代理 / MITM"]
-    NF -->|"其余 DROP<br/>含 169.254.169.254"| KILL["丢弃"]
+    NF -->|"仅放行 :53"| DNS["DNS 白名单<br/>解析器"]
+    NF -->|"仅放行 8080/443"| PX["出口代理<br/>/ MITM"]
+    NF -->|其余 DROP<br/>含<br/>169.254.169.254| KILL["丢弃"]
     PX --> WAN["外部 API"]
     DNS --> WAN
     DNS ~~~ PX ~~~ KILL ~~~ X ~~~ TC

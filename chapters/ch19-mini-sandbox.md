@@ -157,8 +157,8 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 ```mermaid
 flowchart TD
   P["policy.yaml<br/>声明式策略"] --> V["策略校验器<br/>路径/重叠/上限"]
-  V --> M1["模块一<br/>进程隔离器<br/>clone3+pivot_root"]
-  V --> M2["模块二<br/>Landlock+seccomp"]
+  V --> M1["模块一<br/>进程隔离器<br/>clone3+<br/>pivot_root"]
+  V --> M2["模块二<br/>Landlock+<br/>seccomp"]
   V --> M3["模块三<br/>凭据代理"]
   V --> M4["模块四<br/>审计+回收"]
   M1 --> SBX["沙箱内<br/>不可信代码"]
@@ -166,11 +166,14 @@ flowchart TD
   SBX -->|"egress"| M3
   SBX -->|"/proc / cgroup"| M4
   M4 --> AU["audit.jsonl<br/>执行收据"]
-  V --> DRV{"SandboxDriver<br/>后端分派"}
+```
+
+```mermaid
+flowchart LR
+  V["策略校验器"] --> DRV{"SandboxDriver<br/>后端分派"}
   DRV --> B1["process"]
   DRV --> B2["firecracker"]
   DRV --> B3["wasmtime"]
-  B1 ~~~ B2 ~~~ B3
 ```
 
 ## 19.2 核心引擎：四模块实现

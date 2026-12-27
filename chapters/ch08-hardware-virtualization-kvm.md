@@ -50,7 +50,7 @@ AMD-V 的对应物：VMCB + 两张拦截位图（MSRPM、IOPM）+ ASID（给 TLB
 ```mermaid
 flowchart TD
     A["GVA<br/>Guest 虚拟地址"] -->|"Guest 页表<br/>CR3 指向"| B["GPA<br/>Guest 物理地址"]
-    B -->|"第二阶段：EPT/NPT<br/>或影子页表"| C["HPA<br/>宿主机物理地址"]
+    B -->|第二阶段：<br/>EPT/NPT<br/>或影子页表| C["HPA<br/>宿主机物理地址"]
     C --> D[("DRAM")]
 ```
 
@@ -146,19 +146,19 @@ QEMU 是 2003 年起历经二十余年、数百万行级别的 C 代码，支持
 
 ```mermaid
 flowchart TD
-    subgraph 组件层["rust-vmm 组件层"]
+    subgraph 组件层["rust-vmm<br/>组件层"]
         M["vm-memory<br/>Guest 内存抽象"] ~~~ K["kvm-ioctls<br/>kvm-bindings<br/>KVM API 封装"]
-        K ~~~ V["virtio-queue<br/>virtqueue 状态机"]
+        K ~~~ V["virtio-queue<br/>virtqueue<br/>状态机"]
         V ~~~ VD["virtio-device<br/>设备抽象层"]
         VD ~~~ VH["vhost<br/>vhost-user/net"]
-        VH ~~~ LL["linux-loader<br/>bzImage/ELF 装载"]
+        VH ~~~ LL["linux-loader<br/>bzImage/ELF<br/>装载"]
         LL ~~~ AC["acpi_tables<br/>固件表生成"]
         AC ~~~ SU["vmm-sys-util<br/>eventfd/epoll"]
         SU ~~~ EM["event-manager<br/>事件循环"]
     end
     subgraph VMM 层["各自演化的 VMM"]
-        DB["Dragonball<br/>Kata 内置沙箱"] ~~~ FC["Firecracker<br/>极简 MMIO 设备集"]
-        FC ~~~ CH["Cloud Hypervisor<br/>PCI/热插拔/VFIO"]
+        DB["Dragonball<br/>Kata 内置沙箱"] ~~~ FC["Firecracker<br/>极简 MMIO<br/>设备集"]
+        FC ~~~ CH["Cloud<br/>Hypervisor<br/>PCI/热插拔/<br/>VFIO"]
         CH ~~~ CR["crosvm<br/>进程级设备沙箱"]
     end
     FC --> K

@@ -76,26 +76,26 @@ MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键�
 
 ```mermaid
 flowchart TB
-  subgraph B["Browser 进程（Broker，特权）"]
-    POL["策略判定<br/>权限/同源/下载/路径"]
+  subgraph B["Browser 进程<br/>（Broker，<br/>特权）"]
+    POL["策略判定<br/>权限/同源/<br/>下载/路径"]
     UI["窗口与标签页<br/>扩展宿主机"]
-    BRK["mojo Broker<br/>句柄与共享内存分发"]
+    BRK["mojo Broker<br/>句柄与共享<br/>内存分发"]
     POL ~~~ BRK ~~~ UI
   end
-  subgraph Z["zygote（Linux）"]
+  subgraph Z["zygote<br/>（Linux）"]
     ZY["预加载库快照<br/>fork 出 Target<br/>每进程省数 MB"]
   end
-  subgraph R1["Renderer #1（site A）"]
+  subgraph R1["Renderer #1<br/>（site A）"]
     V8A["V8 + Blink"]
-    SBX["Target 沙箱<br/>seccomp BPF / Seatbelt<br/>受限令牌"]
+    SBX["Target 沙箱<br/>seccomp BPF /<br/>Seatbelt<br/>受限令牌"]
     V8A ~~~ SBX
   end
-  subgraph R2["Renderer #2（site B）"]
+  subgraph R2["Renderer #2<br/>（site B）"]
     V8B["V8 + Blink"]
   end
-  subgraph O["其它低特权 Target"]
+  subgraph O["其它低特权<br/>Target"]
     GPU["GPU 进程"]
-    NETS["Network Service"]
+    NETS["Network<br/>Service"]
     UTY["Utility：<br/>音频/解码/字体"]
     GPU ~~~ NETS ~~~ UTY
   end
@@ -170,11 +170,11 @@ interface URLLoaderFactory {
 
 ```mermaid
 flowchart TD
-  G1["护栏区 32 GiB<br/>PROT_NONE 未映射"] --> CAGE["指针压缩笼 4 GiB<br/>Tagged 堆对象<br/>基址 r14 / x28"]
-  CAGE --> BS["backing store<br/>ArrayBuffer / ExternalString<br/>SandboxedPointer 40bit"]
-  BS --> G2["护栏区 32 GiB<br/>PROT_NONE 未映射"]
-  TPT["沙箱外 TrustedCage<br/>TrustedSpace 代码/字节码<br/>外加四张间接表"]
-  CAGE -.->|"只能存 32 bit 句柄"| TPT
+  G1["护栏区 32 GiB<br/>PROT_NONE<br/>未映射"] --> CAGE["指针压缩笼<br/>4 GiB<br/>Tagged 堆对象<br/>基址 r14 / x28"]
+  CAGE --> BS["backing store<br/>ArrayBuffer /<br/>ExternalString<br/>40 位沙箱指针"]
+  BS --> G2["护栏区 32 GiB<br/>PROT_NONE<br/>未映射"]
+  TPT["沙箱外<br/>TrustedCage<br/>TrustedSpace<br/>代码/字节码"]
+  CAGE -.->|只能存32bit句<br/>柄| TPT
 ```
 
 图 11-2 里这道墙的安全性来自三条算术性质，而不是运行时分支：
@@ -215,22 +215,28 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-  CTRL["Agent 控制端<br/>模型 + 工具编排"]
-  subgraph VM["一次性 MicroVM / 容器"]
-    subgraph BR["Chromium（三道墙）"]
-      BB["Browser 进程（Broker）"]
-      RR["Renderer ×N<br/>seccomp BPF / Seatbelt"]
-    end
+  CTRL["Agent 控制端<br/>模型 +<br/>工具编排"]
+  subgraph VM["一次性 MicroVM<br/>/ 容器"]
     CDP["CDP :9222<br/>仅沙箱内可达"]
+  end
+  CTRL -->|"认证反向通道<br/>令牌 + mTLS"| CDP
+```
+
+```mermaid
+flowchart TD
+  subgraph VM["一次性 MicroVM<br/>/ 容器"]
+    subgraph BR["Chromium<br/>（三道墙）"]
+      BB["Browser 进程<br/>（Broker）"]
+      RR["Renderer ×N<br/>seccomp BPF /<br/>Seatbelt"]
+    end
     PX["出站代理<br/>域名 allowlist<br/>私网拒绝"]
     TMP["一次性<br/>user-data-dir"]
+    BB --> RR
+    TMP -.-> BR
+    RR -->|"HTTP(S)"| PX
   end
   NET["公网"]
-  BAD["IMDS / 内网服务"]
-  CTRL -->|"认证反向通道<br/>令牌 + mTLS"| CDP
-  BB --> RR
-  TMP -.-> BR
-  RR -->|"HTTP(S)"| PX
+  BAD["IMDS /<br/>内网服务"]
   PX -->|"白名单内"| NET
   PX -.->|"默认拒绝"| BAD
 ```

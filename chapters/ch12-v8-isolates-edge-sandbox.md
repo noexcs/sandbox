@@ -71,22 +71,22 @@ deno run --allow-read --deny-read=/etc/shadow tool.ts
 
 ```mermaid
 flowchart TB
-    subgraph HOST["宿主机（第 3/4 章原语兜底）"]
-        subgraph SANDBOX["运行时沙箱进程（启动后、加载 isolate 前 lockdown）"]
+    subgraph HOST["宿主机<br/>（第 3/4 章<br/>原语兜底）"]
+        subgraph SANDBOX["运行时沙箱进程<br/>（启动后、加载<br/>isolate 前<br/>lockdown）"]
             direction LR
-            L2["namespaces + seccomp(2)<br/>空文件系统 · 无网络<br/>仅 UNIX 域套接字"]
-            I1["隔离堆 #1（租户 A）<br/>env.bindings = 能力句柄"]
-            I2["隔离堆 #2（租户 B）"]
-            I3["隔离堆 #3（可疑租户→<br/>可被动态迁出）"]
+            L2["namespaces +<br/>seccomp(2)<br/>空 fs · 无网络<br/>仅 UNIX 套接字"]
+            I1["隔离堆 #1<br/>（租户 A）<br/>env.bindings<br/>= 能力句柄"]
+            I2["隔离堆 #2<br/>（租户 B）"]
+            I3["隔离堆 #3<br/>（可疑租户→<br/>可被动态迁出）"]
             L2 --- I1
             L2 --- I2
             L2 --- I3
         end
-        SUP["supervisor 进程<br/>按密钥供码 · 永不见 TLS 私钥"]
-        EGP["出站代理<br/>默认拒绝 · 防 SSRF"]
-        INP["入站代理<br/>TLS 终结 · 路由分派"]
-        SANDBOX -- "Cap'n Proto RPC（能力对象）" --> SUP
-        SANDBOX -- "HTTP/1.1 over UDS" --> EGP
+        SUP["supervisor<br/>按密钥供码 ·<br/>永不见<br/>TLS 私钥"]
+        EGP["出站代理<br/>默认拒绝 ·<br/>防 SSRF"]
+        INP["入站代理<br/>TLS 终结 ·<br/>路由分派"]
+        SANDBOX -- "Cap'n Proto<br/>RPC<br/>（能力对象）" --> SUP
+        SANDBOX -- "HTTP/1.1<br/>over UDS" --> EGP
         INP -- "事件投递" --> SANDBOX
     end
 ```

@@ -69,23 +69,23 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 
 ```mermaid
 flowchart TB
-  subgraph sandbox["gVisor 沙箱实例（每个进程各自被 seccomp 过滤器包裹）"]
-    app["应用线程（stub，独立地址空间）"]
-    sentry["Sentry：用户态内核<br/>syscall 表 + VFS + 内存管理"]
-    netd["netstack<br/>（默认在 Sentry 内，可选独立进程 netsimd）"]
-    gofer["Gofer：文件代理<br/>LISAFS/9P 服务端"]
+  subgraph sandbox["gVisor 沙箱<br/>实例，每进程<br/>各被 seccomp<br/>过滤器包裹"]
+    app["应用线程<br/>（stub，独立<br/>地址空间）"]
+    sentry["Sentry：<br/>用户态内核<br/>syscall 表 +<br/>VFS + 内存管理"]
+    netd["netstack<br/>（默认 Sentry<br/>内，可独立为<br/>netsimd）"]
+    gofer["Gofer：<br/>文件代理<br/>LISAFS/9P<br/>服务端"]
   end
-  runsc["runsc：OCI 运行时入口<br/>create / start / checkpoint"]
-  hostfs["宿主机内核：文件系统"]
-  hostnet["宿主机内核：veth / TAP 设备"]
-  nvidia["宿主机内核：NVIDIA KMD<br/>（仅 nvproxy 场景）"]
+  runsc["runsc：<br/>OCI 运行时入口<br/>create/start<br/>checkpoint"]
+  hostfs["宿主机内核：<br/>文件系统"]
+  hostnet["宿主机内核：<br/>veth / TAP<br/>设备"]
+  nvidia["宿主机内核：<br/>NVIDIA KMD<br/>（仅 nvproxy<br/>场景）"]
   runsc -->|"创建并监管"| sandbox
-  app -->|"syscall 被平台层截获<br/>永不进入宿主机内核"| sentry
-  sentry -->|"LISAFS/9P RPC；directfs 下预捐赠挂载点 FD"| gofer
-  gofer -->|"openat(2) 等少量宿主机调用"| hostfs
+  app -->|"syscall<br/>被平台层截获<br/>永不进入<br/>宿主机内核"| sentry
+  sentry -->|"LISAFS/9P RPC<br/>directfs 下<br/>预捐赠挂载点 FD"| gofer
+  gofer -->|"openat(2) 等<br/>少量宿主机调用"| hostfs
   sentry <-->|"裸以太网帧"| netd
-  netd -->|"预开设备 fd 上的读写"| hostnet
-  sentry -->|"按驱动版本白名单的 ioctl(2)"| nvidia
+  netd -->|"预开设备 fd<br/>上的读写"| hostnet
+  sentry -->|"按驱动版本<br/>白名单的<br/>ioctl(2)"| nvidia
 ```
 
 注意图中两条「出境」通道都刻意保持了最小语义：文件路径解析永远发生在 Gofer 一侧，宿主机内核看不到沙箱的目录名；网络上宿主机内核只会看到某条 veth 上「出现了帧」，它的 TCP/IP 栈、netfilter、conntrack 对沙箱内部的连接一无所知——不是被过滤了，而是这些连接从来就不存在于宿主机的概念里。

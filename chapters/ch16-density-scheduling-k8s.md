@@ -261,9 +261,9 @@ KSM 自 Linux 2.6.32 进入主线，工作方式是：应用用 `madvise(2)` 打
 stateDiagram-v2
     state "Running 运行中" as R
     state "Idle 空闲确认" as I
-    state "Snapshotting 冻结中" as S
-    state "Dormant 休眠中，只剩快照与路由记录" as D
-    state "Restoring 恢复中" as P
+    state "Snapshotting<br/>冻结中" as S
+    state "Dormant休眠中<br/>，<br/>只剩快照与路<br/>由记录" as D
+    state "Restoring恢复<br/>中" as P
     state "Reaped 彻底回收" as X
     R --> I: 空闲判定，CPU 与 IO 增量加会话活动
     I --> S: 暂停 vCPU，写脏页差分

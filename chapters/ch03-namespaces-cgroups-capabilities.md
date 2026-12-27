@@ -89,14 +89,14 @@ struct nsproxy {
 
 ```mermaid
 flowchart TD
-    A["服务进程启动<br/>（例如 CRI shim 要接管已存在的 netns）"] --> B["open('/proc/12345/ns/net', O_RDONLY)"]
-    B --> C["得到命名空间文件描述符 fd"]
-    C --> D["setns(fd, CLONE_NEWNET)"]
-    D --> E{"内核校验：调用者是否在<br/>目标 netns 属主 userns 中持有 CAP_SYS_ADMIN？"}
-    E -- 否 --> F["返回 EINVAL / EPERM，加入失败"]
-    E -- 是 --> G["当前 task 的 nsproxy->net<br/>改为指向目标网络命名空间"]
-    G --> H["exec 业务进程<br/>与宿主机上的 pause 容器共享同一套网卡/端口/路由"]
-    H --> I["后续 socket/bind/listen 全部落在共享 netns 内"]
+    A["服务进程启动<br/>（例如 CRI<br/>shim 接管已有<br/>netns）"] --> B["open(<br/>'/proc/12345/<br/>ns/net',<br/>O_RDONLY)"]
+    B --> C["得到命名空间<br/>文件描述符 fd"]
+    C --> D["setns(fd,<br/>CLONE_NEWNET)"]
+    D --> E{"内核校验：<br/>调用者是否在<br/>目标netns属主<br/>userns中持有<br/>CAP_SYS_ADMIN<br/>？"}
+    E -- 否 --> F["返回 EINVAL /<br/>EPERM，<br/>加入失败"]
+    E -- 是 --> G["当前 task 的<br/>nsproxy->net<br/>改为指向目标<br/>网络命名空间"]
+    G --> H["exec 业务进程<br/>与宿主机 pause<br/>容器共享<br/>网卡/端口/路由"]
+    H --> I["后续 socket<br/>bind/listen<br/>全部落在共享<br/>netns 内"]
 ```
 
 ### 3.1.4 User Namespace：Rootless 的引擎，也是攻击面的放大器
@@ -358,12 +358,12 @@ P'(bounding)    =  P(bounding)        # execve 不改变 Bounding，只能经 pr
 
 ```mermaid
 flowchart TD
-    P0["execve 前<br/>Permitted/Effective<br/>Inheritable/Bounding/Ambient"] --> EX["execve(F)"]
-    F0["文件 F 的能力位<br/>F_permitted / F_inheritable<br/>F_effective（文件无 bounding 集）"] --> EX
-    EX --> R1["P'perm =<br/>(P_inh∩F_inh)∪<br/>(F_perm∩P_bset)"]
+    P0["Permitted/<br/>Effective/<br/>Inheritable/<br/>Bounding/<br/>Ambient"] --> EX["execve(F)"]
+    F0["F_permitted<br/>F_inheritable<br/>F_effective<br/>无 bounding 集"] --> EX
+    EX --> R1["P'perm =<br/>(P_inh∩F_inh)∪<br/>(F_perm∩<br/>P_bset)"]
     EX --> R2["P'inh =<br/>P_inheritable"]
-    EX --> R3["P'eff = P'perm<br/>若 F 置 exec 位<br/>否则清空"]
-    EX --> R4["P'bset = P_bset<br/>（execve 不变，<br/>只能经 prctl 收窄）"]
+    EX --> R3["P'eff =<br/>P'perm 若 F<br/>置 exec 位<br/>否则清空"]
+    EX --> R4["P'bset =<br/>P_bset<br/>execve 不变<br/>仅 prctl 收窄"]
     R1 --> P1["execve 后进程"]
     R2 --> P1
     R3 --> P1

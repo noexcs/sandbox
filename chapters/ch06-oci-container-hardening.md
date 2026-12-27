@@ -181,11 +181,11 @@ $ ps -eo pid,ppid,args | grep -E 'containerd|sleep 3600'
 ```mermaid
 sequenceDiagram
     autonumber
-    participant CL as "客户端（docker CLI / kubelet）"
-    participant CD as "dockerd / containerd"
-    participant SH as "containerd-shim-runc-v2"
-    participant RC as "runc create/start"
-    participant IN as "runc init（未来的容器 PID 1）"
+    participant CL as "客户端<br/>（dockerCLI/<br/>kubelet）"
+    participant CD as "dockerd/<br/>containerd"
+    participant SH as "containerd-<br/>shim-runc-v2"
+    participant RC as "runccreate/<br/>start"
+    participant IN as "runc init<br/>（未来的容器<br/>PID1）"
     participant KE as "宿主机内核"
     CL->>CD: CreateContainer(request)
     CD->>SH: exec shim（bundle=config.json + rootfs），shim 被 PID 1 收养
@@ -576,20 +576,20 @@ podman run --rm \
 
 ```mermaid
 flowchart TD
-    A["runc 泄漏宿主机<br/>/sys/fs/cgroup fd"] --> B["fd 随 fork 进 init<br/>O_CLOEXEC 不生效"]
-    B --> C["容器可解析<br/>/proc/self/fd/N<br/>magic link"]
-    C --> D1["攻击 1：cwd 设为<br/>/proc/self/fd/7"]
-    C --> D2["攻击 2：exec --cwd<br/>换成符号链接"]
-    C --> D3["攻击 3：args =<br/>/proc/self/fd/7/<br/>../../../bin/bash"]
-    D1 --> E["chdir 后 cwd 落在<br/>宿主机 mount ns"]
+    A["runc 泄漏<br/>宿主机<br/>/sys/fs/cgroup<br/>fd"] --> B["fd 随 fork<br/>进 init<br/>O_CLOEXEC<br/>不生效"]
+    B --> C["容器可解析<br/>/proc/self/<br/>fd/N<br/>magic link"]
+    C --> D1["攻击 1：<br/>cwd 设为<br/>/proc/self/<br/>fd/7"]
+    C --> D2["攻击 2：<br/>exec --cwd<br/>换成符号链接"]
+    C --> D3["攻击 3：args =<br/>/proc/self/<br/>fd/7/../../../<br/>bin/bash"]
+    D1 --> E["chdir 后<br/>cwd 落在<br/>宿主机 mount<br/>ns"]
     D2 --> E
-    E --> F["宿主机文件系统可见<br/>→ 逃逸"]
-    D3 --> G["execve 宿主机二进制<br/>/proc/pid/exe 覆写<br/>（CVE-2019-5736）"]
+    E --> F["宿主机<br/>文件系统可见<br/>→ 逃逸"]
+    D3 --> G["execve 宿主机<br/>二进制覆写<br/>/proc/pid/exe<br/>CVE-2019-5736"]
     G --> F
-    F -.被拦截.-> X1["修复 1：chdir 后<br/>Getwd() 不返回 ENOENT"]
-    F -.被拦截.-> X2["修复 2：execve 前<br/>UnsafeCloseFrom(...)"]
-    F -.被拦截.-> X3["修复 3：补掉<br/>/sys/fs/cgroup 泄漏"]
-    F -.被拦截.-> X4["修复 4：非 stdio fd<br/>统一 O_CLOEXEC"]
+    F -.被拦截.-> X1["修复 1：<br/>chdir 后<br/>Getwd() 不返回<br/>ENOENT"]
+    F -.被拦截.-> X2["修复 2：<br/>execve 前<br/>UnsafeCloseFrom"]
+    F -.被拦截.-> X3["修复 3：补掉<br/>/sys/fs/cgroup<br/>泄漏"]
+    F -.被拦截.-> X4["修复 4：<br/>非 stdio fd<br/>统一 O_CLOEXEC"]
     X1 ~~~ X2 ~~~ X3 ~~~ X4
 ```
 

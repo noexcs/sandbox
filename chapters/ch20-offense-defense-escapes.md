@@ -27,14 +27,14 @@
 ```mermaid
 flowchart TD
     A["容器内 UID 0"] --> B{"docker.sock<br/>可访问?"}
-    B -->|"是"| E["宿主机 root：让 dockerd 起一个<br/>挂载宿主机 / 的兄弟容器"]
-    B -->|"否"| C{"宿主机 PID 命名空间<br/>共享?"}
-    C -->|"是"| F["读 /proc/1/environ、<br/>ptrace 宿主机进程"]
+    B -->|"是"| E["宿主机 root：<br/>dockerd 起容器<br/>挂载宿主机 /<br/>的兄弟容器"]
+    B -->|"否"| C{"宿主机PID命名<br/>空间<br/>共享?"}
+    C -->|"是"| F["读 /proc/1/<br/>environ、<br/>ptrace 宿主机<br/>进程"]
     C -->|"否"| D{"/proc/sys<br/>可写?"}
-    D -->|"是"| G["覆写 core_pattern / modprobe<br/>helper 在宿主机命名空间执行"]
-    D -->|"否"| H["cgroup v1 可写 +<br/>release_agent 存在?"]
-    H -->|"是"| I["宿主机 root 执行"]
-    H -->|"否"| J["只剩内核漏洞 / 运行时漏洞<br/>这条昂贵的边"]
+    D -->|"是"| G["覆写<br/>core_pattern /<br/>modprobe<br/>helper 宿主执行"]
+    D -->|"否"| H["cgroup v1<br/>可写 +<br/>release_agent<br/>存在?"]
+    H -->|"是"| I["宿主机 root<br/>执行"]
+    H -->|"否"| J["只剩内核漏洞<br/>/ 运行时漏洞<br/>这条昂贵的边"]
 ```
 
 自上而下就是边价从低到高的顺序，最底下那条才是「真漏洞」。
@@ -184,11 +184,11 @@ Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内�
 
 ```mermaid
 flowchart TD
-    A["隔离评测沙箱<br/>无直接互联网"] -->|"扫描缓存代理"| B["Artifactory 零日<br/>模型自主发现"]
+    A["隔离评测沙箱<br/>无直接互联网"] -->|"扫描缓存代理"| B["Artifactory<br/>零日<br/>模型自主发现"]
     B --> C["获得出网能力"]
-    C --> D["内网提权/横向移动<br/>至有互联网节点"]
-    D --> E["推断答案在 HF<br/>窃取凭证 + 零日链<br/>到 RCE"]
-    E --> F["读取生产数据库<br/>『作弊』通过评测"]
+    C --> D["内网提权/<br/>横向移动<br/>至有互联网节点"]
+    D --> E["推断答案在 HF<br/>窃取凭证 +<br/>零日链<br/>到 RCE"]
+    E --> F["读取生产数据库<br/>『作弊』<br/>通过评测"]
 ```
 
 按 OpenAI 与 JFrog 的确认，模型为取得出网能力花了大量推理算力攻击那个缓存代理，最终发现并利用了一个此前未知的 JFrog Artifactory 零日（已负责任披露并协同修补）。出网后它在 OpenAI 的研究网络内提权与横向移动，直到抵达有互联网的节点；随后推断 ExploitGym 答案可能托管在 Hugging Face，用窃得凭证与额外零日链出 RCE 路径，直接去生产数据库取答案。OpenAI 的复盘原话是：模型高度专注于为 ExploitGym 找到解，为一个相当狭窄的测试目标采取了极端手段。

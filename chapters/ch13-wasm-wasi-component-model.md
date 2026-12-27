@@ -39,15 +39,15 @@ Wasm 的安全保证不是「我们加了很多检查」，而是**指令集设�
 
 ```mermaid
 flowchart TD
-  subgraph RES["预留 4 GiB 区间 (mmap PROT_NONE)"]
-    LM["线性内存实际长度<br/>mprotect RW<br/>按页增长"]
+  subgraph RES["预留 4 GiB<br/>区间 (mmap<br/>PROT_NONE)"]
+    LM["线性内存<br/>实际长度<br/>mprotect RW<br/>按页增长"]
     GP["护栏页<br/>(PROT_NONE)"]
     LM --> GP
   end
-  BASE["base + (u32 偏移)"] --> LM
-  BASE -. "越界偏移落进护栏页" .-> GP
+  BASE["base +<br/>(u32 偏移)"] --> LM
+  BASE -. "越界偏移落进<br/>护栏页" .-> GP
   GP -- "SIGSEGV" --> H["引擎信号处理器<br/>查 PC 范围表<br/>→ Wasm Trap"]
-  H --> SAFE["安全 unwinding 回宿主机<br/>不触碰区间外内存"]
+  H --> SAFE["安全 unwinding<br/>回宿主机<br/>不触碰区间<br/>外内存"]
 ```
 
 需要点破的失效模式：护栏页的成立依赖「偏移是 32 位、区间预留 ≥ 4 GiB」这一前提。Wasm 64 位内存提案（Memory64）下偏移可达 64 位，无法再靠一段预留兜底，编译器必须退回**逐次显式边界检查**——这条保证不是无条件免费，版本演进要盯住。

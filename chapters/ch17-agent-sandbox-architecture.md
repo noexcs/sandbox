@@ -98,17 +98,17 @@
 
 ```mermaid
 sequenceDiagram
-    participant O as "编排器（沙箱外）"
-    participant A as "Agent A · 取数（沙箱 A）"
-    participant D as "数据集挂载（只读）"
-    participant B as "Agent B · 建模（沙箱 B）"
-    O->>D: "打开数据集，限定范围 R"
-    D-->>A: "签发只读句柄 h：限目录 / 限行数 / TTL 30min"
-    A->>O: "返回 h + 结果摘要（不回传底层凭证）"
-    O->>O: "h' = attenuate(h, R' ⊂ R)：只可衰减，不可扩大"
-    O->>B: "把 h' 作为唯一数据入口交给 B"
-    B->>D: "凭 h' 读取子集 R'"
-    D-->>B: "数据（每次读取独立审计，归因到 B）"
+    participant O as "编排器<br/>（沙箱外）"
+    participant A as "AgentA·取数<br/>（沙箱 A）"
+    participant D as "数据集挂载<br/>（只读）"
+    participant B as "AgentB·建模<br/>（沙箱 B）"
+    O->>D: "打开数据集，<br/>限定范围 R"
+    D-->>A: "签发只读句柄h<br/>：<br/>限目录/限行数<br/>/TTL30min"
+    A->>O: "返回h+结果摘<br/>要<br/>（不回传底层<br/>凭证）"
+    O->>O: "h'attenuate(h<br/>R'⊂R)：<br/>只可衰减，<br/>不可扩大"
+    O->>B: "把h'作为唯一<br/>数据入口交给B"
+    B->>D: "凭h'读取子集<br/>R'"
+    D-->>B: "数据（每次读取<br/>独立审计，<br/>归因到 B）"
 ```
 
 关键约定三条，都来自第 1 章的能力安全结论：**句柄不可扩大**（只能衰减——TTL 改短、范围收窄；扩大请求必须由编排器与用户策略重新授权）；**句柄不是凭证**（B 拿不到对象存储密钥，只拿到受限引用，可以是预签名 URL、文件描述符或带衰减链的 macaroon）；**句柄呈现是显式的**（B 的沙箱配置里能看到自己持有哪些句柄，因此可审计）。扇出场景（同一数据集开八个 Agent 并行）让每个 Agent 从同一个只读快照克隆出**自己的可写覆盖层**：读共享、写私有，既最省内存又最易归因。
@@ -131,22 +131,22 @@ sequenceDiagram
 
 ```mermaid
 flowchart TD
-    START["一段代码即将被执行"] --> Q0{"执行在开发者<br/>本机？"}
-    Q0 -->|"是：本机"| OSPRIM["OS 进程原语<br/>bwrap / Seatbelt / MXC<br/>+ 沙箱外出口代理"]
-    Q0 -->|"否：平台"| Q1{"可编译到 Wasm<br/>且 I/O 可显式声明？"}
+    START["一段代码<br/>即将被执行"] --> Q0{"执行在开发者<br/>本机？"}
+    Q0 -->|"是：本机"| OSPRIM["OS 进程原语<br/>bwrap/Seatbelt<br/>/ MXC + 沙箱外<br/>出口代理"]
+    Q0 -->|"否：平台"| Q1{"可编译到 Wasm<br/>且I/O可显式声<br/>明？"}
     OSPRIM ~~~ Q1
-    Q1 -->|是| WASM["Wasm + WASI<br/>线性内存 + 护栏页<br/>预打开目录"]
-    Q1 -->|否| Q2{"需完整 Linux<br/>任意二进制/子进程？"}
-    Q2 -->|"否：单语言"| ISO["进程内 Isolate<br/>V8 / Dynamic Worker"]
-    Q2 -->|是| Q3{"租户敌意度高？<br/>模型即兴或外部代码"}
+    Q1 -->|是| WASM["Wasm + WASI<br/>线性内存 +<br/>护栏页<br/>预打开目录"]
+    Q1 -->|否| Q2{"需完整 Linux<br/>任意二进制/子<br/>进程？"}
+    Q2 -->|"否：单语言"| ISO["进程内 Isolate<br/>V8 /<br/>Dynamic Worker"]
+    Q2 -->|是| Q3{"租户敌意度高<br/>？<br/>模型即兴或外<br/>部代码"}
     Q3 -->|"中低：已审"| CONT["加固容器<br/>Rootless<br/>+ 完整加固清单"]
     Q3 -->|高| Q4{"/dev/kvm 可用？"}
-    Q4 -->|是| MVM["MicroVM<br/>Firecracker / CH"]
-    Q4 -->|"否：常态"| GV["gVisor runsc<br/>Systrap 不依赖 KVM"]
+    Q4 -->|是| MVM["MicroVM<br/>Firecracker /<br/>CH"]
+    Q4 -->|"否：常态"| GV["gVisor runsc<br/>Systrap<br/>不依赖 KVM"]
     MVM --> Q5{"需要 GPU<br/>或设备透传？"}
     GV --> Q5
     MVM ~~~ GV
-    Q5 -->|"是：无透传"| SW["Cloud Hypervisor /<br/>Kata + VFIO<br/>或 gVisor nvproxy"]
+    Q5 -->|"是：无透传"| SW["Cloud<br/>Hypervisor /<br/>Kata + VFIO<br/>gVisor nvproxy"]
     Q5 -->|否| DONE["补网络与凭证层<br/>补遥测与熔断"]
     SW --> DONE
 ```
@@ -174,20 +174,20 @@ flowchart TD
 
 ```mermaid
 flowchart TB
-    subgraph NET["网络与凭证层（与计算层解耦，跨层复用）"]
-        PX["出口代理：默认拒绝 + SNI/Host 域名白名单<br/>+ 占位符令牌注入真实凭证"]
+    subgraph NET["网络与凭证层<br/>（与计算层解耦<br/>跨层复用）"]
+        PX["出口代理：<br/>默认拒绝 + SNI<br/>/Host 白名单<br/>占位符→真凭证"]
     end
-    subgraph L1["编排层 · 半可信（Agent 主循环 / 模型调用 / 状态机）"]
-        ORCH["加固容器：Rootless + seccomp + Landlock<br/>持有用户可见凭证与授权决策"]
+    subgraph L1["编排层·半可信<br/>（Agent 主循环<br/>/ 模型调用 /<br/>状态机）"]
+        ORCH["Rootless 容器<br/>seccomp +<br/>Landlock<br/>凭证+授权决策"]
     end
-    subgraph L2["工具层 · 不可信第三方"]
-        TOOL["每工具一实例：Wasm/WASI 优先<br/>否则 bwrap / 加固容器 + 最小环境"]
+    subgraph L2["工具层 ·<br/>不可信第三方"]
+        TOOL["每工具一实例：<br/>Wasm/WASI 优先<br/>bwrap/加固容器<br/>+ 最小环境"]
     end
-    subgraph L3["代码执行层 · 敌意（模型即兴生成）"]
-        VM["MicroVM 暖池 + 模板快照恢复<br/>无凭证、无宿主机卷、无出站直连"]
+    subgraph L3["代码执行层 ·<br/>敌意（模型<br/>即兴生成）"]
+        VM["MicroVM 暖池<br/>+ 模板快照恢复<br/>无凭证/无卷<br/>无出站直连"]
     end
-    ORCH -->|"能力句柄（只读数据 / 限域工具调用）"| TOOL
-    ORCH -->|"任务描述 + 凭证占位符"| VM
+    ORCH -->|能力句柄<br/>（只读数据/限<br/>域工具调用）| TOOL
+    ORCH -->|任务描述+凭证<br/>占位符| VM
     ORCH --> PX
     TOOL --> PX
     VM --> PX

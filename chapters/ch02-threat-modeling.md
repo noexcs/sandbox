@@ -70,26 +70,26 @@ Agent 时代新增的风险多数不在「逃逸」那栏，而在「仿冒 / �
 
 ```mermaid
 flowchart TD
-    U["不可信代码 / 被注入的 Agent 指令"] --> L1
-    subgraph L1["L1 数据与凭证层"]
-      D1["环境变量与配置文件"]
-      D2["IMDS 169.254.169.254"]
-      D3["内网服务与 API Token"]
+    U["不可信代码 /<br/>被注入的<br/>Agent 指令"] --> L1
+    subgraph L1["L1 数据与<br/>凭证层"]
+      D1["环境变量与<br/>配置文件"]
+      D2["IMDS<br/>169.254.169.254"]
+      D3["内网服务与<br/>API Token"]
     end
-    subgraph L2["L2 运行时与用户态层"]
-      C1["runc / containerd 等运行时"]
-      C2["解释器与 JIT 编译器"]
-      C3["依赖树 node_modules"]
+    subgraph L2["L2 运行时<br/>与用户态层"]
+      C1["runc /<br/>containerd 等<br/>运行时"]
+      C2["解释器与<br/>JIT 编译器"]
+      C3["依赖树<br/>node_modules"]
     end
-    subgraph L3["L3 虚拟化与内核层"]
-      B1["系统调用表 数百条目"]
-      B2["ioctl 与 io_uring 多路复用面"]
-      B3["VMM 设备模型与 KVM"]
+    subgraph L3["L3 虚拟化<br/>与内核层"]
+      B1["系统调用表<br/>数百条目"]
+      B2["ioctl 与<br/>io_uring<br/>多路复用面"]
+      B3["VMM 设备模型<br/>与 KVM"]
     end
-    subgraph L4["L4 硬件与微架构层"]
-      A1["缓存与推测执行侧信道"]
+    subgraph L4["L4 硬件与<br/>微架构层"]
+      A1["缓存与推测<br/>执行侧信道"]
       A2["DRAM Rowhammer"]
-      A3["DMA 设备与 IOMMU"]
+      A3["DMA 设备<br/>与 IOMMU"]
     end
     L1 --> L2 --> L3 --> L4
 ```
@@ -215,14 +215,14 @@ mkdir -p /tmp/d && cd /tmp/d && for i in $(seq 1 2000000); do : > "$i"; done  # 
 
 ```mermaid
 flowchart TD
-    ATK["攻击者：<br/>恶意依赖或注入内容"] --> EG["出站零信任代理<br/>默认拒绝 + 白名单<br/>禁链路本地段"]
-    EG --> APP["MicroVM 内<br/>不可信代码与 Agent"]
-    APP --> GK["Guest 内核：<br/>租户与内核的边界"]
-    GK --> VMMD["VMM 设备模型：<br/>最小 VirtIO 设备集"]
-    VMMD --> JAIL["jailer：chroot<br/>能力清零 cgroup<br/>setsid"]
+    ATK["攻击者：<br/>恶意依赖或<br/>注入内容"] --> EG["出站零信任代理<br/>默认拒绝 +<br/>白名单<br/>禁链路本地段"]
+    EG --> APP["MicroVM 内<br/>不可信代码与<br/>Agent"]
+    APP --> GK["Guest 内核：<br/>租户与内核<br/>的边界"]
+    GK --> VMMD["VMM 设备模型：<br/>最小 VirtIO<br/>设备集"]
+    VMMD --> JAIL["jailer：chroot<br/>能力清零<br/>cgroup<br/>setsid"]
     JAIL --> SEC["线程级 seccomp<br/>仅放行 VMM<br/>真正需要的调用"]
-    SEC --> HOSTK["宿主机内核 + KVM<br/>（最终边界）"]
-    HOSTK --> SCOPE["半径终点：<br/>单实例内存与配额<br/>邻居不受影响"]
+    SEC --> HOSTK["宿主机内核<br/>+ KVM<br/>（最终边界）"]
+    HOSTK --> SCOPE["半径终点：<br/>单实例内存<br/>与配额<br/>邻居不受影响"]
 ```
 
 读法是把这条链当**逃逸成本预算表**：要造成跨租户影响，攻击者必须**串联**攻破内容判断、出站策略、Guest 内核、VMM 设备模型、jailer、seccomp 白名单，最后在宿主机内核上再找一个 0-day。每一环单独看都可能失败，但同时失败的概率乘积才是真实安全性——「假设任一单层会被攻破」不是悲观主义，是算术。
