@@ -176,6 +176,10 @@
   display: block;
   margin: auto;
 }
+/* 宽图保持原始 100% 尺寸横向滚动时，flex 居中会让左侧溢出变成滚不到的盲区 */
+.vp-doc .fig.fig-scrollable {
+  align-items: flex-start;
+}
 .vp-doc .fig-missing {
   color: var(--vp-c-text-3);
   font-size: 0.86rem;
