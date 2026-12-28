@@ -70,8 +70,6 @@ def transform_markdown(text: str, stem: str = "") -> str:
 
     # 4. mermaid 围栏 → D2 双主题卡片（diagrams/d2 已绘制者），否则回退旧 <Fig>
     import hashlib
-    import os
-    base_url = os.environ.get("DOCS_BASE", "/").rstrip("/")
     counter = {"i": 0}
 
     def _name_for(src: str) -> str:
@@ -86,8 +84,8 @@ def transform_markdown(text: str, stem: str = "") -> str:
             cap = f"\n  <figcaption>{caption}</figcaption>" if caption else ""
             return (
                 f'\n<figure class="diagram-card">\n'
-                f'  <img class="light-only zoomable" src="{base_url}/diagrams/{name}.light.svg" alt="{alt}" loading="lazy" />\n'
-                f'  <img class="dark-only zoomable" src="{base_url}/diagrams/{name}.dark.svg" alt="{alt}" loading="lazy" />'
+                f'  <img class="light-only zoomable" src="/diagrams/{name}.light.svg" alt="{alt}" loading="lazy" />\n'
+                f'  <img class="dark-only zoomable" src="/diagrams/{name}.dark.svg" alt="{alt}" loading="lazy" />'
                 f"{cap}\n"
                 f"</figure>\n"
             )
