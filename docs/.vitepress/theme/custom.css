@@ -176,9 +176,29 @@
   display: block;
   margin: auto;
 }
-/* 宽图保持原始 100% 尺寸横向滚动时，flex 居中会让左侧溢出变成滚不到的盲区 */
-.vp-doc .fig.fig-scrollable {
+/* 宽图：卡内原始尺寸不缩微，溢出时横向滚动兜底 */
+.vp-doc .fig.fig-wide {
   align-items: flex-start;
+}
+.vp-doc .fig {
+  cursor: zoom-in;
+}
+/* 点击放大：矢量原图居中放大到视口，滚动条可用，ESC/点击关闭 */
+.fig-zoom-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 999;
+  background: rgba(0, 0, 0, 0.82);
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  cursor: zoom-out;
+}
+.fig-zoom-overlay svg {
+  background: #fff;
+  border-radius: 10px;
+  padding: 16px;
+  box-sizing: content-box;
 }
 .vp-doc .fig-missing {
   color: var(--vp-c-text-3);
