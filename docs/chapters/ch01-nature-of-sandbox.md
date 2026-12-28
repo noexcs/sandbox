@@ -88,7 +88,12 @@ Rice 定理（1953）：**任何关于程序所计算函数（而非程序文本
 
 ⑤ 不在「共享宿主机内核多少」这条轴上，而是换了一种边界构造方式：密度与启动最优，兼容性最差。
 
-<Fig name="ch01-nature-of-sandbox-00-4cb2d6c0d9d5" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-00-4cb2d6c0d9d5.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-00-4cb2d6c0d9d5.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 ### 1.2.3 四维权衡模型
 
@@ -172,7 +177,12 @@ Linux 的现状是两者混合且混得别扭：UID/GID 是 ACL 式的；POSIX C
 
 证明（Proof, Provable Execution）回答另一类问题：事后能否令人信服地说出「刚才发生了什么、是谁决定的、这份陈述可信吗」。四个层次：**可记录**——存在来自沙箱外部的轨迹，即宿主机侧 eBPF/LSM 钩子看到的系统调用、出口代理看到的每条请求、控制面记录的每次工具调用（第 18 章主责）；**可回放**——同样输入能否确定性重现（Replay），Wasm 的 Fuel 与纪元中断（Epoch Interruption）、cgroup 配额、快照/恢复（Snapshot/Restore）都在把执行推向确定性（第 9、13 章）；**可验证**——轨迹能否在不信任被记录者的前提下由第三方校验，即哈希链（Hash Chain）、执行收据（Execution Receipt）（第 18 章）与远程证明（Remote Attestation）（第 10 章）；**可形式化**——边界性质本身能否被机器检验，即 seL4、CHERI 与形式化验证（Formal Verification）（第 21 章）。
 
-<Fig name="ch01-nature-of-sandbox-01-ac25a17a8eb3" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-01-ac25a17a8eb3.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-01-ac25a17a8eb3.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 ### 为什么强隔离仍不满足审计与归因
 

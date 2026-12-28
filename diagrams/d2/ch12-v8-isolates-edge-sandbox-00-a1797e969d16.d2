@@ -1,0 +1,20 @@
+# 边缘运行时：单进程多租户 isolate + lockdown
+direction: down
+
+host: 宿主机（原语兜底） {
+  grid-columns: 1
+  inp: 入站代理\nTLS终结
+  sandbox: 运行时沙箱 lockdown·隔离堆×N {
+    grid-columns: 1
+    style.stroke: "#2563EB"
+    style.stroke-dash: 4
+    style.stroke-width: 2
+    l2: namespaces+seccomp\n空fs·无网络
+    i1: 隔离堆·租户A\n能力句柄
+    i2: 隔离堆·租户B→可疑\n可动态迁出
+  }
+  out: supervisor+出站代理\n供码·默认拒绝
+}
+
+inp -> sandbox: 事件投递
+sandbox -> out: Cap'n Proto·UDS

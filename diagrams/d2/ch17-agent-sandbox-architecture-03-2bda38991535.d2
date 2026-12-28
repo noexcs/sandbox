@@ -1,0 +1,35 @@
+# 沙箱选型决策·容器/MicroVM/gVisor 分支
+direction: down
+
+Q3: 租户敌意度高? {
+  shape: diamond
+}
+
+CONT: 加固容器\nRootless+加固
+
+Q4: /dev/kvm 可用? {
+  shape: diamond
+}
+
+MVM: MicroVM\nFirecracker/CH
+
+GV: gVisor\nSystrap
+
+Q5: 需 GPU 透传? {
+  shape: diamond
+}
+
+SW: 软件透传\nKata+VFIO
+
+DONE: 补网络+遥测
+
+Q3 -> CONT: "中低：已审"
+Q3 -> Q4: "高"
+Q4 -> MVM: "是"
+Q4 -> GV: "否：常态"
+MVM -> Q5
+GV -> Q5
+MVM -> GV: { style.stroke-width: 0; style.stroke: transparent }
+Q5 -> SW: "是：无透传"
+Q5 -> DONE: "否"
+SW -> DONE

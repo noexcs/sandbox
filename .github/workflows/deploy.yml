@@ -29,15 +29,17 @@ jobs:
           node-version: 22
           cache: npm
 
+      - name: Install D2 CLI
+        run: curl -fsSL https://d2lang.com/install.sh | sh -s --
+
       - name: Setup Pages
         uses: actions/configure-pages@v5
 
       - name: Install dependencies
         run: npm ci
 
-      - name: Build VitePress book
+      - name: Build diagrams and VitePress book
         env:
-          # 自动读取当前仓库名作为 base 路径；若使用自定义域名请改为 "/"
           DOCS_BASE: /${{ github.event.repository.name }}/
         run: npm run docs:build
 

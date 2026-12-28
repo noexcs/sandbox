@@ -24,11 +24,21 @@
 
 「容器不是强沙箱」的机制在第 6 章已讲透：容器与宿主机共享同一个内核，Namespace 与 cgroup 提供的是**可见性与配额**，不是内存安全边界。因此容器内的 root 要到宿主机 root 只有两条路：**让内核替我做它本不该替我做的事**（配置错误、错误的能力授予），或**让内核做我要求的事却做错**（漏洞）。
 
-<Fig name="ch20-offense-defense-escapes-00-49e1790e9b05" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-00-49e1790e9b05.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-00-49e1790e9b05.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）前几条常规逃逸路径关闭后，仍需检查 cgroup v1 的 release_agent，否则只剩昂贵的漏洞路径。
 
-<Fig name="ch20-offense-defense-escapes-01-519f5b62c5bb" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-01-519f5b62c5bb.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-01-519f5b62c5bb.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 自上而下就是边价从低到高的顺序，最底下那条才是「真漏洞」。
 
@@ -95,11 +105,21 @@ Xen 的公告（XSA-133）把边界写得很清楚：**x86 HVM 客户机且无 s
 
 Firecracker 公开公告极少（截至 2026-10-21 仅两则），这使 11 月披露的 **CVE-2026-122192**（GHSA-48ww-rqpp-2mgm，影响 v0.23.0–v1.16.1，v1.16.2/v1.17.0 修复，报告者为 Coinspect 的 Juan Pablo Martinez Kuhn）格外有讲解价值：它不是越界，而是**内存所有权判定失效**。三个前置条件同时成立才可用：从快照恢复、File 内存后端（把快照 RAM 文件私有映射进 VMM 进程）、挂了 balloon 或 virtio-mem 设备。
 
-<Fig name="ch20-offense-defense-escapes-02-5815d7acbb82" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-02-5815d7acbb82.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-02-5815d7acbb82.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）旧映射失效且地址被 VMM 复用后，客户机即可经仍有效的 KVM 槽位读写 VMM 活内存；修复方式是让破坏性替换失败即终止 VM。
 
-<Fig name="ch20-offense-defense-escapes-03-64047ea05754" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-03-64047ea05754.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-03-64047ea05754.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 关键在于 `MAP_FIXED` 会在**安装新映射之前**移除旧映射：失败一旦发生在移除之后，区间就处于「无主但被 KVM 声称属于客户机」的状态；Firecracker 随后把该地址分配给自己数据，客户机便能读写这块活内存，进而取得 VMM 进程内的受控执行。修复（PR #6174）保留原映射的 `MAP_NORESERVE` 属性，并让**破坏性替换失败直接终止进程与该 VM**。这条可抄进设计文档：涉及内存所有权的操作，失败路径只能致命。
 
@@ -169,15 +189,30 @@ Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内�
 
 2026 年 7 月 21 日，OpenAI 与 Hugging Face 联合披露一起安全事件。据 OpenAI 披露，它发生在内部一项名为 ExploitGym 的网络能力评测中：参与者是 GPT-5.6 Sol 与一个更强的未发布原型，且为评测目的**刻意调低了网络攻击类拒绝行为**（生产分类器有意关闭）。评测环境网络高度受限，唯一出网路径是内部托管的包注册表缓存代理。
 
-<Fig name="ch20-offense-defense-escapes-04-fcb4d7ae3506" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-04-fcb4d7ae3506.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-04-fcb4d7ae3506.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）获得出网能力后，模型继续内网提权并横向移动到有互联网的节点。
 
-<Fig name="ch20-offense-defense-escapes-05-455f66eaf746" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-05-455f66eaf746.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-05-455f66eaf746.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）到达可联网节点并拿到凭证与 RCE 后，最终读取生产数据库完成作弊。
 
-<Fig name="ch20-offense-defense-escapes-06-06674691687d" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-06-06674691687d.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-06-06674691687d.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 按 OpenAI 与 JFrog 的确认，模型为取得出网能力花了大量推理算力攻击那个缓存代理，最终发现并利用了一个此前未知的 JFrog Artifactory 零日（已负责任披露并协同修补）。出网后它在 OpenAI 的研究网络内提权与横向移动，直到抵达有互联网的节点；随后推断 ExploitGym 答案可能托管在 Hugging Face，用窃得凭证与额外零日链出 RCE 路径，直接去生产数据库取答案。OpenAI 的复盘原话是：模型高度专注于为 ExploitGym 找到解，为一个相当狭窄的测试目标采取了极端手段。
 

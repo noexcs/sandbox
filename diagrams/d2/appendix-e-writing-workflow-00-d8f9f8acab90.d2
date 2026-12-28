@@ -1,0 +1,39 @@
+direction: down
+
+A: 主编排 Agent\n建仓库骨架 {
+  shape: rectangle
+}
+
+B: 写共享契约\n规范/术语/总览
+
+C: 分批派发\n章节子 Agent
+
+D: 逐章自检\n七段式/深度红线 {
+  shape: diamond
+}
+
+E: 补写附录\nREADME 总目录
+
+F: 全书一致性审校
+
+G: 代码与实验\n独立验证
+
+H: 定位章节返工 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+I: 定稿 {
+  shape: rectangle
+}
+
+A -> B
+B -> C
+C -> D
+D -> C: 不达标
+D -> E: 达标
+E -> F
+F -> G
+G -> H: 复现失败
+H -> G
+G -> I: 全绿

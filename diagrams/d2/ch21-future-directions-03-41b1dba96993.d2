@@ -1,0 +1,13 @@
+# 伪造 tag 失败 → 陷入 → 仅得崩溃
+direction: down
+
+A: 合法能力\nbase/len/perm/tag=1
+E: 能力违规陷入\n内核收完整现场
+F: 进程终止/隔间重启\n攻击者得崩溃非写原语
+
+E -> F
+A -> E: 伪造/覆写 tag=0 {
+  style.stroke: "#DC2626"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}

@@ -1,0 +1,22 @@
+# 出站过滤：默认拒绝 + 白名单放行
+direction: down
+
+host: 宿主机网络命名空间 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  nf: nftables / iptables\n默认拒绝+端口白名单
+  dns: DNS 白名单解析器
+  px: 出口代理 / MITM
+  kill: 丢弃
+  wan: 外部 API
+}
+
+host.nf -> host.dns: 仅放行 :53
+host.nf -> host.px: 仅放行 8080/443
+host.nf -> host.kill: 其余 DROP\n含 169.254.169.254 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+host.px -> host.wan
+host.dns -> host.wan

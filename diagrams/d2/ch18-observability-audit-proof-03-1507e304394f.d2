@@ -1,0 +1,15 @@
+direction: down
+
+frozen: Frozen
+running: Running
+forensics: Forensics
+destroyed: Destroyed
+end: 结束 {
+  shape: circle
+}
+
+frozen -> running: 误报解冻续跑
+frozen -> forensics: 采集现场
+frozen -> destroyed: 超时降级
+forensics -> destroyed: 证据入链
+destroyed -> end: 回收·签收据

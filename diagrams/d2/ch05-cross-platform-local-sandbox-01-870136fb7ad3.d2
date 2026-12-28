@@ -1,0 +1,26 @@
+# 跨平台能力探测与 Fallback
+direction: down
+
+S: SandboxSpec
+P: 能力探测 {shape: diamond}
+
+L: bwrap 参数拼装
+M: SBPL 动态生成
+W: 受限令牌+IL
+X: FailClosed\n拒绝执行 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+R: LaunchPlan
+PR: 进程拉起\nreap 句柄
+
+S -> P
+P -> L: Linux
+P -> M: macOS
+P -> W: Windows
+P -> X: 探测失败
+L -> R
+M -> R
+W -> R
+R -> PR

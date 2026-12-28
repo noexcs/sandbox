@@ -1,0 +1,18 @@
+# 机密计算远程证明流程（sequence → 分层有向图）
+direction: down
+
+op: 部署方\n镜像构建
+tl: 透明日志\nRekor
+cl: 客户机\nattester
+hw: CPU TEE\nGPU
+kbs: KBS+策略\nRego
+reg: 镜像仓库
+
+op -> tl: 1 写参考度量
+cl -> hw: 2 索取报告
+hw -> cl: 3 签名证据
+cl -> kbs: 4 attest
+kbs -> tl: 5 拉参考值
+kbs -> cl: 6 签EAR
+cl -> reg: 7 换凭据
+reg -> cl: 8 密文镜像

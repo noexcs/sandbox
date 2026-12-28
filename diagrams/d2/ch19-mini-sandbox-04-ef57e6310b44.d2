@@ -1,0 +1,13 @@
+direction: down
+
+start: 开始 {
+  shape: circle
+}
+created: Created
+running: Running
+paused: Paused
+
+start -> created: create()
+created -> running: start()
+running -> paused: pause()
+paused -> running: resume()

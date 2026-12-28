@@ -1,0 +1,20 @@
+# OCI 容器生命周期（sequence → 分层有向图）
+direction: down
+
+CL: 客户端
+CD: dockerd\ncontainerd
+SH: shim
+RC: runc
+IN: runc init\n容器 PID 1
+KE: 宿主机内核
+
+CL -> CD: 1 CreateContainer
+CD -> SH: 2 exec shim
+SH -> RC: 3 fork runc
+RC -> KE: 4 cgroup+pid
+RC -> IN: 5 clone
+IN -> KE: 6 pivot/seccomp/cap
+IN -> RC: 7 sync 就绪
+RC -> IN: 8 释放 sync
+IN -> KE: 9 execve PID 1
+SH -> CD: 10 事件回调

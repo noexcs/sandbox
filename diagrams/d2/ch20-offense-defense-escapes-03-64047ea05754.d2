@@ -1,0 +1,16 @@
+# 地址复用 → 客户机读写 VMM 活内存；修复后终止 VM
+direction: down
+
+mapped: Guest RAM\n映射快照文件 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}
+reuse: 同地址复用为\nVMM 自身数据
+rw: 客户机读写\nVMM 活内存 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+reuse -> rw: 槽位跟踪地址非所有者
+mapped -> mapped: 修复后失败即终止 VM

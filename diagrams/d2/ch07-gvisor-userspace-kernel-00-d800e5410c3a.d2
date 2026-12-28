@@ -1,0 +1,26 @@
+# gVisor 沙箱架构
+direction: down
+
+sandbox: gVisor 沙箱 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  direction: down
+  app: 应用线程
+  sentry: Sentry\n用户态内核
+  netd: netstack
+  gofer: Gofer\n文件代理
+}
+
+runsc: runsc\nOCI 运行时
+hostfs: 宿主机内核\n文件系统
+hostnet: 宿主机内核\nveth/TAP
+nvidia: 宿主机内核\nKMD
+
+runsc -> sandbox: 创建并监管
+sandbox.app -> sandbox.sentry: syscall 截获
+sandbox.sentry -> sandbox.gofer: LISAFS/9P
+sandbox.sentry <-> sandbox.netd: 裸以太网帧
+sandbox.gofer -> hostfs: openat 等
+sandbox.netd -> hostnet: 预开 fd 读写
+sandbox.sentry -> nvidia: ioctl 白名单

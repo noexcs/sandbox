@@ -1,0 +1,34 @@
+# Chromium 进程模型（Broker 特权 + 低特权 Target 沙箱）
+direction: down
+
+br: Browser 进程（Broker·特权） {
+  grid-columns: 2
+  pol: 策略判定\n权限/同源
+  mojo: mojo Broker\n句柄分发
+}
+
+zy: zygote（Linux）\nfork出Target
+
+low: 低特权 Target 进程 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  grid-columns: 3
+  r1: Renderer#1\nsite A
+  r2: Renderer#2\nsite B
+  oth: GPU/Net\nUtility
+}
+
+kern: 操作系统内核
+net: 互联网
+
+br <-> low: Mojo消息
+br.pol -> low.oth: 仅转发白名单
+low.r1 -> kern: 白名单内调用
+low.r1 -> kern: 白名单外→TRAP { style.stroke-dash: 3 }
+low.oth -> net: 出网
+
+zy -> low: fork后装过滤 { style.stroke-dash: 3 }
+br -> zy: { style.stroke-width: 0; style.stroke: transparent }
+low -> kern: { style.stroke-width: 0; style.stroke: transparent }
+kern -> net: { style.stroke-width: 0; style.stroke: transparent }

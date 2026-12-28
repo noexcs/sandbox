@@ -1,0 +1,21 @@
+# virtiofs + DAX 双路径
+direction: down
+
+guest: Guest 虚拟机 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  gk: Guest virtiofs 内核
+  pdax: /dev/dax0.0\nDAX 页映射
+}
+
+host: Host 宿主机 {
+  vmm: VMM\nvirtiofsd / DAX window
+  hfuse: 宿主机 FUSE\n底层文件系统
+  shm: 共享内存窗口 DAX
+}
+
+guest.gk -> host.vmm: FUSE 报文经 virtqueue
+host.vmm -> host.hfuse
+guest.pdax -> host.shm: { style.stroke-dash: 3 }
+host.shm -> host.hfuse: { style.stroke-dash: 3 }

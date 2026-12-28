@@ -1,0 +1,11 @@
+# 生命周期状态机：Running / Paused → Destroyed → 终态
+direction: down
+
+running: Running
+paused: Paused
+destroyed: Destroyed
+end: 终态
+
+running -> destroyed: destroy()/超时熔断
+paused -> destroyed: destroy()
+destroyed -> end

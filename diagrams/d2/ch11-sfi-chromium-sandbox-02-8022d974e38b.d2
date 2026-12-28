@@ -1,0 +1,13 @@
+# 浏览器控制通道：认证反向通道穿入沙箱
+direction: down
+
+ctrl: Agent控制端\n模型+工具编排
+
+vm: 一次性 MicroVM/容器 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  cdp: CDP :9222\n仅沙箱内可达
+}
+
+ctrl -> vm.cdp: 认证反向通道\n令牌+mTLS

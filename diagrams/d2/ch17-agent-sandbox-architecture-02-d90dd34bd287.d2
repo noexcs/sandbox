@@ -1,0 +1,23 @@
+# 沙箱选型决策·Wasm / Isolate 分支
+direction: down
+
+Q1: 可编译 Wasm? {
+  shape: diamond
+}
+
+WASM: Wasm+WASI\n线性内存+护栏
+
+Q2: 需完整 Linux? {
+  shape: diamond
+}
+
+ISO: 进程内 Isolate\nV8/Worker
+
+Q3: 租户敌意度高? {
+  shape: diamond
+}
+
+Q1 -> WASM: "是"
+Q1 -> Q2: "否"
+Q2 -> ISO: "否：单语言"
+Q2 -> Q3: "是"

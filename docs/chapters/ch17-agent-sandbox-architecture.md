@@ -96,7 +96,12 @@
 
 **结论**：每个 Agent 一个沙箱，跨 Agent 的数据交换走显式中介；交换方式不要选「传凭证」，要选**能力句柄（capability handle）委托**。
 
-<Fig name="ch17-agent-sandbox-architecture-00-dff633fe5396" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 关键约定三条，都来自第 1 章的能力安全结论：**句柄不可扩大**（只能衰减——TTL 改短、范围收窄；扩大请求必须由编排器与用户策略重新授权）；**句柄不是凭证**（B 拿不到对象存储密钥，只拿到受限引用，可以是预签名 URL、文件描述符或带衰减链的 macaroon）；**句柄呈现是显式的**（B 的沙箱配置里能看到自己持有哪些句柄，因此可审计）。扇出场景（同一数据集开八个 Agent 并行）让每个 Agent 从同一个只读快照克隆出**自己的可写覆盖层**：读共享、写私有，既最省内存又最易归因。
 
@@ -116,15 +121,30 @@
 
 决策树的顺序本身就是论点：先排除物理上不可行的，再排除能力上不满足的，最后才用信任等级决定「要不要再升一级」。
 
-<Fig name="ch17-agent-sandbox-architecture-01-9a8dd56e143b" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）代码需在平台执行时，先判断能否编译到 Wasm 且显式声明 I/O，再按语言与租户敌意度逐级选择隔离强度。
 
-<Fig name="ch17-agent-sandbox-architecture-02-d90dd34bd287" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）需要完整 Linux ABI 时，按租户敌意度选择容器、MicroVM 或 gVisor，并据此决定是否预留设备透传能力。
 
-<Fig name="ch17-agent-sandbox-architecture-03-2bda38991535" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 两个易用错的出口。`Q0` 不是技术可行性问题，而是**复制环境的成本能否接受**：本地开发机上，工作区、工具链、真机模拟器都在宿主机，搬进 VM 的代价常超过隔离收益（17.5 展开）。`Q2 → ISO` 有隐含前提：同租户内隔离，V8 Isolate 扛不住「任意 JS + Spectre 类侧信道」的双重威胁（第 12 章）。
 
@@ -147,15 +167,30 @@
 
 单一隔离层服务全部负载已被 17.0 否定，正面答案是**在同一个工作流内分层**：编排、工具、代码执行分别选型，网络与凭证独立成第四层：
 
-<Fig name="ch17-agent-sandbox-architecture-04-cae8cdcc4faa" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）同一编排层向代码执行层下发任务描述与凭证占位符时，边界收紧为每任务一个 MicroVM。
 
-<Fig name="ch17-agent-sandbox-architecture-05-c57c14ab1d75" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）三层计算单元都不直连外网，统一经解耦的网络与凭证层出口。
 
-<Fig name="ch17-agent-sandbox-architecture-06-3ced3da6782d" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 | 层 | 职责 | 信任定位 | 每层典型开源栈 | 与相邻层的关键接口 |
 | --- | --- | --- | --- | --- |

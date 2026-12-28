@@ -1,0 +1,11 @@
+# GVA→GPA→HPA→DRAM 两阶段地址翻译
+direction: down
+
+gva: GVA\nGuest 虚拟地址 {shape: rectangle}
+gpa: GPA\nGuest 物理地址 {shape: rectangle}
+hpa: HPA\n宿主机物理地址 {shape: rectangle}
+dram: DRAM {shape: cylinder}
+
+gva -> gpa: CR3 页表
+gpa -> hpa: EPT/NPT
+hpa -> dram

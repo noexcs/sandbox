@@ -199,11 +199,21 @@ sudo auditctl -b 8192        # backlog 上限；打满时内核在 dmesg 里丢�
 - 数据面说没有出站，代理日志却有 2 MB 上传：存在网络路径旁路（额外网络命名空间，或走了 `vsock`）。
 - 差异里有 3 个文件被改，控制面没有任何写类工具调用：工具白名单形同虚设。
 
-<Fig name="ch18-observability-audit-proof-00-3253cf2e30ee" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-00-3253cf2e30ee.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-00-3253cf2e30ee.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）采集器汇合三类事件后，一边写入哈希链，一边送入规则引擎驱动熔断与销毁。
 
-<Fig name="ch18-observability-audit-proof-01-cce94fabdc85" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-01-cce94fabdc85.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-01-cce94fabdc85.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 ### 18.1.5 时钟与顺序：谁的时间戳才算数
 
@@ -285,11 +295,21 @@ Agent 与传统恶意软件的区别：它不是来攻击你的，它是**在合
 
 ### 18.2.3 响应分级与熔断状态机
 
-<Fig name="ch18-observability-audit-proof-02-e87167cb9d82" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-02-e87167cb9d82.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-02-e87167cb9d82.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）进入冻结态后，人工误报判定可解冻续跑，否则转入取证或按超时默认降级销毁。
 
-<Fig name="ch18-observability-audit-proof-03-1507e304394f" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-03-1507e304394f.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-03-1507e304394f.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 分级动作与实现：
 
@@ -432,7 +452,12 @@ hash[n] = SHA256( bytes(hash[n-1]) || canonical_json(event[n]) )
 
 字段各自回答一个不可回避的问题：`image_digest`/`kernel`/`runtime`——跑的是什么、在哪跑；`policy_digest`——当时允许什么（防止事后主张"策略其实是那样"）；`audit_chain_head` + `audit_chain_len`——过程记录是否完整（`collector_drops` 让"没有告警"有量化含义）；`output_digests`——产出了什么；`attestation_ref`——谁担保，`nonce` 防止重放旧证明。结构与 in-toto/SLSA 的 provenance 同构：主体 + 断言 + 签名封装。
 
-<Fig name="ch18-observability-audit-proof-04-252d891ec632" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-04-252d891ec632.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-04-252d891ec632.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 也必须写清收据**不能**证明什么：不证明行为语义正确（公式写错，收据照样成立）；不证明模型没被注入操纵（它只证明工具执行看到的内容）；当签名密钥与日志存储同机同权限时，它甚至不证明日志未被篡改——这正是下一节案例的落点。
 

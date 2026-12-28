@@ -1,0 +1,17 @@
+# 三层汇入网络与凭证层：出口代理
+direction: down
+
+ORCH: 编排层\nRootless 容器
+TOOL: 工具层\nWasm/WASI
+VM: 代码执行层\nMicroVM 暖池
+
+NET: 网络与凭证层 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  PX: 出口代理\n默认拒绝+白名单
+}
+
+ORCH -> NET.PX
+TOOL -> NET.PX
+VM -> NET.PX

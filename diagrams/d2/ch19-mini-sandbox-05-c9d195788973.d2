@@ -1,0 +1,10 @@
+direction: down
+
+running: Running
+paused: Paused
+snapshot: Snapshot
+created: Created
+
+running -> snapshot: snapshot()
+paused -> snapshot: snapshot()
+snapshot -> created: restore()

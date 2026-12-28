@@ -1,0 +1,27 @@
+direction: down
+
+U: 沙箱线程
+
+E: 系统调用入口
+
+S: seccomp 层 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}
+
+F: cBPF 过滤器链
+
+K: syscall 本体
+
+M: 监控进程
+
+U -> E: "1: syscall"
+E -> S: "2: seccomp_data"
+S -> F: "3: 送入 bpf"
+F -> S: "4: RET_*"
+S -> K: "5: ALLOW"
+K -> U: "6: 真实结果"
+S -> U: "ERR/TRAP/KILL"
+S -> M: "NOTIF"
+M -> S: "应答"

@@ -1,0 +1,23 @@
+direction: down
+
+A: ① OS 原语\nns/cgroup/seccomp {
+  shape: rectangle
+}
+
+B: ② 容器\nrunc / crun
+
+C: ③ 用户态内核\ngVisor
+
+D: ④ MicroVM\nFirecracker / Kata
+
+E: ⑤ 语言运行时\nWasm / V8 Isolate
+
+X: 向右：边界更硬\n开销↑ 兼容↓ {
+  style.font-color: "#6B7280"
+}
+
+A -> B
+B -> C
+C -> D
+D -> E: 换边界构造
+E -- X: { style.stroke-dash: 4 }

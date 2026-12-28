@@ -1,0 +1,27 @@
+# 容器逃逸排查决策树（下半）
+direction: down
+
+D: /proc/sys\n可写? {
+  shape: diamond
+}
+H: cgroup v1 可写\nrelease_agent? {
+  shape: diamond
+}
+
+G: 覆写 core_pattern\n宿主执行 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+I: 宿主机 root\n执行 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+J: 仅剩内核漏洞\n这条昂贵边 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+D -> G: 是
+D -> H: 否
+H -> I: 是
+H -> J: 否

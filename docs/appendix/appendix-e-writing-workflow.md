@@ -14,7 +14,12 @@
 
 ## E.2 参考流水线（本书实际采用）
 
-<Fig name="appendix-e-writing-workflow-00-d8f9f8acab90" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/appendix-e-writing-workflow-00-d8f9f8acab90.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/appendix-e-writing-workflow-00-d8f9f8acab90.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 ### 阶段 1：前置上下文锁定（一次性，最关键）
 

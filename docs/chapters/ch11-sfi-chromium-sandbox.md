@@ -74,7 +74,12 @@ MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键�
 
 ### 11.2.1 进程模型：一个 Broker，N 个 Target
 
-<Fig name="ch11-sfi-chromium-sandbox-00-e322c44d87d0" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 图 11-1 的组织方式就是沙箱设计文档（`sandbox/docs/design/sandbox.md`）反复强调的一句话：**特权不能全下放，也不能散在各处**——收敛成一个 Broker 进程，让它成为窗口系统、磁盘、网络与权限对话框的唯一入口；所有"要不要允许"的判断写在 Broker 侧，而不是让 Target 自己决定。这个位置也决定了它是攻击面最集中之处，因此后两小节（站点隔离与 Mojo 校验）都在做同一件事：**减少 Broker 必须自己判断的东西**。
 
@@ -131,7 +136,12 @@ interface URLLoaderFactory {
 
 **地址空间布局。** 64 位桌面上一次性预留 **1 TiB（`kSandboxSize = 2^40`）连续虚拟地址空间**，前后各 32 GiB 的 `PROT_NONE` 护栏页（Guard Page，把护栏页思想放大到地址空间尺度）；Android 因用户态只有 39 bit 地址空间而缩小规模。（不少二手资料写的"16 GiB 预留"是早期提案阶段的数字，以 `include/v8-internal.h` 里的常量为准。）
 
-<Fig name="ch11-sfi-chromium-sandbox-01-6e16aff7f66f" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 图 11-2 里这道墙的安全性来自三条算术性质，而不是运行时分支：
 
@@ -169,9 +179,19 @@ interface URLLoaderFactory {
 
 生产隔离模式（图 11-3）就是把上面四条各自关掉。
 
-<Fig name="ch11-sfi-chromium-sandbox-02-8022d974e38b" />
 
-<Fig name="ch11-sfi-chromium-sandbox-03-9a5341fb8e47" />
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
+
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**（CI 里靠 `--no-sandbox` 拆内层是最常见的错误，11.4 实测它关掉了什么）；CDP 只绑 `127.0.0.1`、控制端同处沙箱内，绝不做 `-p 9222:9222` 之类端口转发；出站（Egress）默认拒绝 + 域名白名单，凭证由占位符令牌代填（第 15 章）；超时即销毁实例（第 18 章的熔断开关（Kill Switch））。
 

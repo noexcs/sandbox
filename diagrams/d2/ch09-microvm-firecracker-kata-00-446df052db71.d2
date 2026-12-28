@@ -1,0 +1,24 @@
+# Firecracker microVM：guest+VMM+jailer 进程模型
+direction: down
+
+WK: 不可信工作负载
+GK: 客户机内核
+
+fc: Firecracker 进程 {
+  direction: down
+  VC: vCPU 线程\n阻塞 KVM_RUN
+  VMMT: VMM 线程\nvirtio-mmio
+  API: API 线程
+}
+
+jail: jailer 约束\nchroot/cgroup\nsetuid/rlimit/seccomp
+
+HK: 宿主机内核\n/dev/kvm
+
+WK -> GK: syscall 只触内核
+GK -> fc.VC: VM-Exit\n硬件边界
+fc.VC -> fc.VMMT: { style.stroke-width: 0; style.stroke: transparent }
+fc.API -> fc.VMMT: { style.stroke-width: 0; style.stroke: transparent }
+fc.VMMT -> HK: virtio 后端
+fc.VC -> HK: ioctl KVM
+fc.VMMT -> jail: 进程级约束 { style.stroke-dash: 3 }

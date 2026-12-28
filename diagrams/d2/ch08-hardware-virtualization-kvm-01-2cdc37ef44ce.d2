@@ -1,0 +1,11 @@
+# VirtIO 环形缓冲：Guest↔VMM 交互（sequence → 分层有向图）
+direction: down
+
+G: Guest 驱动
+V: VMM 设备后端
+
+G -> G: "1 挂缓冲链到 desc"
+G -> V: "2 写 avail 发通知"
+V -> V: "3 收集缓冲读写"
+V -> G: "4 写 used 注入中断"
+G -> G: "5 回收复用"

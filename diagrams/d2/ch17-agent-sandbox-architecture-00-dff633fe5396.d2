@@ -1,0 +1,25 @@
+# 句柄衰减链：编排器签发只读句柄并只可衰减
+direction: down
+
+O: 编排器
+D: 数据集\n只读挂载
+
+SA: AgentA·取数 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}
+
+SB: AgentB·建模 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}
+
+O -> D: "1 限定范围"
+D -> SA: "2 签发只读 h" { style.stroke-dash: 3 }
+SA -> O: "3 返回 h"
+O -> O: "4 衰减 h'⊂R"
+O -> SB: "5 传入 h'"
+SB -> D: "6 凭 h' 读子集"
+D -> SB: "7 数据+审计" { style.stroke-dash: 3 }

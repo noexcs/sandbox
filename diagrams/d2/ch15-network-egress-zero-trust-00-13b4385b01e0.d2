@@ -1,0 +1,21 @@
+# 入站路径：veth → bridge → 包过滤
+direction: down
+
+eth0: eth0\n沙箱 ns 内端
+
+host: 宿主机网络命名空间 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  ve: veth 主机端
+  br: Linux Bridge / OVS
+  nf: nftables / iptables\n默认拒绝+端口白名单
+  xdp: XDP_DROP\nDDoS/恶意 IP
+  tc: tc eBPF\nCilium bpf_lxc
+}
+
+eth0 -> host.ve: 内核内直接入队
+host.ve -> host.br
+host.br -> host.nf
+host.ve -> host.xdp: XDP 最早点仅丢弃 { style.stroke-dash: 3 }
+host.ve -> host.tc: TC clsact eBPF

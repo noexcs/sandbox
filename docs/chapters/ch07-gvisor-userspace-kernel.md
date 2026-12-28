@@ -67,7 +67,12 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 - **netstack 进程（netsimd，可选）**：gVisor 的网络栈默认在 Sentry 进程内运行；以 `--network=netsimd` 可以把它搬进独立进程，与 Sentry 之间只经一条字节流通道传递以太网帧，进一步缩小「拿到 Sentry 代码执行权」后能直接操作的对象。
 - 宿主机内核始终在场，但只与上述进程以极小的调用面交互，且每个进程各自裹着严格的 seccomp 过滤器（seccomp 机制本身见第 4 章）。
 
-<Fig name="ch07-gvisor-userspace-kernel-00-d800e5410c3a" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00-d800e5410c3a.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00-d800e5410c3a.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 注意图中两条「出境」通道都刻意保持了最小语义：文件路径解析永远发生在 Gofer 一侧，宿主机内核看不到沙箱的目录名；网络上宿主机内核只会看到某条 veth 上「出现了帧」，它的 TCP/IP 栈、netfilter、conntrack 对沙箱内部的连接一无所知——不是被过滤了，而是这些连接从来就不存在于宿主机的概念里。
 
@@ -97,7 +102,12 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 
 一次 Systrap 系统调用的完整时序如下：
 
-<Fig name="ch07-gvisor-userspace-kernel-01-f83c3a72d4c1" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 Systrap 用 ptrace 初始化线程、用 seccomp 与共享内存跑热路径，兼得两者的兼容性（无需虚拟化）与接近 KVM 裸金属的体验。ptrace 平台自此标记为不再支持、将从代码库移除。
 

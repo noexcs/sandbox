@@ -1,0 +1,18 @@
+# 沙箱创建：暖池命中 vs 冷路径（序列转分层）
+direction: down
+
+c: 调用方 Agent
+g: 接入层与准入\n配额·并发限流
+s: 调度器
+h: 宿主机 Agent\n暖池优先
+v: VMM / Runtime\n建 TAP·vsock·起内核
+e: Guest 内 envd
+
+c -> g: 创建请求
+g -> s: 选宿主机
+s -> h: 绑定取实例
+h -> e: 暖池·打标签注入
+h -> v: 冷路径·快照页就位
+v -> e: 冷·起内核·监听
+e -> h: 就绪探针通过 { style.stroke-dash: 3 }
+h -> c: 返回端点·首次往返 { style.stroke-dash: 3 }

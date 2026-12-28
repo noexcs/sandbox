@@ -1,0 +1,24 @@
+# 不可信域内自报 vs 信任域内核/代理/控制面证据汇聚
+direction: down
+
+G: 沙箱内部·不可信 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+  P: 沙箱进程\n工具执行体
+  IN: 沙箱内探针\nLD_PRELOAD
+}
+
+H: 宿主机+控制面·信任域 {
+  K: 内核 eBPF/LSM
+  PR: 出站代理日志
+  CT: 控制面 API
+  CO: 采集器\n时戳/脱敏
+}
+
+G.P -> G.IN: "自报事件"
+G.IN -> H.CO: "仅提示" { style.stroke-dash: 3 }
+G.P -> H.K: "特权边界" { style.stroke-width: 3 }
+G.P -> H.PR: "网络路径" { style.stroke-width: 3 }
+H.CT -> H.CO
+H.K -> H.CO
+H.PR -> H.CO

@@ -1,0 +1,12 @@
+# seccomp→SIGSYS→Sentry 热路径（sequence → 分层有向图）
+direction: down
+
+A: 应用线程
+K: 宿主机内核
+S: Sentry
+
+A -> K: "1 seccomp TRAP"
+K -> A: "2 SIGSYS"
+A -> S: "3 共享内存通知"
+S -> S: "4 执行 syscall"
+S -> A: "5 回写结果"

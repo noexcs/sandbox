@@ -1,0 +1,15 @@
+direction: down
+
+start: 启动 {
+  shape: circle
+}
+running: Running
+throttled: Throttled
+frozen: Frozen
+
+start -> running: 写入 digest
+running -> running: L0 记录·L1 告警
+running -> throttled: 偏离基线 10 倍
+throttled -> running: 回落过冷却窗
+throttled -> frozen: 高置信命中
+running -> frozen: 最高置信命中

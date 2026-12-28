@@ -49,7 +49,12 @@
 
 一次交付的时间线如下：
 
-<Fig name="ch16-density-scheduling-k8s-00-3d6e8e8fd2b8" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-00-3d6e8e8fd2b8.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-00-3d6e8e8fd2b8.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 分段与责任模块：
 
@@ -235,11 +240,21 @@ KSM 自 Linux 2.6.32 进入主线，工作方式是：应用用 `madvise(2)` 打
 
 平均存活 90 秒意味着绝大多数实例正在等待下一个请求，而等待期它是纯成本。缩容至零就是把"等待期"从计算资源变成存储对象：
 
-<Fig name="ch16-density-scheduling-k8s-01-c782877ce2dd" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-01-c782877ce2dd.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-01-c782877ce2dd.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）休眠态收到命中请求后恢复运行，或在 TTL 与计费策略到期时彻底回收。
 
-<Fig name="ch16-density-scheduling-k8s-02-0d35aa835e31" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-02-0d35aa835e31.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-02-0d35aa835e31.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 这条链上有四个工程要点：
 

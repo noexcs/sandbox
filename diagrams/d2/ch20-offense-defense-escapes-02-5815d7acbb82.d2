@@ -1,0 +1,15 @@
+# Firecracker 快照恢复：陈旧映射 → 地址复用（缺陷态机）
+direction: down
+
+mapped: Guest RAM\n映射快照文件
+stale: 旧映射已撤除\nKVM 槽位仍有效 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+reuse: 同地址复用为\nVMM 自身数据 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+mapped -> stale: mmap 晚期失败仅记日志
+stale -> reuse: 进程继续再分配区间

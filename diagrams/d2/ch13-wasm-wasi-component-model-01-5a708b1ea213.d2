@@ -1,0 +1,21 @@
+# 部署期精确接线（序列转分层）
+direction: down
+
+host: 宿主机编排器\n读导入段精确接线
+
+tools: 能力精确接线 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  toolA: 工具A web-search\n能出站 HTTPS·无文件
+  toolB: 工具B shell-exec\n能读 /data·无网络
+}
+
+note: 即便 A 被注入劫持\n结构上拿不到 B 的能力 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+host -> tools.toolA: "① 接线 http(仅 search)\n② 不接文件/套接字"
+host -> tools.toolB: "③ 接线 fs 只读 /data\n④ 不接 http"
+tools.toolA -> note: { style.stroke-width: 0; style.stroke: transparent }

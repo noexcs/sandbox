@@ -1,0 +1,27 @@
+# 浏览器沙箱出站三道墙：代理 allowlist 拦截内网
+direction: down
+
+vm: 一次性 MicroVM/容器 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  br: Chromium（三道墙） {
+    grid-columns: 2
+    bb: Browser\nBroker
+    rr: Renderer×N\nseccomp/Seatbelt
+  }
+  tmp: 一次性\nuser-data-dir
+  px: 出站代理\n域名allowlist
+}
+
+net: 公网
+bad: IMDS/内网服务 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+vm.br.bb -> vm.br.rr
+vm.tmp -> vm.br: 隔离配置 { style.stroke-dash: 3 }
+vm.br.rr -> vm.px: HTTP(S)
+vm.px -> net: 白名单内
+vm.px -> bad: 默认拒绝 { style.stroke-dash: 3 }

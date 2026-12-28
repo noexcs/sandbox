@@ -1,0 +1,11 @@
+# Running → Idle → Snapshotting → Dormant 状态迁移
+direction: down
+
+R: Running 运行中
+I: Idle 空闲
+S: 冻结中
+D: Dormant\n只剩快照与路由
+
+R -> I: "空闲判定"
+I -> S: "暂停 vCPU\n写脏页差分"
+S -> D: "销毁 VMM\n保留路由"

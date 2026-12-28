@@ -1,0 +1,24 @@
+# rust-vmm 组件生态：组件层→VMM 层
+direction: down
+
+组件: rust-vmm 组件层 {
+  direction: down
+  core: 内存/KVM/队列
+  dev: 设备抽象\nvhost
+  rt: 装载/固件\n事件循环
+}
+
+VMM: 各自演化的 VMM {
+  direction: down
+  DB: Dragonball
+  FC: Firecracker
+  CH: Cloud Hypervisor
+  CR: crosvm
+}
+
+FC -> 组件.core
+CH -> 组件.core
+CH -> 组件.rt
+CR -> 组件.core
+CR -> 组件.rt
+DB -> VMM.CH: 复用

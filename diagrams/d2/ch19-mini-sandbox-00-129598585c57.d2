@@ -1,0 +1,13 @@
+direction: down
+
+p: policy.yaml\n声明式策略
+v: 策略校验器
+m1: 模块一\n进程隔离
+m2: 模块二\nLandlock+seccomp
+sbx: 沙箱内\n不可信代码
+
+p -> v
+v -> m1
+v -> m2
+m1 -> sbx
+m2 -> sbx

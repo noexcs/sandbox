@@ -1,0 +1,48 @@
+# GPU-CC 机密计算信任边界（权重全链路只在 TEE 内明文）
+direction: down
+
+cvm: 客户机私有内存（TEE 内） {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  grid-columns: 1
+  w: 模型权重\n明文
+  drv: GPU驱动\nSPDM密钥
+  rtmr: RTMR\n度量寄存器
+}
+
+shared: 宿主机可见共享内存 {
+  bb: 加密跳板缓冲区\n密文+virtqueue
+}
+
+gpu: H100（GPU 安全边界） {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  grid-columns: 1
+  sec: GPU安全逻辑\n度量+证书
+  vram: HBM显存\n明文
+}
+
+ver: 验证方+策略引擎\nRIM/证书链/TCB
+host: 宿主机root/VMM\n假定攻击者 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+# 主数据流（实线，纵向）
+cvm.w -> shared.bb: 驱动加密后出边界
+shared.bb -> gpu.sec: DMA+PCIe IDE
+gpu.sec -> gpu.vram: 入卡解密
+
+# 证明与控制（虚线，旁路）
+gpu.sec -> cvm.rtmr: 度量报告 { style.stroke-dash: 3 }
+cvm.drv -> gpu.sec: SPDM双向认证 { style.stroke-dash: 3 }
+cvm.rtmr -> ver: 签名报告+证据 { style.stroke-dash: 3 }
+ver -> cvm.drv: 验证通过释放密钥 { style.stroke-dash: 3 }
+host -> shared.bb: 只见密文不见明文 { style.stroke-dash: 3 }
+
+# 强制纵向骨干
+cvm -> shared: { style.stroke-width: 0; style.stroke: transparent }
+gpu -> ver: { style.stroke-width: 0; style.stroke: transparent }
+ver -> host: { style.stroke-width: 0; style.stroke: transparent }

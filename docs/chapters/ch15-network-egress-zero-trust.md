@@ -110,11 +110,21 @@ veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可�
 
 先给铁律：**策略执行点必须在沙箱网络命名空间之外**。沙箱内的 iptables/nftables 需要 `NET_ADMIN` 才改得动，而一旦代码逃逸或拿到该能力，墙内之墙形同虚设——这与第 18 章"监控探针不能放在沙箱内部"是同一个论证。可用的挂载点从早到晚排成一列：
 
-<Fig name="ch15-network-egress-zero-trust-00-13b4385b01e0" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-00-13b4385b01e0.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-00-13b4385b01e0.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）报文进入 Host 命名空间并经 veth 与网桥后，由 nftables 默认拒绝策略决定放行到 DNS 解析器、出口代理，或直接丢弃。
 
-<Fig name="ch15-network-egress-zero-trust-01-91ca5aba7a9f" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-01-91ca5aba7a9f.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-01-91ca5aba7a9f.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 - **XDP** 在驱动的 NAPI 轮询点运行，早于 `sk_buff` 分配：`XDP_DROP` 连 skb 都不创建，是小包洪泛场景的天花板，适合"已知恶意源/目的的直接早丢"。但 XDP 只存在于**入方向**，拿不到完整连接跟踪，也做不了 NAT——**出站策略不能靠 XDP**。
 - **TC eBPF**：在 veth 两端挂 `clsact` qdisc，入/出方向都能执行 BPF 程序（`tc filter add dev veth0 egress bpf da obj policy.o sec to_network`），可读连接跟踪、可改包头、可 `bpf_redirect` 直接转发。Cilium 的数据面正是 tc：`bpf_lxc.o` 挂在每个 Pod 的 veth 上，把标签（label）编译成数字身份，用 BPF map 做 O(1) 的策略查找与有状态放行——相比 iptables 随规则数线性扫描，万级规则也不退化。这就是"沙箱出站白名单"在 Kubernetes 里的正统形态（NetworkPolicy 的 L3/L4 由 tc eBPF 执行）。
@@ -230,7 +240,12 @@ run_sandbox(task_script, env={
 
 正确架构把两件事彻底拆开：**沙箱携带"身份的引用"，代理携带"权限的本体"**。流程如下：
 
-<Fig name="ch15-network-egress-zero-trust-02-c9d54c9fe379" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-02-c9d54c9fe379.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-02-c9d54c9fe379.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 要点逐条对应：
 

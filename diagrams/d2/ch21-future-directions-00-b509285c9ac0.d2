@@ -1,0 +1,23 @@
+# 隔离坐标系的两端变形，收敛到自主 Agent
+direction: down
+
+today: 今天（第 1 章坐标系） {
+  grid-columns: 1
+  A: 进程/容器\n便宜但共享内核
+  B: MicroVM\n强边界但昂贵
+}
+
+morph: 两端的变形 {
+  grid-columns: 1
+  C: CHERI 能力硬件\n细粒度隔离变便宜
+  D: seL4 式证明\n边界变可证明
+}
+
+E: 自主 Agent\n边界需机器委托/证明
+
+today -> morph: { style.stroke-width: 0; style.stroke: transparent }
+today.A -> morph.C
+today.B -> morph.C
+morph.C -> E
+morph.D -> E
+today.B -> E

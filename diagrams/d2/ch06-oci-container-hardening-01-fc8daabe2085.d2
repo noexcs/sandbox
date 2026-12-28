@@ -1,0 +1,27 @@
+# runc 容器逃逸：泄漏→攻击→修复
+direction: down
+
+A: cgroup fd 泄漏\nO_CLOEXEC 失效
+C: 容器解析\n/proc/self/fd/N
+
+attacks: 三种攻击路径 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+  direction: down
+  D1: cwd 攻击
+  D2: exec --cwd 符号链接
+  D3: fd 路径穿越
+}
+
+EG: cwd/execve\n命中宿主机
+F: 宿主机文件系统可见\n→ 逃逸 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+fixes: 四项修复
+A -> C
+C -> attacks
+attacks -> EG
+EG -> F
+F -> fixes: 被拦截

@@ -1,0 +1,11 @@
+# Dormant → Restoring → Running / Reaped 恢复与回收
+direction: down
+
+D: Dormant\n只剩快照与路由
+P: 恢复中
+R: Running 运行中
+X: 彻底回收
+
+D -> P: "路由命中\n查快照位置"
+P -> R: "envd 就绪\n会话重建"
+D -> X: "TTL 到期"

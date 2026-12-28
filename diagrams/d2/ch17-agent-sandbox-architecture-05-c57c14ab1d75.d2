@@ -1,0 +1,14 @@
+# 编排层→代码执行层：半可信→敌意
+direction: down
+
+L1: 编排层·半可信 {
+  ORCH: Rootless 容器\nseccomp+Landlock
+}
+
+L3: 代码执行层·敌意 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+  VM: MicroVM 暖池\n模板快照恢复
+}
+
+L1.ORCH -> L3.VM: "任务+凭证占位"

@@ -160,7 +160,12 @@ Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一�
 
 **Virtualization.framework**（macOS 11 起）是强隔离兜底：`VZVirtualMachineConfiguration` + Hypervisor.framework 起一个真正带 EL2 边界的 Guest，`VZVirtioNetworkDeviceAttachment` 系列可选 NAT（`VZNATNetworkDeviceAttachment`）、桥接（`VZBridgedNetworkDeviceAttachment`）或直接把一个套接字文件描述符交给 virtio-net（`VZFileHandleNetworkDeviceAttachment`）——后者正是把 Guest 出站流量收口到宿主机可控通道的钩子：要么用 vmnet.framework 的模式，要么在宿主机侧用 Network Extension 建一个 utun，再把它的 fd 递进去。Red Hat 维护的 `vfkit` 就是这个思路的命令行 VMM（virtio-fs 共享工作区、vsock 做控制通道，Podman/CodeReady 系工具链在用）。**一句话定位：当你的威胁模型是「本地跑的可能是针对性 0day」时，Seatbelt 挡不住，Virtualization.framework 才挡得住；它的代价是一次冷启动与一份工作区挂载的语义损失（详见第 14 章 virtio-fs 的坑）。**
 
-<Fig name="ch05-cross-platform-local-sandbox-00-2f7022e444e3" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-00-2f7022e444e3.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-00-2f7022e444e3.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 | 机制 | 能给任意命令临时套壳 | 粒度 | 需要签名/批准 | 资源限额 | 本地 Agent 的定位 |
 | --- | --- | --- | --- | --- | --- |
@@ -343,7 +348,12 @@ pub trait Backend {
 
 **网络收口的正确姿势**（也是本章对第 15 章的铺垫）：不要指望沙箱自己实现域名白名单。做法是沙箱内只允许连接 `127.0.0.1:PORT`（Linux 上 `--share-net` + `iptables`/用户态栈，macOS 上就是上面那条已实测的 SBPL，Windows 上给一个只含代理端口的豁免），把域名白名单、TLS SNI 审计、凭据注入（占位符令牌，Placeholder Token）全部放进那个本地代理——策略集中到一处，三个平台的行为立刻一致，而且天然产出审计轨迹。真实世界里这一整套（工作区可写 + 敏感目录屏蔽 + 网络代理收口 + 动态 profile 生成）就是当前本地编程 Agent 沙箱公开的通用做法；它们的差异在细节，而不是方向。
 
-<Fig name="ch05-cross-platform-local-sandbox-01-870136fb7ad3" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-01-870136fb7ad3.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-01-870136fb7ad3.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 一个来自 Chromium 的启示必须落到接口上：进程拉起常需要「先以较宽身份装配、再永久降级」（`LowerToken()`），因此 `LaunchPlan` 应当把「收口前必须关闭的句柄/描述符」当成显式清单，否则会亲手造出一条逃逸通道。
 

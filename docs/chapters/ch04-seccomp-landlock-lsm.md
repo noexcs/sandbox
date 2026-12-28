@@ -86,7 +86,12 @@ struct seccomp_data {
 
 整条链路画出来是这样（拦截发生在系统调用分派之前，所以被 `ERRNO`/`KILL` 的调用连内核实现函数都不会碰到）：
 
-<Fig name="ch04-seccomp-landlock-lsm-00-b6d2de7d085a" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-00-b6d2de7d085a.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-00-b6d2de7d085a.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 下面是一段完整可运行的加载程序，覆盖本节的三个教学点：`seccomp(2)` 新路径、`seccomp_data` 的绝对读取、以及作为第一优先级的架构检查。
 
@@ -402,7 +407,12 @@ int main(void)
 
 两层各守一道门，合起来才完整：
 
-<Fig name="ch04-seccomp-landlock-lsm-01-a61bf0b7c0df" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-01-a61bf0b7c0df.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-01-a61bf0b7c0df.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 | 维度 | seccomp-bpf | Landlock |
 | --- | --- | --- |

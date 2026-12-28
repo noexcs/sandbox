@@ -1,0 +1,35 @@
+# 无密钥出站链路（序列转分层）
+direction: down
+
+c: 沙箱内代码\n只见占位符
+d: DNS 白名单解析器
+
+egress: 出口代理（沙箱外）{
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  p: 出口代理
+  chk: 校验 SNI·路径·身份
+}
+
+v: 密钥库 / STS
+a: api.openai.com
+note: 原样返回沙箱\n从未见真密钥 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+c -> d: 解析域名
+d -> c: NXDOMAIN { style.stroke-dash: 3 }
+c -> egress.p: 占位符 token
+egress.p -> egress.chk
+egress.p -> v: 取短期令牌
+v -> egress.p: STS 配额 { style.stroke-dash: 3 }
+egress.p -> a: 换头转发
+a -> egress.p: 模型响应 { style.stroke-dash: 3 }
+egress.p -> note: 原样返回
+
+# 隐形边强制纵向排布
+d -> egress.p: { style.stroke-width: 0; style.stroke: transparent }
+v -> a: { style.stroke-width: 0; style.stroke: transparent }
+a -> note: { style.stroke-width: 0; style.stroke: transparent }

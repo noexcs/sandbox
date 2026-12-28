@@ -178,7 +178,12 @@ $ ps -eo pid,ppid,args | grep -E 'containerd|sleep 3600'
 
 每个容器一个 shim，且 shim 的父进程是 PID 1（被 init 收养）。这是 shim-v2 模型的设计要点：**`dockerd`/`containerd` 重启不影响运行中的容器**——容器的 stdio FIFO、退出码收集、OOM 事件都由 shim 代管。同时 shim 是 `runc` 的父进程，而 `runc` 本身在 `create`/`start` 完成后就退出，不留驻。
 
-<Fig name="ch06-oci-container-hardening-00-9c8247728094" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch06-oci-container-hardening-00-9c8247728094.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch06-oci-container-hardening-00-9c8247728094.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 这条链路里有三个反复被安全评审忽略的细节。
 
@@ -549,7 +554,12 @@ podman run --rm \
 
 ### 机制：一个 fd 如何变成宿主机文件系统
 
-<Fig name="ch06-oci-container-hardening-01-fc8daabe2085" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch06-oci-container-hardening-01-fc8daabe2085.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch06-oci-container-hardening-01-fc8daabe2085.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 四个环节缺一不可：
 

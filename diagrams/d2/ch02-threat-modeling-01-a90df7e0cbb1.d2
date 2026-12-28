@@ -1,0 +1,36 @@
+direction: down
+
+ATK: 攻击者\n恶意依赖/注入 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+  style.font-color: "#DC2626"
+}
+
+EG: 出站零信任代理\n默认拒绝
+
+APP: MicroVM\n不可信代码
+
+GK: Guest 内核\n租户边界
+
+VMMD: VMM 设备模型\n最小 VirtIO
+
+JAIL: jailer\nchroot/能力清零
+
+SEC: seccomp\n最小调用集
+
+HOSTK: 宿主机内核\nKVM 最终边界 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}
+
+SCOPE: 半径终点\n单实例配额
+
+ATK -> EG
+EG -> APP
+APP -> GK
+GK -> VMMD
+VMMD -> JAIL
+JAIL -> SEC
+SEC -> HOSTK
+HOSTK -> SCOPE

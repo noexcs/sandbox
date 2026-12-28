@@ -1,0 +1,25 @@
+# 线性内存布局与护栏页
+direction: down
+
+base: base + 偏移\n(u32)
+
+region: 预留 4 GiB 区间\nmmap PROT_NONE {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  lm: 线性内存\n按页 mprotect RW
+  gp: 护栏页\nPROT_NONE
+}
+
+base -> region.lm
+base -> region.gp: 越界偏移落进 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+region.lm -> region.gp
+region.gp -> h: SIGSEGV
+
+h: 信号处理器\n→ Wasm Trap
+safe: 安全 unwinding\n不触碰区间外
+
+h -> safe

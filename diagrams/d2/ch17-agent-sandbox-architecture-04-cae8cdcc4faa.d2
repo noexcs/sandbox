@@ -1,0 +1,15 @@
+# 编排层→工具层：半可信→不可信能力句柄
+direction: down
+
+L1: 编排层·半可信 {
+  ORCH: Rootless 容器\nseccomp+Landlock
+}
+
+L2: 工具层·不可信 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  TOOL: 每工具一实例\nWasm/bwrap
+}
+
+L1.ORCH -> L2.TOOL: "能力句柄"

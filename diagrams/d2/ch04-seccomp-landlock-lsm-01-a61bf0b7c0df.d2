@@ -1,0 +1,36 @@
+direction: down
+
+A: 沙箱进程\n发起 syscall
+
+B: seccomp 拦截\nnr/arch/args {
+  shape: diamond
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}
+
+X: 未进内核\n-EPERM/终止
+
+M: 监控进程\n防 TOCTOU
+
+C: 进入实现
+
+D: LSM 钩子\nLandlock/AppArmor {
+  shape: diamond
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+}
+
+Y: 拒绝\n-EACCES
+
+E: 真实资源\nVFS/网络/驱动
+
+A -> B
+B -> X: ERRNO/KILL
+B -> M: NOTIF
+B -> C: ALLOW/LOG
+C -> D
+D -> Y: 拒绝
+D -> E: 允许
+M -> A: fd 注入 { style.stroke-dash: 4 }

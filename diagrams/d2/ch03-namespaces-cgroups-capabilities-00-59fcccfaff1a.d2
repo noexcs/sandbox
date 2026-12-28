@@ -1,0 +1,33 @@
+direction: down
+
+A: 服务进程启动
+
+B: open\n/proc/pid/ns/net
+
+C: 得到 fd
+
+D: setns(fd, NEWNET)
+
+E: 内核校验\nCAP_SYS_ADMIN? {
+  shape: diamond
+}
+
+F: EINVAL/EPERM\n加入失败 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+G: 改指目标 netns
+
+H: exec 业务进程
+
+I: socket 共享 netns
+
+A -> B
+B -> C
+C -> D
+D -> E
+E -> F: 否
+E -> G: 是
+G -> H
+H -> I

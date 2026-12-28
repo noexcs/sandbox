@@ -1,0 +1,17 @@
+direction: down
+
+pr: 父 minisbd
+cg: cgroup v2
+ch: 子 clone3
+sb: 沙箱内命令
+
+pr -> cg: 1: 建 cgroup
+pr -> cg: 2: 写资源限额
+pr -> ch: 3: clone3 建 ns
+ch -> ch: 4: 阻塞同步
+pr -> ch: 5: 写 uid_map
+pr -> cg: 6: 挂入受限组
+pr -> ch: 7: 同步放行
+ch -> ch: 8: 换根·降权
+ch -> ch: 9: seccomp 收紧
+ch -> sb: 10: execve

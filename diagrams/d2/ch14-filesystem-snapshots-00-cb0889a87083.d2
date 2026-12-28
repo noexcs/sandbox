@@ -1,0 +1,16 @@
+# DAX 热数据直接映射
+direction: down
+
+guest: Guest 虚拟机 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  app: 应用\nread()/write()
+  gk: Guest virtiofs 内核
+  pdax: /dev/dax0.0\nDAX 页映射
+}
+
+guest.app -> guest.gk
+guest.gk -> guest.pdax: 热数据直接映射 {
+  style.stroke-dash: 3
+}

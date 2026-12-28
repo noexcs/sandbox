@@ -1,0 +1,15 @@
+# 评测沙箱经扫描缓存代理获得出网
+direction: down
+
+A: 隔离评测沙箱\n无直接互联网
+B: Artifactory 零日\n模型自主发现 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+C: 获得出网能力 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+A -> B: 扫描缓存代理
+B -> C

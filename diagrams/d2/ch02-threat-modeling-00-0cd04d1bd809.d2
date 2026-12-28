@@ -1,0 +1,16 @@
+direction: down
+
+U: 不可信代码\nAgent 指令
+
+L1: L1 数据与凭证层\n配置 · IMDS · Token
+
+L2: L2 运行时层\nrunc · JIT · 依赖树
+
+L3: L3 虚拟化层\nsyscall · io_uring · KVM
+
+L4: L4 硬件微架构层\n侧信道 · RH · DMA
+
+U -> L1
+L1 -> L2
+L2 -> L3
+L3 -> L4

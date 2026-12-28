@@ -1,0 +1,16 @@
+# V8 指针压缩沙箱笼（cage + 护栏 + 可信区隔离）
+direction: down
+
+g1: 护栏区 32GiB\nPROT_NONE
+cage: 指针压缩笼 4GiB\nTagged 堆对象 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  bs: backing store\n40位沙箱指针
+}
+g2: 护栏区 32GiB\nPROT_NONE
+tpt: 沙箱外 TrustedCage\n代码/字节码
+
+g1 -> cage
+cage -> g2
+cage -> tpt: 只存32bit句柄 { style.stroke-dash: 3 }

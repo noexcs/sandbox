@@ -1,0 +1,23 @@
+# Kata 启动 Pod：调用链（sequence → 分层有向图，序号即消息顺序）
+direction: down
+
+kl: kubelet
+cd: containerd
+sh: shimv2\nvirtcontainers
+hv: Hypervisor\nQEMU/CLH/FC
+
+guest: Guest VM {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  ag: kata-agent\nGuest init
+}
+
+kl -> cd: 1 RunPodSandbox
+cd -> sh: 2 Create
+sh -> hv: 3 CNI 启VMM
+hv -> guest.ag: 4 拉起agent
+sh -> guest.ag: 5 Create/Start\nvsock
+guest.ag -> sh: 6 就绪
+sh -> cd: 7 就绪
+cd -> kl: 8 Pod Running

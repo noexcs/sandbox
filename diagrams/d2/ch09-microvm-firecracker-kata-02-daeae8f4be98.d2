@@ -1,0 +1,19 @@
+# Firecracker 快照生命周期（stateDiagram → 节点+回边）
+direction: down
+
+b: Booting
+r: Running
+p: Paused
+s: Snapshot\n内存+设备状态
+l: Loading\n新进程 load
+p2: 恢复Paused
+r2: Running\n按需缺页
+
+b -> r: 就绪
+r -> p: drain+fsync
+p -> r: Resumed 原地
+p -> s: 创建快照
+s -> l: 新进程加载
+l -> p2: 装入·保持Paused
+p2 -> r2: Resumed·缺页调入
+r -> s: 闲置反向快照\nScale-to-Zero

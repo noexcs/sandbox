@@ -47,7 +47,12 @@ AMD-V 的对应物：VMCB + 两张拦截位图（MSRPM、IOPM）+ ASID（给 TLB
 
 内存是虚拟化里最难白拿的一块，因为 x86 有两套页表体系叠加的先天负担：段式+页式混合的 GVA→GPA 翻译本来就由 Guest 内核独立掌管，而 Guest 以为的「物理地址」（GPA）在宿主机上根本不存在——它只是宿主机进程地址空间里一段 `mmap` 区域的偏移（8.2 节的内存槽位注册正是登记这张映射表）。完整翻译链条是三段式：
 
-<Fig name="ch08-hardware-virtualization-kvm-00-aaad63752e93" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-00-aaad63752e93.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-00-aaad63752e93.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 **第一段（GVA→GPA）**由 Guest 自己管，硬件原生支持。**问题在第二段**：早期没有任何硬件支持，只能由 VMM 软件构造并维护「影子页表」（Shadow Page Table）：把「Guest 页表 ∧ 宿主机物理内存现状」合成一张宿主机硬件真正使用的页表（Robin & Irvine 2000 的 x86 分页分析即为此工作）。影子页表有两个结构性缺陷。其一，它是缓存而非真相：Guest 修改自己的页表项（这是 `set_pte` 级别的普通内存写指令！）时，VMM 无法直接察觉，必须对 Guest 页表所在页做读追踪（write-protect）并在每次修改时同步——`MOV CR3` 加载新页表根时更是全量重建。其二，`mmu_lock` 竞争：Guest 换页、换进程（换 CR3）、宿主机回收内存（KSM、气球、内存槽热插拔）都会触发影子同步，多 vCPU 同时缺页时 VMM 的 MMU 锁成为串行点。
 
@@ -100,7 +105,12 @@ loop {
 
 设备模拟的困境在于：Guest 驱动面对的必须是一个它**相信**是硬件的对象，而全硬件保真度意味着寄存器级的解析器——VENOM（8.5 节）就是这类解析器出的事。半虚拟化（paravirtualization）的思路是承认双方都是自己的代码：让 Guest 驱动知道对方不是真硬件，直接约定一个对软件友好的接口。VirtIO 就是这个约定的标准化版本（Linux 内核内置驱动，规范由 OASIS 维护），核心数据结构只有一种：**virtqueue（虚拟队列）**，一个由环对环组成的共享内存协议。
 
-<Fig name="ch08-hardware-virtualization-kvm-01-2cdc37ef44ce" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-01-2cdc37ef44ce.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-01-2cdc37ef44ce.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 三张表各司其职：描述符表（desc）是带 `addr/length/flags/next` 字段的缓冲链节点；可用环（avail ring）是生产者指针——「这些链给你处理」；已用环（used ring）是完成队列——「这些链处理完了，产出多少字节」。通知与中断只是快慢路径的提示：双方靠 `idx` 比对即可工作，通知丢了也能靠对侧轮询兜底。VirtIO 1.1 之后另有 packed ring 布局（单环复用，缓存友好），概念不变，本书不展开。
 
@@ -130,7 +140,12 @@ QEMU 是 2003 年起历经二十余年、数百万行级别的 C 代码，支持
 
 2019 年前后，Google 的 crosvm 与 AWS 的 Firecracker 把「设备列表删到最小」的共识进一步工程化：既然 VMM 剩下的是 ioctl 封装、页表配置与 virtqueue 状态机，那就用 Rust 把这些公共件抽成 crates.io 上的独立组件，各项目只写差异化部分。rust-vmm 项目就是这批积木的集合：
 
-<Fig name="ch08-hardware-virtualization-kvm-02-f1c0c74bac4e" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-02-f1c0c74bac4e.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-02-f1c0c74bac4e.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 需要校准的预期是：**rust-vmm 不是「一个 Rust 版 QEMU」，而是「造 VMM 的标准件库」**——Firecracker、Cloud Hypervisor、crosvm 共享同一批底层 crate，却在设备清单、传输层、扩展性上分道扬镳。内存安全语言消除的是整类越界/释放后使用漏洞（正是 VENOM 的漏洞类别），但借用检查器管不了设备状态机把 GPA 当偏移算错的逻辑错误——vm-memory 的 `GuestAddress` 类型系统 + `read_obj`/`write_obj` 边界检查接口，就是为了把这类错误变成编译期或显式 `Err`。
 

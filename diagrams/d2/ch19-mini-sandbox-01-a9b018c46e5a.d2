@@ -1,0 +1,13 @@
+direction: down
+
+v: 策略校验器
+sbx: 沙箱内\n不可信代码
+m3: 模块三\n凭据代理
+m4: 模块四\n审计·回收
+au: audit.jsonl\n执行收据
+
+v -> m3
+v -> m4
+sbx -> m3: egress
+sbx -> m4: /proc·cgroup
+m4 -> au

@@ -1,0 +1,14 @@
+# stargz 懒加载拉取（序列转分层）
+direction: down
+
+cri: containerd CRI
+k: 容器进程
+ss: stargz snapshotter
+reg: Registry
+
+cri -> ss: "① Prepare 立即返回挂载点"
+cri -> k: "② 启动容器 rootfs 就绪"
+k -> ss: "③ open(/usr/bin/python)"
+ss -> reg: "④ 只拉该文件 chunk · 预热"
+reg -> ss: "⑤ 返回 chunk" { style.stroke-dash: 3 }
+ss -> k: "⑥ 返回内容(首字节延迟)" { style.stroke-dash: 3 }

@@ -1,0 +1,13 @@
+# CHERI：每次访存硬件检查
+direction: down
+
+B: 更小的能力\n可传递 可封存
+C: 访存硬件检查\ntag∧地址∧perm {
+  shape: diamond
+}
+D: 访存正常提交
+E: 能力违规陷入\n内核收完整现场
+
+B -> C
+C -> D: 通过
+C -> E: 任一失败

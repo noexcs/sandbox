@@ -37,7 +37,12 @@ Wasm 的安全保证不是「我们加了很多检查」，而是**指令集设�
 
 关键收益有两层。**安全层**：即便某条访存指令在某个优化路径上省略了显式边界检查（Wasmtime 的边界检查消除优化确实会在能证明安全时省略），越界访问也只是落进护栏页触发 trap，不存在「写穿到相邻结构体 / 返回地址」这回事——这是纵深防御。**性能层**：把「越界了怎么办」这件事交给 MMU 和页表，热路径上的显式 `cmp/jae` 分支可以在可证明时省掉，访存开销接近原生。护栏页因此常被称作「零开销边界检查」——不是真的没成本，而是成本从「每条访存的分支」转移到了「实例创建时的一次地址空间布局 + trap 冷路径的信号处理」。
 
-<Fig name="ch13-wasm-wasi-component-model-00-88bbd21938d9" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-00-88bbd21938d9.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-00-88bbd21938d9.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 需要点破的失效模式：护栏页的成立依赖「偏移是 32 位、区间预留 ≥ 4 GiB」这一前提。Wasm 64 位内存提案（Memory64）下偏移可达 64 位，无法再靠一段预留兜底，编译器必须退回**逐次显式边界检查**——这条保证不是无条件免费，版本演进要盯住。
 
@@ -172,7 +177,12 @@ world sandbox-plugin {
 
 于是审计一个插件「到底能干什么」退化成了**读它的导入段**这种静态、可 diff、可进 CI 的动作——这是「可证明性」主线（第 1 章、第 18 章）在插件层的落地：不需要动态观察，二进制本身就自证了它的授权上界。
 
-<Fig name="ch13-wasm-wasi-component-model-01-5a708b1ea213" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-01-5a708b1ea213.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-01-5a708b1ea213.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 ### 13.3.4 用组件封装 MCP 工具：在工具粒度终结困惑的代理人
 

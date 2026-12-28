@@ -126,7 +126,12 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 - **拼接信任链**：驱动把 GPU 度量报告的哈希 extend 进 TD 的 RTMR（TDX 平台）或绑定进 SNP 报告的 `REPORT_DATA`，于是**一份 CPU 侧的签名报告同时代言了 GPU**：验证方看到的不只是固件与内核度量匹配，还包括那张卡的度量匹配且通过了 SPDM 认证。
 - **验证方补一手**：GPU 报告的参考度量（golden measurements）来自 NVIDIA 的 **RIM（Reference Integrity Manifest）服务**，证书链与吊销状态交给 NRAS（NVIDIA Remote Attestation Service）或本地 Verifier 库。注意「RIM」在 Arm（Realm Initial Measurement）与 NVIDIA（Reference Integrity Manifest）两处含义完全不同，读文档容易踩。
 
-<Fig name="ch10-tee-confidential-computing-00-02ffb3ebbc80" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch10-tee-confidential-computing-00-02ffb3ebbc80.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch10-tee-confidential-computing-00-02ffb3ebbc80.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 必须同时记住这套方案的**坦承边界**：显存自身不加密（封装内探针不在范围内）；多卡 NVLink 域内是明文，机密域等于一个 NVLink 分区；宿主机始终看得见传输的**大小与时序**（元数据侧信道）。NVIDIA 官方博客在并发 1–16 的推理测试里报告 CC-on 保留了 CC-off 输出吞吐的 96.1–98.2%——数字真实，但条件是「大 batch、计算密集」；换成交互式低并发、频繁小对象 H2D/D2H 的 Agent 负载，第三方复现的开销能到两位数百分比。选型时不要抄百分比，要抄它的条件。
 
@@ -167,7 +172,12 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 2. **度量等于参考值（reference value）**：报告度量与「你本来打算部署的那个镜像」的度量逐字段相等。参考值要么自己离线算（10.4 节 Lab 干的就是这件事），要么从**透明日志（Rekor 一类的 append-only 日志）**取构建期写入的值——后者公开可审计，避免「换镜像的同时换了参考值」。
 3. **策略达标**：TCB 版本不低于要求（微码/模块打过补丁没有）、属性位正确（比如有没有被允许调试）、报告新鲜（`REPORT_DATA`/nonce 绑定本次会话，防重放）、且**GPU 证据在同一份 token 的声明里**。策略引擎按 RATS（Remote ATtestation procedureS）模型输出**结果 token**（CoCo 里是可承载业务声明的 EAR token，规则用 Rego 写）。
 
-<Fig name="ch10-tee-confidential-computing-01-203680b0cf70" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch10-tee-confidential-computing-01-203680b0cf70.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch10-tee-confidential-computing-01-203680b0cf70.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 注意第 13–15 步的顺序：**先证明，再给凭据**。这与第 15 章的占位符令牌是同一范式——把「长期有效的秘密」换成「一次一验后按需下发的小秘密」，正是主线二（环境权限 → 最小授权）在机密计算里的落点。宿主机全程只搬运密文与证据：既读不到密钥，也无法伪造证据（伪造需要片内私钥）。
 

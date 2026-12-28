@@ -1,0 +1,14 @@
+direction: down
+
+v: 策略校验器
+drv: SandboxDriver\n后端分派 {
+  shape: diamond
+}
+b1: process
+b2: firecracker
+b3: wasmtime
+
+v -> drv
+drv -> b1
+drv -> b2
+drv -> b3

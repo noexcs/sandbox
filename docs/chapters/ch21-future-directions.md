@@ -16,7 +16,12 @@
 
 未来十年的沙箱长什么样？本章把答案拆成三条线：21.1 讲硬件能力架构，21.2 讲形式化验证，21.3 推演面向自主智能体集群的下一代计算底座。全书终章允许前瞻，但每个论断都会标注置信度——**已落地**（今天可在生产使用）、**进行中**（原型/论文阶段，工程化未完成）、**设想**（本书作者的推演，无成熟实现）。请把 21.3 当作设计讨论，而不是产品说明书。
 
-<Fig name="ch21-future-directions-00-b509285c9ac0" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-00-b509285c9ac0.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-00-b509285c9ac0.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 ## 21.1 硬件级能力架构：当指针越界，硬件立刻打断
 
@@ -31,15 +36,30 @@
 
 第 4 项是关键：它让「把整数 `0x7fff...` 强转成指针」这条所有利用链的必经之路在硬件层面失效。你只能从合法能力「派生」新能力，而派生只能收紧边界与权限，不能放宽。
 
-<Fig name="ch21-future-directions-01-c3281ddfad8e" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-01-c3281ddfad8e.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-01-c3281ddfad8e.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）更小的能力在每次访存时都要通过硬件 tag、地址合法性与权限三重检查。
 
-<Fig name="ch21-future-directions-02-f56eb274ef0b" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-02-f56eb274ef0b.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-02-f56eb274ef0b.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 （接上图）一旦检查失败或能力标签被伪造，都落入同一违规陷入路径，但攻击者只得到崩溃而非内存写原语。
 
-<Fig name="ch21-future-directions-03-41b1dba96993" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-03-41b1dba96993.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-03-41b1dba96993.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 任何一次访存——包括函数返回、虚调用、`memcpy` 内部——都过这套检查。越界不再意味着「悄悄写坏相邻的 vtable」，而是「当场陷入」。
 
@@ -97,7 +117,12 @@ CheriBSD 上的二进制有三种 ABI 档位，理解它们就理解了 CHERI �
 
 「这个沙箱经过形式化验证」是一句危险的话，因为至少有三种强度完全不同的「验证」共用这一个词。本书给出一条主轴（图略去了辅助性质）：
 
-<Fig name="ch21-future-directions-04-e7f8e28c38f8" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-04-e7f8e28c38f8.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-04-e7f8e28c38f8.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 - **层次一（实现正确性）**：机器检查「这份代码在所有输入下的行为与形式规约一致」。seL4 是开创者：Klein 等人 2009 年在 SOSP 公布用 Isabelle/HOL 完成的微内核功能正确性证明——约一万行 C 内核代码，机器可检查的证明脚本达到百万行量级，公开口径的投入从约 10 人年起、持续维护至今已累计数倍于此。这是 OS 内核史上第一次「实现级」全证明（已落地）。
 - **层次二（设计完备性）**：证明规约本身满足隔离性质。seL4 团队 2012 年起补上完整性与（带约束的）非干扰机密性定理，使「内核保证隔间」成为定理而非信念。

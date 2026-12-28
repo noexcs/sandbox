@@ -1,0 +1,28 @@
+# macOS Seatbelt 沙箱架构
+direction: down
+
+U: 用户终端\nIDE
+A: 本地 Agent\n持 TCC 授权
+
+seatbelt: Seatbelt 沙箱 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  H: sandbox-exec\n子进程
+  B: 不可信构建脚本
+}
+
+MAC: TrustedBSD MAC
+K: XNU 内核
+TCC: tccd
+esvz: ES 扩展/VZ 兜底
+
+U -> A
+A -> seatbelt.H: SBPL
+seatbelt.H -> seatbelt.B
+seatbelt.B -> MAC: syscall
+MAC -> K: deny EPERM/日志
+A -> TCC: TCC 判定
+TCC -> K
+A -> esvz: 迁入 Guest
+esvz -> K: ES/vsock

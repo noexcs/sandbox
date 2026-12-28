@@ -1,0 +1,20 @@
+# 检查点链与分叉回滚（状态图转分层）
+direction: down
+
+cp0: CP0 沙箱启动
+cp1: CP1 安装依赖\n不可变节点
+cp2: CP2 改 parser.py
+cp3: CP3 运行测试
+alt: 从 CP1 分叉 fork
+cp2b: 尝试另一改法
+
+cp0 -> cp1: 沙箱启动
+cp1 -> cp2: 安装依赖
+cp2 -> cp3: 运行测试
+cp3 -> cp1: 回滚 rollback {
+  style.stroke-dash: 3
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+cp1 -> alt: fork
+alt -> cp2b: 另一改法

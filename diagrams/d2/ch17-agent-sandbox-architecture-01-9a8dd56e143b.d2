@@ -1,0 +1,19 @@
+# 沙箱选型决策·入口（本机 vs 平台）
+direction: down
+
+START: 代码即将执行
+
+Q0: 本机执行? {
+  shape: diamond
+}
+
+OSPRIM: OS 进程原语\nbwrap/Seatbelt
+
+Q1: 可编译 Wasm? {
+  shape: diamond
+}
+
+START -> Q0
+Q0 -> OSPRIM: "是：本机"
+Q0 -> Q1: "否：平台"
+OSPRIM -> Q1: { style.stroke-width: 0; style.stroke: transparent }

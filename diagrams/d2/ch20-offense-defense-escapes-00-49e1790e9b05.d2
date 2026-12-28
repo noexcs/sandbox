@@ -1,0 +1,29 @@
+# 容器逃逸排查决策树（上半）
+direction: down
+
+A: 容器内 UID 0
+
+B: docker.sock\n可访问? {
+  shape: diamond
+}
+C: PID 命名空间\n共享? {
+  shape: diamond
+}
+D: /proc/sys\n可写? {
+  shape: diamond
+}
+
+E: 宿主机 root\n兄弟容器挂载 / {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+F: ptrace 宿主机进程\n读 environ {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+}
+
+A -> B
+B -> E: 是
+B -> C: 否
+C -> F: 是
+C -> D: 否

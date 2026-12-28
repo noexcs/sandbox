@@ -1,0 +1,19 @@
+direction: down
+
+host: 宿主机 控制面\n信任域 {
+  co: 采集器\n赋时戳·脱敏·seq
+  de: 规则引擎\n熔断状态机
+  ch: 哈希链\nMerkle 封印
+
+  co -> de
+  co -> ch
+}
+
+sandbox: 沙箱内部\n不可信域 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  p: 沙箱进程\n工具执行体
+}
+
+host.de -> sandbox.p: 限速·冻结·销毁

@@ -1,0 +1,28 @@
+direction: down
+
+P0: 进程五集\nperm/eff/inh/bnd/amb
+
+F0: 文件三集\nperm/inh/eff
+
+EX: execve(F)
+
+R1: P'perm\n计算规则
+
+R2: P'inh\n不变
+
+R3: P'eff\n依 exec 位
+
+R4: P'bset\n仅 prctl 收窄
+
+P1: execve 后进程
+
+P0 -> EX
+F0 -> EX
+EX -> R1
+EX -> R2
+EX -> R3
+EX -> R4
+R1 -> P1
+R2 -> P1
+R3 -> P1
+R4 -> P1

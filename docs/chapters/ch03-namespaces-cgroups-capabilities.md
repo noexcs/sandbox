@@ -87,7 +87,12 @@ struct nsproxy {
 
 `setns(2)` 的标准流程是：打开目标进程 `/proc/<pid>/ns/<type>` 拿到文件描述符，再 `setns(fd, nstype)` 把自己接上去。这里有一条**加入顺序的铁律**：如果要一次性加入多个同属某个非 root user namespace 的命名空间，必须先 `setns` 那个 user namespace，再 `setns` 其余的——因为每一次 `setns` 都要在目标命名空间的属主 user namespace 里校验 `CAP_SYS_ADMIN`，先把自己搬进对的 user 世界，后面才拿得到相应权限。
 
-<Fig name="ch03-namespaces-cgroups-capabilities-00-59fcccfaff1a" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-00-59fcccfaff1a.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-00-59fcccfaff1a.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 ### 3.1.4 User Namespace：Rootless 的引擎，也是攻击面的放大器
 
@@ -346,7 +351,12 @@ P'(bounding)    =  P(bounding)        # execve 不改变 Bounding，只能经 pr
 若 F 非特权（既非 setuid/setgid、也无文件能力位）：P'(permitted/effective) 还会并入 P(ambient)（受 bset 约束）
 ```
 
-<Fig name="ch03-namespaces-cgroups-capabilities-01-a7ac52f3d9bb" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-01-a7ac52f3d9bb.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-01-a7ac52f3d9bb.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 两个常被误解的点：**其一，Effective 清空意味着"有也等于没有"**——一个 Permitted 里有 `CAP_NET_BIND_SERVICE` 但 Effective 没有的程序，绑定 80 端口仍会 `EACCES`，必须显式把该位提进 Effective。**其二，Bounding 只能单向收窄**：`prctl(PR_CAPBSET_DROP)` 或 `capsh --bounding=` 能把某位永久从天花板抹掉，此后即使 `execve` 了一个 `setuid` 程序也无法再获得它——这正是"自我锁死、不可反悔"的安全范式，和 Landlock 策略不可撤销、`PR_SET_NO_NEW_PRIVS` 不可清除是同一条哲学主线。
 
