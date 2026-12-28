@@ -25,13 +25,13 @@ Wasm 的安全保证不是「我们加了很多检查」，而是**指令集设�
 
 ### 13.1.1 线性内存与护栏页：越界读写的物理归宿
 
-每个 Wasm 实例拥有一块**线性内存（Linear Memory）**：一段从 0 开始、按页（64 KiB）增长的、连续的 `u8` 数组。Guest 里的「指针」不是宿主机虚拟地址，而是**相对线性内存起始的 32 位偏移**。这一点是地基：C 语言里 `malloc` 返回的指针、可以指向内核栈、指向 libc 的 `system`——在 Wasm 里，所谓指针最远也只能指向线性内存内或它之外的一小段。
+本章默认演示 wasm32 单内存的 core module：每个实例拥有一块**线性内存（Linear Memory）**——一段从 0 开始、按页（64 KiB）增长的、连续的 `u8` 数组（Wasm 3.0 已标准化多内存与 64 位线性内存 Memory64，届时一个实例可有多块内存、偏移可达 64 位，下面护栏页论证的前提随之改变，见本节末）。Guest 里的「指针」不是宿主机虚拟地址，而是**相对线性内存起始的 32 位偏移**。这一点是地基：原生 C 指针可指向进程地址空间内任意可达对象——libc 的数据、`system` 的代码，唯独不能直接解引用内核栈（页表与 KPTI 挡在那里）；而 Wasm 里所谓指针最远也只能指向线性内存内或它之外的一小段。
 
 问题变成：偏移越界（比如 `array[1000000]`）会怎样？Wasmtime 在 64 位宿主机上的做法是**预留整段虚拟地址空间 + 护栏页（Guard Page）**，把边界检查从「一条分支」摊薄成「硬件页表」：
 
-1. 实例创建时，运行时用 `mmap(NULL, 4 GiB, PROT_NONE, MAP_NORESERVE, ...)` 先**预留**一整段 4 GiB 连续虚拟地址区间（Wasm32 线性内存最大 4 GiB，所以任何 32 位偏移都能落进这段区间）。这只是地址空间预留，`MAP_NORESERVE` + 后续按需 `mprotect` 意味着不占真实物理内存、也不占 swap 承诺。
+1. 实例创建时，运行时先 `mmap` 一段 `PROT_NONE` 连续虚拟地址区间把线性内存「兜」起来：可寻址段按 `Config::memory_reservation` 预留（wasm32 线性内存最大 4 GiB，故默认按 4 GiB 预留，任何 32 位偏移都落得进），其后再接一段由 `Config::memory_guard_size` 指定的**额外护栏尾区**（64 位宿主默认 32 MiB）——所以总预留略大于 4 GiB。这只是地址空间预留，`MAP_NORESERVE` + 后续按需 `mprotect` 意味着不占真实物理内存、也不占 swap 承诺。
 2. 线性内存的**实际长度**（`memory.grow` 前可能只有一页）通过 `mprotect` 把这段区间**头部**设为 `PROT_READ|PROT_WRITE`，其余仍是 `PROT_NONE` 的护栏页。
-3. 编译后的访存指令算出有效地址 = 内存基址（base pointer）+ 偏移（u32）。由于区间整体预留了 4 GiB，`base + (任意 u32)` **永远不会逃出这段预留**——它要么落进可读写区（合法访问），要么落进 `PROT_NONE` 护栏页。
+3. 编译后的访存指令算出有效地址 = 内存基址（base）+ 指令里的静态偏移 immediate + 动态下标（u32），并读写「访问宽度」那么多字节。动态下标无论取值都被 4 GiB 可寻址预留兜住；真正可能探出线性内存末端的是「静态偏移 + 访问宽度」这部分——由那段 `memory_guard_size` 护栏尾区兜底（默认 32 MiB 只覆盖小于 32 MiB 的静态偏移，更大的偏移编译器仍插显式边界检查）。落进护栏尾区或 `PROT_NONE` 空洞即触发 trap，而非逃到预留区之外。
 
 于是：合法的越界偏移访问护栏页 → CPU 抛 `SIGSEGV` → Wasmtime 安装的信号处理器（以 `SA_SIGINFO` 注册，收到 `SIGSEGV` 后查一个「哪些 PC 属于 Wasm 编译代码」的范围表）把这次硬件异常翻译成一次 **Wasm Trap**，安全地 unwinding 回宿主机，**绝不触碰预留区之外的宿主机内存**。
 
@@ -44,7 +44,7 @@ Wasm 的安全保证不是「我们加了很多检查」，而是**指令集设�
 </figure>
 
 
-需要点破的失效模式：护栏页的成立依赖「偏移是 32 位、区间预留 ≥ 4 GiB」这一前提。Wasm 64 位内存提案（Memory64）下偏移可达 64 位，无法再靠一段预留兜底，编译器必须退回**逐次显式边界检查**——这条保证不是无条件免费，版本演进要盯住。
+需要点破的失效模式：护栏页「靠一段预留兜底」的把戏依赖「偏移是 32 位、可寻址段预留 ≥ 4 GiB」这一前提。Wasm 3.0 已把 **Memory64**（64 位线性内存）与**多内存**标准化——它们早已不是「提案」。Memory64 下偏移可达 64 位，无法再用一段固定预留兜底，编译器退回**逐次显式边界检查**；多内存则让「每实例一块基址」的护栏布局变成每块内存各有一套 base / reservation / guard（Wasmtime 的支持与启用版本以其文档为准）。这条保证不是无条件免费，版本演进要盯住。
 
 ### 13.1.2 调用栈与线性内存分离：栈溢出没有靶子
 
@@ -206,7 +206,7 @@ Wasm 不是银弹。它的安全模型漂亮，但要跑今天的真实负载，
 ### 13.4.2 POSIX 完整度、线程与 fork/exec
 
 - **线程**。Wasm 核心规范的多线程能力迟迟未定。Preview1 时代的 `wasi-threads`（`wasi_thread_spawn` + 共享内存）是过渡方案，与组件模型不兼容；正在推进的是 **shared-everything-threads** 提案——让多个实例/组件通过共享线性内存协作，语义更完整但仍在演进。今天多核并行在 Wasm 里仍是「按负载评估」而非「开箱即用」。
-- **fork/exec**。没有成熟的 POSIX `fork(2)`/`execve(2)` 语义。Wasm 进程模型是「一个实例一个线性内存」，没有「复制地址空间再 exec 别的可执行文件」的概念。`wasi:cli` 给了 `run` 入口、有 `wasi-process` 提案探索「启动子组件」，但和原生进程树差得远——大量依赖「spawn 子进程」的软件栈移植困难。
+- **fork/exec**。没有成熟的 POSIX `fork(2)`/`execve(2)` 语义。Wasm 进程模型是「一个实例一片（wasm32 默认单块）线性内存」，没有「复制地址空间再 exec 别的可执行文件」的概念。`wasi:cli` 给了 `run` 入口、有 `wasi-process` 提案探索「启动子组件」，但和原生进程树差得远——大量依赖「spawn 子进程」的软件栈移植困难。
 - **socket/网络**。`wasi:sockets` 提供 BSD-套接字风格的接口，但成熟度、异步模型、与真实 TCP/UDP 的契合仍在完善，组件化出站（`wasi:http`）反而更常用。
 
 ### 13.4.3 GPU / WebGPU 早期
@@ -217,14 +217,14 @@ Wasm 不是银弹。它的安全模型漂亮，但要跑今天的真实负载，
 
 | 维度 | Wasmtime | WasmEdge | wasmCloud |
 | --- | --- | --- | --- |
-| 定位 | Bytecode Alliance **旗舰**，规范参考实现与最硬的沙箱实现 | CNCF 项目，偏**云原生 + AI 推理**边缘部署 | CNCF 项目，分布式 **actor 模型**应用平台 |
+| 定位 | Bytecode Alliance **旗舰**生产运行时，最硬的沙箱实现之一 | CNCF 项目，偏**云原生 + AI 推理**边缘部署 | CNCF 项目，分布式组件/应用平台（v2.0 起转向 K8s 原生；"actor 模型"为 v1 口径） |
 | 编译器后端 | Cranelift（AOT/JIT） | LLVM / AOT 与解释器多后端 | 底层复用 Wasmtime |
 | WASI/组件模型 | 最全、最先行（fuel、epoch、pooling、组件模型领先落地） | 支持并叠加大量非标准**扩展**（socket 网络、AI 插件等） | 面向组件模型 + actor 组合 |
-| 能力/签名 | 导入段即能力清单 | 扩展导入较多，能力面更需宿主机把关 | **wascap**：对组件签名并嵌入 JWT 能力声明（签发者/主体/能力集），运行前校验签名与声明 |
-| 编排/分布式 | 单引擎 SDK（Rust/多语言绑定） | 单机/边缘运行时 + containerd 集成 | 内置 NATS 消息总线、跨节点 actor 调度、host 集群 |
-| 典型选型 | 做**通用插件/工具沙箱**，要最贴近规范的默认拒绝 | 边缘/AI 推理、要现成的网络与 NN 扩展 | 构建**多节点 actor 微服务/Agent 网格**，看重签名能力证明 |
+| 能力/签名 | 导入段即能力清单 | 扩展导入较多，能力面更需宿主机把关 | v2：OCI artifact 签名 + attestation、身份走 SPIFFE/SPIRE（v1 的 **wascap** 把 JWT 能力声明嵌进 `.wasm`，已被取代） |
+| 编排/分布式 | 单引擎 SDK（Rust/多语言绑定） | 单机/边缘运行时 + containerd 集成 | K8s operator + CRD 声明式部署、底层 etcd；NATS 仅作 operator↔host 控制面（v1 才把 NATS 当内置数据面总线） |
+| 典型选型 | 做**通用插件/工具沙箱**，要最贴近规范的默认拒绝 | 边缘/AI 推理、要现成的网络与 NN 扩展 | 构建**多节点分布式组件/Agent 网格**、偏好 K8s 原生声明式部署（v2） |
 
-`wascap` 值得单独点出：它把「这个组件声称自己是谁、由谁签发、被授予哪些能力」以**签名 JWT** 形式嵌进 `.wasm` 自定义段，运行时先验签再按声明的能力接线——这是把「能力证明」（第 1 章主线三「可证明性」）做进了工件本身，配合远程证明可用于「不可信宿主机上验证插件确为某方签发」的场景（对照第 10 章远程证明）。
+`wascap` 是 wasmCloud **v1** 的机制，值得单独点出：它把「这个组件声称自己是谁、由谁签发、被授予哪些能力」以**签名 JWT** 形式嵌进 `.wasm` 自定义段，运行时先验签再按声明的能力接线——这是把「能力证明」（第 1 章主线三「可证明性」）做进了工件本身，配合远程证明可用于「不可信宿主机上验证插件确为某方签发」的场景（对照第 10 章远程证明）。**需说明：wasmCloud v2.0（2026 年发布）已把这套 JWT 能力声明迁移到 OCI artifact 签名 + attestation、身份改由 SPIFFE/SPIRE 承担**，wascap 因此属历史机制；选型时按目标集群的 wasmCloud 大版本确认身份/证明方案。
 
 ## 13.5 动手实验（Lab）：燃料限额 + 只读预打开 + 三种失败
 
@@ -284,7 +284,7 @@ pub extern "C" fn add(a: i32, b: i32) -> i32 {
 
 /// 越权 I/O：尝试往只读预打开目录 /sandbox 写一个新文件。
 /// 入参为线性内存里一段 UTF-8 路径（宿主机用 add_to_linker 后 guest 自行准备）。
-/// 返回：0=成功(不该发生)；负数=WASI errno（写只读目录应为 EROFS/EACCES）。
+/// 返回：0=成功(不该发生)；负数=WASI Preview1 errno（wasmtime 对只读目录的创建请求映射为 Errno::Perm=63；底层若回只读文件系统/权限错则映射为 ROFS=69/ACCES=2）。
 #[no_mangle]
 pub extern "C" fn try_write_evil() -> i32 {
     match std::fs::write("/sandbox/evil.txt", b"pwned by a poisoned plugin") {
@@ -330,8 +330,8 @@ edition = "2021"
 
 [dependencies]
 anyhow = "1"
-# 示例基于 wasmtime 2x。wasi 在 2x 已从 core 拆到独立 crate；
-# 具体 linker 接线函数名随 minor 版本有出入，见正文说明。
+# 示例基于 wasmtime 25（已按 25.0.x 实编译验证）：wasi 已拆到独立 crate，
+# preview1 接线走 wasmtime_wasi::preview1 + WasiP1Ctx，见 13.5.3 正文说明。
 wasmtime = "25"
 wasmtime-wasi = "25"
 ```
@@ -343,34 +343,36 @@ wasmtime-wasi = "25"
 //! 目标 OS：Linux/macOS x86_64/aarch64，非 root 即可。
 
 use anyhow::Result;
-use wasmtime::{
-    Caller, Config, Engine, Extern, Linker, Module, Store, Trap,
-};
-use wasmtime_wasi::WasiCtxBuilder;
+use wasmtime::{Config, Engine, Linker, Module, Store, Trap};
+use wasmtime_wasi::preview1::WasiP1Ctx;
+use wasmtime_wasi::{DirPerms, FilePerms, WasiCtxBuilder};
 
 fn main() -> Result<()> {
-    // —— 1. 引擎与配置：开燃料计量 + 开纪元中断 ——
+    // —— 1. 引擎与配置：开燃料计量 ——
     let mut config = Config::new();
-    config.consume_fuel(true);          // 启用 fuel
-    config.epoch_interruption(true);    // 备用：到点抢占（本例主要靠 fuel 演示）
+    config.consume_fuel(true);          // 启用 fuel（用例 D 的超时靠它）
+    // 注：若这里再开 epoch_interruption，就必须同时给 store 调 set_epoch_deadline；
+    // wasmtime 25 里 store 的默认 epoch 截止是 0，只开配置不配截止会令每次 call 立即 trap。
+    // 本例不演示 epoch，故不开启（抢占语义见 13.1.4）。
     let engine = Engine::new(&config)?;
 
     // —— 2. 只读预打开目录：仅授予 sandbox-data，且只读 ——
     // 这是「能力接线」：guest 拿不到任何其它目录，也拿不到绝对根。
     let mut wasi = WasiCtxBuilder::new();
     wasi.inherit_stdout(); // 仅给标准输出，方便观察
-    // read_only=true 是「越权 I/O」实验成立的关键
-    wasi.preopened_dir("./sandbox-data", "/sandbox", /* read_only */ true)?;
-    let wasi_ctx = wasi.build();
+    // DirPerms::READ + FilePerms::READ（目录只读、文件不可写）是「越权 I/O」实验成立的关键；
+    // wasmtime 25 的 preopened_dir 签名是 (host_path, guest_path, DirPerms, FilePerms)。
+    // 相对路径基于宿主机运行目录（脚本里是 host/），故用 ../sandbox-data 指回仓库根的同名目录。
+    wasi.preopened_dir("../sandbox-data", "/sandbox", DirPerms::READ, FilePerms::READ)?;
 
-    let mut store: Store<_> = Store::new(&engine, wasi_ctx);
+    // preview1 的接线要的是 WasiP1Ctx（build_p1 构造），不是 build() 返回的 WasiCtx。
+    let mut store: Store<WasiP1Ctx> = Store::new(&engine, wasi.build_p1());
     // 燃料上限：够 add/写尝试跑完，但远不够 spin_forever 转完 —— 演示配额
     store.set_fuel(50_000)?;
 
     // —— 3. 链接 WASI Preview1 符号到 linker ——
-    let mut linker: Linker<_> = Linker::new(&engine);
-    // wasmtime 2x：preview1 接线。部分 minor 版本写作 wasmtime_wasi::add_to_linker
-    // 或 linker.wasi().build()，以 cargo doc / 官方 examples 为准。
+    let mut linker: Linker<WasiP1Ctx> = Linker::new(&engine);
+    // wasmtime 25：preview1 同步接线；闭包把 Store 的自定义数据映射成 &mut WasiP1Ctx。
     wasmtime_wasi::preview1::add_to_linker_sync(&mut linker, |cx| cx)?;
 
     // —— 4. 加载并实例化插件 ——
@@ -385,7 +387,7 @@ fn main() -> Result<()> {
     // —— 用例 B：越权写只读目录，应返回负 errno ——
     let tw = instance.get_typed_func::<(), i32>(&mut store, "try_write_evil")?;
     let errno = tw.call(&mut store, ())?;
-    println!("[B] try_write_evil() 返回 errno = {errno}  // 期望负值：ROFS/EACCES，I/O 被能力层拒绝");
+    println!("[B] try_write_evil() 返回 errno = {errno}  // 期望负值：wasmtime 只读目录→WASI Errno::Perm(-63)，I/O 被能力层拒绝");
     if errno == 0 {
         println!("    !! 不应发生：只读预打开居然被写入了");
     }
@@ -420,7 +422,7 @@ fn main() -> Result<()> {
 }
 ```
 
-> 关于版本：`wasmtime = "25"` 仅是「2x 线」的代表写法。wasmtime 在 24 前后把 `WasiCtxBuilder` 从 core 移到 `wasmtime-wasi`、preview1 接线函数在若干 minor 间改名（`add_to_linker` / `add_to_linker_sync` / `WasiLinker::build` 等）。**逻辑骨架稳定**：开 `consume_fuel`、`preopened_dir(read_only)`、`set_fuel`、分别 `get_typed_func` 后 `call` 并分类 `Err`。个别 linker 行按你 `cargo doc` 出来的签名对齐即可。
+> 关于版本：以上代码按 `wasmtime = "25"`（25.0.x）实编译跑通，三处 API 细节容易踩坑，逐一钉住：① `WasiCtxBuilder::preopened_dir` 的签名是 `(host_path, guest_path, DirPerms, FilePerms)`，**不是**第三个 `bool` 参数——只读靠 `DirPerms::READ, FilePerms::READ`；② preview1 接线用 `wasmtime_wasi::preview1::add_to_linker_sync`，它面向 `WasiP1Ctx`，故 `Store`/`Linker` 的类型参数是 `WasiP1Ctx`、要用 `wasi.build_p1()`（而非返回 `WasiCtx` 的 `build()`）构造；③ 开了 `epoch_interruption` 必须配套 `set_epoch_deadline`，否则 store 默认截止为 0、每次调用立即 trap——本例只用 fuel 故不开。**逻辑骨架稳定**：`consume_fuel` → `preopened_dir(..., DirPerms::READ, FilePerms::READ)` → `set_fuel` → 分别 `get_typed_func` 后 `call` 并分类 `Err`。
 
 ### 13.5.4 构建与运行
 
@@ -435,7 +437,8 @@ rustup target add wasm32-wasip1
 # 1) 编译插件为 wasm
 ( cd guest && cargo build --target wasm32-wasip1 --release )
 
-# 2) 准备只读预打开目录的示例内容（目录本身权限可任意，只读由宿主机 preopened_dir 决定）
+# 2) 准备只读预打开目录的示例内容（在仓库根创建；只读由宿主机 preopened_dir 决定，
+#    与目录本身权限无关。宿主机在 host/ 下运行，故其 main.rs 用 ../sandbox-data 指回这里）
 mkdir -p sandbox-data
 printf 'hello from host, this dir is mounted READ-ONLY into guest at /sandbox\n' \
   > sandbox-data/note.txt
@@ -448,14 +451,14 @@ printf 'hello from host, this dir is mounted READ-ONLY into guest at /sandbox\n'
 
 ```text
 [A] add(40,2) = 42   // 正常调用，能力接线无误
-[B] try_write_evil() 返回 errno = -30  // 期望负值：ROFS/EACCES，I/O 被能力层拒绝
+[B] try_write_evil() 返回 errno = -63  // WASI Preview1 Errno::Perm（DirPerms::READ 拒绝创建），I/O 被能力层拒绝
 [C] oob_write() → Wasm Trap（越界访存被护栏页拦下）: error while executing at wasm backtrace ...
     是否为访存越界 Trap: true
 [D] spin_forever() → Wasm Trap（燃料耗尽）: not enough fuel remaining in store
     燃料: 调用前≈50000 → 调用后≈0（耗尽至 0 触发抢占）
 ```
 
-`errno = -30`（`EROFS`，只读文件系统）在不同宿主机可能落在 `-30`/`-13`(`EACCES`)，**关键是它为负**——I/O 在 WASI 能力层就被拒，guest 的写调用从未触达宿主机文件系统。C 行末尾的 backtrace 文字随版本措辞不同，**关键是它是一条 Wasm Trap 而非宿主机 SIGSEGV 崩溃**：护栏页把恶意访存关进了 trap，宿主机进程安然无恙。D 行的 `not enough fuel remaining in store` 是 fuel 计量的直接证据。三种失败分别落在**能力接线、硬件边界、资源计量**三条正交防线上——这正是本章反复强调的「纵深」。
+`errno = -63` 是 **WASI Preview1 的 `Errno::Perm`**：wasmtime 对 `DirPerms::READ` 预打开目录的创建请求走内部 `NotPermitted`，preview1 映射为 `Perm`（63）。注意 guest 返回的是**负数 WASI errno 而非 Linux errno**——若底层实现回的是只读文件系统/权限错，则映射为 WASI `ROFS`(69)/`ACCES`(2)，不要与 Linux 的 `EROFS`(-30)/`EACCES`(-13) 混为一谈。**关键是它为负**——I/O 在 WASI 能力层就被拒，guest 的写调用从未触达宿主机文件系统。C 行末尾的 backtrace 文字随版本措辞不同，**关键是它是一条 Wasm Trap 而非宿主机 SIGSEGV 崩溃**：护栏页把恶意访存关进了 trap，宿主机进程安然无恙。D 行的 `not enough fuel remaining in store` 是 fuel 计量的直接证据。三种失败分别落在**能力接线、硬件边界、资源计量**三条正交防线上——这正是本章反复强调的「纵深」。
 
 ## 13.6 案例复盘：逃逸面不在内存，在能力接线
 
@@ -488,7 +491,7 @@ printf 'hello from host, this dir is mounted READ-ONLY into guest at /sandbox\n'
 | 要跑**既有** Linux 二进制 / 任意 `.so` / 复杂原生依赖 | ❌ 不推荐 | 无 ELF/无动态链接（13.4.1）；改用容器（第 6）或 MicroVM（第 9） |
 | 依赖 `fork`/`exec`/成熟线程/完整 POSIX 的进程模型 | ❌ 暂不推荐 | 线程与进程语义未定型（13.4.2）；改 MicroVM 或 gVisor（第 7） |
 | 性能敏感 / 依赖 CUDA 私有特性的 GPU 推理 | ⚠️ 视情况 | `wasi-nn`/`wasi:webgpu` 早期（13.4.3）；要透传走 nvproxy/机密 GPU |
-| 构建分布式多节点 actor/Agent 网格，且看重签名能力证明 | ✅ 选 wasmCloud | wascap 把能力证明嵌入工件（13.4.4） |
+| 构建分布式多节点组件/Agent 网格，偏好 K8s 原生声明式部署 | ✅ 选 wasmCloud | v2 走 K8s operator + OCI/SPIFFE 证明；v1 用 wascap 把能力证明嵌入工件（13.4.4） |
 
 **结论一句话**：把 Wasm 当「**默认拒绝的能力沙箱**」用——它在「可编译为 Wasm、能力可精确声明」的负载上给出了比容器更硬、比 VM 更轻的安全-启动比；把它当「通用 Linux 替代品」用则会处处碰壁。**别只信指令边界，能力接线（host function / 出站代理实现）才是真正要评审的逃逸面。**
 
@@ -498,7 +501,7 @@ printf 'hello from host, this dir is mounted READ-ONLY into guest at /sandbox\n'
 - Fuel 计「消耗量」给可复现配额，Epoch 按「轮次」给实时抢占，二者正交常并用；AOT + 池化分配器把实例化做到微秒级，是「每请求一个全新实例」的工程前提。
 - WASI 把系统资源全部改成「不声明就不存在」的可选能力：无环境 FS/时钟/随机数；预打开目录以**已打开的 fd**为能力载体，配 `openat` fd 链 + `..` 在预打开内解析（cap-std 消灭 Ambient Authority，呼应第 1 章主线二）防穿越。Preview1→0.2 是把「系统调用」重写成「能力接口」。
 - 组件模型的 **imports 即机器可读的能力清单**，部署期宿主机逐条接线、未声明即无、且运行时无法偷偷多要——把「插件能干什么」变成静态可读、可进 CI 的事实。MCP 工具「一个工具一个组件、能力精确到 URL scheme」从**结构上**终结困惑的代理人。
-- 现实短板：跑不了既有 Linux 二进制/原生动态库、线程与 fork/exec 语义未定、GPU/WebGPU 早期。Wasmtime（规范最硬/通用沙箱）、WasmEdge（云原生+AI 推理扩展）、wasmCloud（actor + wascap 能力证明）各司其职。
+- 现实短板：跑不了既有 Linux 二进制/原生动态库、线程与 fork/exec 语义未定、GPU/WebGPU 早期。Wasmtime（规范最硬/通用沙箱）、WasmEdge（云原生+AI 推理扩展）、wasmCloud（v2 K8s 原生分布式组件平台；v1 才用 actor + wascap）各司其职。
 - 案例教训：Wasm 至今无公开「纯内存越界逃宿主机」在野利用——指令边界经受住了实战；**真实逃逸面是能力接线错误**（宽 host function 引发的困惑的代理人），安全 = min(边界执行, 宿主机函数面)。
 
 **下一章预告**：本章的 Wasm 实例与前面各章的 MicroVM 都能秒级起停，但 Agent 真正需要的是「探索—回滚」的**状态**能力——文件系统与快照如何做到既要快、又要隔离配额、还要防 I/O 干扰，详见[第 14 章](ch14-filesystem-snapshots.md)。
@@ -509,5 +512,5 @@ printf 'hello from host, this dir is mounted READ-ONLY into guest at /sandbox\n'
 - **Bytecode Alliance 官方文档与 `wasmtime` 仓库 `docs/`** —— 读 fuel、epoch interruption、pooling allocator、组件模型的实现细节与 API；`SECURITY.md` 与 GitHub Security Advisories 看运行时真实公告历史。
 - **`WASI 0.2` 规范（`WebAssembly/WASI` 仓库 `docs/`）与 `cap-std` 文档（Fitzgerald）** —— 读「预打开目录 / 无环境时钟 / `openat` fd 链」如何把环境权限改造成能力，以及 cap-std「消除 Ambient Authority」的类型设计。
 - **Component Model 与 `wit-bindgen` 仓库** —— 读 WIT、canonical ABI 的 lift/lower、`resource` 句柄的语义，理解「imports 即能力清单」的机制根基。
-- **`wasmCloud` 文档中的 `wascap` / 签名与能力声明** —— 读把 JWT 能力声明嵌入 `.wasm`、运行前验签的设计，与第 10 章远程证明、第 1 章可证明性主线对照。
+- **`wasmCloud` 文档中的签名与能力/身份声明** —— v1 读 `wascap` 把 JWT 能力声明嵌入 `.wasm`、运行前验签的设计；v2.0 起改读 OCI artifact 签名/attestation 与 SPIFFE/SPIRE 身份，与第 10 章远程证明、第 1 章可证明性主线对照。
 - **Norm Hardy（1988）,*The Confused Deputy: (or different capabilities different understanding)*** —— 困惑的代理人原始论文，本章用 MCP 工具组件化终结它的理论依据（第 1 章已立论，此处是机制应用）。

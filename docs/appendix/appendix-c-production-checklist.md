@@ -31,7 +31,7 @@
 - [ ] 只读根文件系统 + 显式 tmpfs 可写目录（`/tmp` 限大小、`noexec`/`nosuid` 视需要）。
   - 验证：`mount | grep ' / '` 含 `ro`；`findmnt` 核对选项。
 - [ ] 屏蔽敏感路径（`/proc/kcore`、`/proc/acpi`、`/sys/firmware`、`/sys/kernel/*` 等）+ `maskedPaths`。
-  - 验证：`stat -Lc '%Hr' /proc/kcore` 应输出 `1:3`（maskedPaths 是把 /dev/null bind-mount 到该路径——不是符号链接，`readlink` 看不到；真 kcore 是 1:1）。
+  - 验证：`stat -Lc '%Hr:%Lr' /proc/kcore` 应输出 `1:3`，且 `test -c /proc/kcore` 为真（maskedPaths 是把 /dev/null bind-mount 到该路径——不是符号链接，`readlink` 看不到；真 kcore 是 1:1 的 mem 字符设备。注意 `%Hr` 只给主设备号，须 `%Hr:%Lr` 才拼得出 "1:3"，`%Hd`/`%Ld` 是所在文件系统的 st_dev，不能用）。
 - [ ] 禁用/收紧 `ptrace`、`process_vm_readv`、`kexec_load`、`init_module`/`finit_module`、`userfaultfd`（若不需要）、`bpf`（沙箱内不该有）。
   - 验证：自定义 seccomp profile 覆盖清单 + `strace` 验证被 `EPERM/ENOSYS`。
 - [ ] seccomp 采用**白名单**（或官方默认 profile 之上裁剪），且**同时检查 arch 字段**（防 x32/i386 ABI 混淆绕过）。
@@ -64,7 +64,7 @@
 ## C.5 资源层
 
 - [ ] 🔴 CPU 配额（`cpu.max`）、内存硬限（`memory.max`）+ swap 限（`memory.swap.max`）+ PID 上限（`pids.max`）。
-  - 验证：fork bomb / 内存炸弹在限额内被 OOM/EBUSY 拦下（见第 3/19 章实验）。
+  - 验证：fork bomb 撞 `pids.max` 时 `fork`/`clone` 返回 `EAGAIN`（EINTR/EBUSY 都不是这两类限额的失败码）；内存炸弹申请返回 `ENOMEM` 或被 cgroup OOM killer 杀掉（见第 3/19 章实验）。
 - [ ] 磁盘配额（Project Quota / 独立块设备）+ inode 限制，`io.max` 限流。
   - 验证：`dd` 填盘 / `mkdir` 造百万文件被配额拒。
 - [ ] 🔴 最大执行**墙钟超时** + **CPU 时间超时** + 空闲休眠（Scale-to-Zero）。

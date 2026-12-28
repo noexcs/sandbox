@@ -19,7 +19,7 @@
 
 ### 8.1.1 Ring 压缩的终结：VT-x、AMD-V 与 ARM EL2
 
-Popek 与 Goldberg 在 1974 年给出了可虚拟化 ISA 的形式条件：特权指令在用户态执行时行为必须发生可察觉的变化（良性陷阱）。x86 恰好是最著名的反例——十余条敏感指令（`SGDT`、`SIDT`、`POPF` 等）在 ring3 执行时静默失败而非触发异常，Guest 内核会立刻发现异常。在硬件扩展落地前，工业界用两条绕行路线撑起了虚拟机市场：二进制动态翻译（VMware Workstation，Sugerman 等，OSDI 2002）与环压缩技巧（Xen 早期用任务门在 ring1 跑客户机内核、用户模式 Linux 用系统调用替代特权指令，见第 3 章）。共同点是软件替 CPU 补课，性能与正确性都打了折扣。
+Popek 与 Goldberg 在 1974 年给出了可虚拟化 ISA 的形式条件：特权指令在用户态执行时行为必须发生可察觉的变化（良性陷阱）。x86 恰好是最著名的反例——十余条敏感指令（`SGDT`、`SIDT`、`POPF` 等）在 ring3 执行时静默失败而非触发异常，Guest 内核会立刻发现异常。在硬件扩展落地前，工业界用两条绕行路线撑起了虚拟机市场：二进制动态翻译与 hosted VMM（VMware Workstation，Sugerman、Venkitachalam、Lim，USENIX ATC 2001）与环压缩技巧（Xen 早期用任务门在 ring1 跑客户机内核、用户模式 Linux 用系统调用替代特权指令，见第 3 章）。共同点是软件替 CPU 补课，性能与正确性都打了折扣。
 
 硬件辅助虚拟化把补课改成了改教材。x86 的做法是在 ring 模型之外再加一个维度：**根模式（VMX root）与非根模式（VMX non-root）**。Intel VT-x（2005 年末随 Pentium 4 出货，AMD-V/SVM 于次年 2006 年随 Opteron/Athlon 64 跟进）引入 `VMXON`/`VMLAUNCH`/`VMRESUME` 指令；AMD SVM 用 `VMRUN`/`VMEXIT`。核心数据结构是一份 4 KiB 的硬件状态包：Intel 称 VMCS，AMD 称 VMCB。它包含四个逻辑区域：Guest 状态区（寄存器、控制寄存器、段描述符缓存）、Host 状态区、控制区与只读退出信息区。VMM 在根模式执行 `VMLAUNCH`（首次）或 `VMRESUME`（之后），CPU 从 VMCS 装载 Guest 状态、切入非根模式直接跑在物理核上——**Guest 的绝大多数指令没有任何开销，它就是在裸硬件上执行**。当 Guest 触到控制区里设定的拦截条件时，CPU 硬件自动完成现场保存（Guest 状态写回 VMCS、Host 状态从 VMCS 装载）、切回根模式并从固定的入口地址继续执行——这就是 VM-Exit。控制区里的每一位都是一次「是否拦截」的交易，这也是 VM-Exit 触发源的完整清单（Intel 手册列出的基本退出原因有 60 余种）：
 
@@ -37,7 +37,7 @@ Popek 与 Goldberg 在 1974 年给出了可虚拟化 ISA 的形式条件：特�
 | 主动超调用 | `VMCALL`/`VMMCALL` | `VMCALL`/`VMMCALL` | 用户态或内核（Hyper-V 模拟） | 半虚拟化通道，本身可控 |
 | 致命状态 | triple fault | `TRIPLE_FAULT` → `KVM_EXIT_SHUTDOWN` | 用户态决定重启或销毁 | — |
 
-值得单独记住三个「主动让步」的退出：`KVM_EXIT_HLT`、`KVM_EXIT_IO`、`KVM_EXIT_MMIO`——它们分别对应 8.4 节 Lab 里的 Guest 输出通道、遗留设备访问和 virtio-pci 通知。一次退出+重入的固定开销在现代 x86 上是数千时钟周期量级，且 Spectre/L1TF 等漏洞的缓解措施（retpoline、进入前刷缓存/微架构状态）进一步加重了它——KVM Forum 2019 上 Andrea Arcangeli 的 VM-Exit 微优化工作正是为此。因此虚拟化性能工程的主旋律从来不是「让退出更快」，而是**消灭退出**：virtio 批量传输摊薄 I/O 退出、halt-polling 摊薄 HLT、in-kernel irqchip（`KVM_CREATE_IRQ_CHIP`）让中断注入完全不出内核、`KVM_CAP_X86_DISABLE_EXITS`（Linux 5.0+）甚至允许对可信 Guest 关闭 HLT/PAUSE/MWAIT 拦截。
+值得单独记住三个「主动让步」的退出：`KVM_EXIT_HLT`、`KVM_EXIT_IO`、`KVM_EXIT_MMIO`——前两者正是 8.4 节 Lab 用到的全部退出：Guest 经 0x402 端口写输出是 `KVM_EXIT_IO`，`HLT` 后停机是 `KVM_EXIT_HLT`；`KVM_EXIT_MMIO` 则对应 8.2.1 提到的 virtio-pci BAR 读写，该 Lab 全程不碰 virtio。一次退出+重入的固定开销在现代 x86 上是数千时钟周期量级，且 Spectre/L1TF 等漏洞的缓解措施（retpoline、进入前刷缓存/微架构状态）进一步加重了它——KVM Forum 2019 上 Andrea Arcangeli 的 VM-Exit 微优化工作正是为此。因此虚拟化性能工程的主旋律从来不是「让退出更快」，而是**消灭退出**：virtio 批量传输摊薄 I/O 退出、halt-polling 摊薄 HLT、in-kernel irqchip（`KVM_CREATE_IRQ_CHIP`）让中断注入完全不出内核、`KVM_CAP_X86_DISABLE_EXITS`（Linux 4.17+）甚至允许对可信 Guest 关闭 HLT/PAUSE/MWAIT 拦截。
 
 AMD-V 的对应物：VMCB + 两张拦截位图（MSRPM、IOPM）+ ASID（给 TLB 项打虚拟机上下文标签）。ARM 没有补丁可打：它本来就有 Exception Level 体系，虚拟化扩展（ARMv7-A 2011 年引入；ARMv8-A 起 EL2 成为标配）在 EL1（Guest 内核）之上加了 EL2——Hypervisor 运行于此，通过 `HCR_EL2` 的陷阱控制位把 EL1/EL0 的敏感系统寄存器与异常路由到 EL2 的向量表；ARMv8.1-VHE 进一步允许宿主机内核自身直接运行在 EL2，省掉模式切换。SMMU（ARM 的 IOMMU）为设备 DMA（直接内存访问，Direct Memory Access）提供同样的地址翻译与拦截，透传场景下它的页表同样是 TCB 的一部分（详见第 9 章 VFIO/GPU 直通）。
 
@@ -62,11 +62,11 @@ flowchart TD
 
 ## 8.2 Linux KVM 与半虚拟化设备模型
 
-KVM 不是一台完整的虚拟机监视器，而是 Linux 内核的两个模块（`kvm.ko` + `kvm-intel.ko`/`kvm-amd.ko`/`kvm-arm.ko`）：它把裸硬件的进入/退出原语包装成一组 `ioctl(2)`，将 vCPU 调度到普通内核线程上（于是 cgroup、调度器、CPU 绑核全部免费复用，见第 3 章），但**故意不做设备模拟**——设备永远在用户态进程（QEMU、crosvm、Firecracker……统称用户态 VMM）里。这个「内核机制 + 用户态策略」的分层是 KVM 与 monolithic hypervisor（如 Xen、Hyper-V）的根本分歧，也决定了本章后续所有 API 的形状。
+KVM 不是一台完整的虚拟机监视器，而是 Linux 内核的一组模块（x86 为通用 `kvm.ko` + 架构模块 `kvm-intel.ko`/`kvm-amd.ko`；arm64 的架构代码直接并入 `kvm.ko`，没有独立的架构模块）：它把裸硬件的进入/退出原语包装成一组 `ioctl(2)`，将 vCPU 调度到普通内核线程上（于是 cgroup、调度器、CPU 绑核全部免费复用，见第 3 章），但**故意不做设备模拟**——设备永远在用户态进程（QEMU、crosvm、Firecracker……统称用户态 VMM）里。这个「内核机制 + 用户态策略」的分层是 KVM 与 monolithic hypervisor（如 Xen、Hyper-V）的根本分歧，也决定了本章后续所有 API 的形状。
 
 ### 8.2.1 /dev/kvm 控制面：ioctl 序列与 vCPU 运行循环
 
-一个用户态 VMM 对 `/dev/kvm` 的全部依赖可以压缩成七个 `ioctl(2)`：
+一个用户态 VMM 对 `/dev/kvm` 的全部依赖可以压缩成七步 `ioctl(2)` 调用（展开约十来个）：
 
 1. `open(2)` `/dev/kvm` → KVM 系统 fd；`KVM_GET_API_VERSION` 应返回 12，`KVM_CHECK_EXTENSION` 探测能力位。
 2. `KVM_CREATE_VM` → VM fd。一台 VM 就是一个 fd，文件描述符天然就是沙箱的资源句柄——jailer 的 chroot 里只塞这一个 fd（第 9 章）。
@@ -103,7 +103,7 @@ loop {
 
 ### 8.2.2 VirtIO：把设备接口从「模拟硬件」改成「约定协议」
 
-设备模拟的困境在于：Guest 驱动面对的必须是一个它**相信**是硬件的对象，而全硬件保真度意味着寄存器级的解析器——VENOM（8.5 节）就是这类解析器出的事。半虚拟化（paravirtualization）的思路是承认双方都是自己的代码：让 Guest 驱动知道对方不是真硬件，直接约定一个对软件友好的接口。VirtIO 就是这个约定的标准化版本（Linux 内核内置驱动，规范由 OASIS 维护），核心数据结构只有一种：**virtqueue（虚拟队列）**，一个由环对环组成的共享内存协议。
+设备模拟的困境在于：Guest 驱动面对的必须是一个它**相信**是硬件的对象，而全硬件保真度意味着寄存器级的解析器——VENOM（8.5 节）就是这类解析器出的事。半虚拟化（paravirtualization）的思路是承认双方都是自己的代码：让 Guest 驱动知道对方不是真硬件，直接约定一个对软件友好的接口。VirtIO 就是这个约定的标准化版本（Linux 内核内置驱动，规范由 OASIS 维护），核心数据结构只有一种：**virtqueue（虚拟队列）**，一个由描述符表、可用环与已用环三部分组成的共享内存协议。
 
 ```mermaid
 sequenceDiagram
@@ -138,7 +138,7 @@ virtqueue 与传输层（transport）解耦，部署中常见两种：
 
 ### 8.3.1 QEMU 的结构性负担
 
-QEMU 是 2003 年起历经二十余年、数百万行级别的 C 代码，支持十余种 CPU 架构的指令翻译（TCG）与上百种设备模拟，是桌面/私有云虚拟化的无冕之王——也是本章反复提到的「兼容性账单」的最大持有者。对多租户沙箱而言它的问题不在质量（其社区是全世界虚拟化代码评审最严格的社区之一），而在**它没有被设计成只需要最小设备集的样子**：QOM 对象模型、机器类型矩阵（`pc-i440fx-*`/`pc-q35-*`）、以及「默认机型的设备清单」由二十年的兼容性惯性决定，而非当前场景决定。VENOM（CVE-2015-3456）是账单兑现的早期大事件（一句话版本：没人用却默认模拟的软盘控制器，让 Guest 里的 root 溢出宿主机堆——8.5 节详述）；此后 slirp 用户态网络的 CVE-2019-14378（IPv6 分片堆溢出）与 CVE-2020-14364（TFTP 栈溢出）都证明：**每保留一个 Guest 可达的解析器，就保留一次 CVE 抽奖机会**。第 20 章将继续展开 VMM 与容器内核的攻击面全景。
+QEMU 是 2003 年起历经二十余年、数百万行级别的 C 代码，支持十余种 CPU 架构的指令翻译（TCG）与上百种设备模拟，是桌面/私有云虚拟化的无冕之王——也是本章反复提到的「兼容性账单」的最大持有者。对多租户沙箱而言它的问题不在质量（其社区是全世界虚拟化代码评审最严格的社区之一），而在**它没有被设计成只需要最小设备集的样子**：QOM 对象模型、机器类型矩阵（`pc-i440fx-*`/`pc-q35-*`）、以及「默认机型的设备清单」由二十年的兼容性惯性决定，而非当前场景决定。VENOM（CVE-2015-3456）是账单兑现的早期大事件（一句话版本：没人用却默认模拟的软盘控制器，让 Guest 里的 root 溢出宿主机堆——8.5 节详述）；此后 slirp 用户态网络的 CVE-2019-14378（IPv6 分片堆溢出）与 CVE-2020-7211（TFTP 目录穿越，仅 Windows 宿主）都证明：**每保留一个 Guest 可达的解析器，就保留一次 CVE 抽奖机会**。第 20 章将继续展开 VMM 与容器内核的攻击面全景。
 
 ### 8.3.2 rust-vmm：把 VMM 拆成可组合的积木
 
@@ -179,7 +179,7 @@ flowchart TD
 | crosvm | Google（ChromeOS） | PCI 为主 | 精简 VirtIO，每设备一进程沙箱（minijail） | ARCVM/Android 虚拟化；组件最早反哺 rust-vmm | 「设备进程隔离」路线 |
 | Cloud Hypervisor | Intel 发起，2019 | virtio-pci | 精简 VirtIO | 云 VM：CPU/内存/设备热插拔、VFIO 直通、完整 ACPI | 「功能与 Rust 兼得」路线 |
 | Firecracker | AWS，2018 | virtio-mmio（新版受限 PCI） | net/block/vsock/balloon+串口 | serverless/多租户不可信代码；<125 ms/<5 MiB；jailer | 极致删减路线，第 9 章主责 |
-| Dragonball | Kata Containers（阿里贡献） | 库形态内置 | 按 Kata 需要 | 与 kata-agent 同进程嵌入，省一次进程间跳 | 与第 9 章 Kata 生态衔接 |
+| Dragonball | Kata Containers（阿里贡献） | 库形态内置 | 按 Kata 需要 | 嵌入宿主机侧 shim/runtime-rs 进程（库形态），省去独立 VMM 进程；kata-agent 仍在 guest 内 | 与第 9 章 Kata 生态衔接 |
 
 三巨头与 libkrun 的工程细节（jailer、快照、GPU 直通边界）均为第 9 章主责，本章不再展开。
 
@@ -345,7 +345,7 @@ cargo run --release
 **降级方案：没有 /dev/kvm 怎么办。**macOS（本章代码无法运行，Apple 平台的虚拟化走 Virtualization.framework/EL2 路线，见第 5 章）或无嵌套虚拟化的云主机上，退而观察**别人的** exit 分布——在一台跑着 QEMU Guest 的 Linux 宿主机上：
 
 ```bash
-sudo kvm_stat -c -d 5        # 每 5 秒一轮直方图
+sudo kvm_stat -d 5           # 每 5 秒一轮直方图（需 root 与内核 KVM tracepoint，缺失时可能无输出）
 # 示意输出(数值随负载而变):
 #  kvm_exit                     218433   0.04
 #  kvm_entry                    218415   0.04
@@ -359,7 +359,7 @@ sudo kvm_stat -c -d 5        # 每 5 秒一轮直方图
 
 **CVE-2015-3456（VENOM），QEMU 软盘控制器（FDC）命令 FIFO 越界写，Guest→Host 代码执行。**
 
-**时间线**。2015-04-30，CrowdStrike 研究员 Jason Geffner 将漏洞提交给发行版私有的 distros 协调列表；05-13，QEMU 上游合并修复补丁，Red Hat 的 Petr Matoušek 发布分析文章《VENOM – don't get bitten》；05-14，CrowdStrike 在 oss-security 公开完整技术细节，媒体按「Virtualized Environment Neglected Operations Manipulation」给出 VENOM 代号。据 git 追溯，引入缺陷的 FDC 命令处理代码在 QEMU 代码库中已存在约十年——十年间没有任何安全工具路过这段从未被真实使用的代码。
+**时间线**。2015-04-30，CrowdStrike 研究员 Jason Geffner 将漏洞提交给发行版私有的 distros 协调列表；05-13 凌晨 QEMU 上游合并修复补丁、Red Hat 的 Petr Matoušek 发布分析文章《VENOM – don't get bitten》，同日 12:22 UTC CrowdStrike 在 oss-security 公开完整技术细节，媒体按「Virtualized Environment Neglected Operations Manipulation」给出 VENOM 代号。据 git 追溯，引入缺陷的 FDC 命令处理代码在 QEMU 代码库中已存在约十年——十年间没有任何安全工具路过这段从未被真实使用的代码。
 
 **根因**。FDC 的 PIO 数据端口（基址 `0x3F0` 起）背后是一个 512 字节的命令 FIFO，`struct FDCtrl` 中的 `data_pos`/`data_len` 扮演「参数收集状态机」。`fdctrl_write_data()` 每收到一个字节就执行 `fdctrl->fifo[fdctrl->data_pos++] = value`，收满参数后调用命令处理函数；32 条命令中 30 条会在处理结束时复位 `data_pos`——边界安全完全依赖这个**隐式协议**。两个处理函数违背了协议：`READ ID` 把复位推迟到 20 ms 定时器到期，窗口期内字节可无限写入；`DRIVE SPECIFICATION COMMAND` 只在第 5 个参数字节最高位为 1 时复位，为 0 时两条分支都不命中，`data_pos` 永不归零。攻击者（Guest 里任何拥有 `CAP_SYS_RAWIO` 的代码——即任何 root）只需对 `0x3F5` 持续写出超过 512 字节，就溢出到 `FDCtrl` 结构体的相邻堆字段，修正相邻指针后即可升级为宿主机 QEMU 进程内的任意写。发现者的公开材料止步于「潜在任意代码执行」，Petr Matoušek 评估其实际利用需要堆布局配合、难度不低——但这不影响定性：**Guest 用户态/root 一行 `out` 指令序列即可触碰宿主机堆**。
 
@@ -379,7 +379,7 @@ sudo kvm_stat -c -d 5        # 每 5 秒一轮直方图
 | 需要 GPU/网卡直通、热插拔的「正经云 VM」 | Cloud Hypervisor（或 QEMU 成熟栈） | 需要 PCI/ACPI/VFIO 全套兼容（8.1.1 SMMU、8.3.2 表），删无可删 |
 | 桌面级本地沙箱（macOS/Windows 开发机） | Virtualization.framework/AppContainer、WSL2（第 5 章） | 平台自带 EL2/Hyper-V，无需自建 VMM |
 | 需要跑 Windows/任意 OS 镜像 | QEMU | 只有全设备模拟配得上「任意」二字 |
-| 自研 VMM 内核/定制设备 | rust-vmm 组件（如 8.4 节 Lab 的骨架） | 控制面只有七个 ioctl，真正的工程量在设备状态机的正确性 |
+| 自研 VMM 内核/定制设备 | rust-vmm 组件（如 8.4 节 Lab 的骨架） | 控制面只有七步 ioctl 调用，真正的工程量在设备状态机的正确性 |
 
 **什么时候不用硬件虚拟化沙箱**：信任边界在单进程内（用第 11–13 章的 SFI/Isolate/Wasm）；或工作负载需要完整 GPU 图形栈而你不愿承担直通复杂度（用第 5/9 章的 libkrun/vfio 路线再评估）。**什么时候不用全功能 QEMU**：只要 Guest 镜像是你可控的 Linux 内核，全设备模拟的两本账就是白付的成本——这正是 MicroVM 存在的全部理由。
 
@@ -387,8 +387,8 @@ sudo kvm_stat -c -d 5        # 每 5 秒一轮直方图
 
 - x86 的 ring 压缩矛盾由 VT-x/AMD-V 的根/非根模式终结：VMCS/VMCB 是硬件级状态包，Guest 指令默认零开销执行，代价集中在 VM-Exit——性能工程的主旋律是消灭退出而非加速退出。
 - 内存虚拟化的关键跃迁是影子页表 → EPT/NPT 二维页表：`mmu_lock` 串行点消失，换来 24 次访存最坏情况与 TLB 标签体系（VPID/ASID/VMID、INVEPT、VMFUNC）的精细管理。
-- KVM 把 VM 压成一个 fd、把 vCPU 压成一个内核线程、把全部控制面压成七个 `ioctl(2)`；设备留给用户态，快通道交给 ioeventfd/irqfd。
-- VirtIO 用「环对环」的 virtqueue 协议替代寄存器级硬件谎言；传输层（mmio/pci）与数据面位置（VMM 进程/vhost 内核/vhost-user 进程）是三个独立的工程决策。
+- KVM 把 VM 压成一个 fd、把 vCPU 压成一个内核线程、把全部控制面压成七步 `ioctl(2)` 调用；设备留给用户态，快通道交给 ioeventfd/irqfd。
+- VirtIO 用「描述符表＋可用环＋已用环」的 virtqueue 协议替代寄存器级硬件谎言；传输层（mmio/pci）与数据面位置（VMM 进程/vhost 内核/vhost-user 进程）是三个独立的工程决策。
 - QEMU 的百万行级兼容性机器在沙箱场景里是双重负债（启动时间、Guest 可达解析器），rust-vmm 把它拆成可复用积木，三巨头各取一瓢——VENOM 证明每一行无人使用的设备代码都是延迟兑现的 CVE。
 - 8.4 节的百行代码验证了本章论点：一台「虚拟机」的必需品只有内存槽、一个 vCPU 和一台处理退出的状态机。
 - **下一章预告**：第 9 章将把本章原理工程化为产品——Firecracker 如何用「裁剪固件直启内核 + jailer 自锁」兑现 <125 ms 与 <5 MiB，Cloud Hypervisor 与 Kata 如何在删减与生态之间取位，以及快照/恢复如何让本章手搭的那台虚拟机的后代实现毫秒级「复活」。
@@ -398,9 +398,9 @@ sudo kvm_stat -c -d 5        # 每 5 秒一轮直方图
 - Intel SDM Vol.3C Ch.27–33 与 Appendix B：VMX 进入/退出规则、VMCS 字段全表与 CR 固定位约束——写 VMM 前必读的规范正文。
 - AMD64 APM Vol.2 Ch.15「SVM」：VMCB、MSRPM/IOPM 与 ASID 的权威定义，与 Intel 模型对照阅读可加深「抽象层」理解。
 - Popek & Goldberg, *Formal Requirements for Virtualizable Third Generation Architectures*, CACM 1974：虚拟化可行性的理论起点，x86「不可虚拟化」结论的出处。
-- Sugerman, Bustamante, Agarwal, *Virtualizing Intel-80x86 Generic Processors using a New Algorithm for Dynamic Binary Translation*, OSDI 2002：硬件扩展之前工业界最硬的软件答案，理解硬件「给了什么」的最佳对照组。
+- Sugerman, Venkitachalam, Lim, *Virtualizing I/O Devices on VMware Workstation's Hosted Virtual Machine Monitor*, USENIX ATC 2001：硬件扩展之前工业界最硬的软件答案（VMware hosted VMM 的一手论文，CPU 侧用二进制动态翻译、I/O 侧用两阶段映射），理解硬件「给了什么」的最佳对照组。
 - Robin & Irvine, *Analysis of the Intel Pentium's Segmentation and Paging Mechanisms and of the Implementation of Virtual Machines on the Pentium*, USENIX 2000：影子页表时代的系统性分析。
 - Linux 内核文档 `Documentation/virt/kvm/api.rst`：KVM ioctl 的唯一权威定义，8.2.1 节每个调用在此都有逐字段规格。
-- oss-security 邮件列表 Jason Geffner 的 VENOM 完整披露（2015-05-14）与 Petr Matoušek《VENOM – don't get bitten》：设备模拟攻击面最好的第一手教材，代码级根因分析范本。
+- oss-security 邮件列表 Jason Geffner 的 VENOM 完整披露（2015-05-13）与 Petr Matoušek《VENOM – don't get bitten》：设备模拟攻击面最好的第一手教材，代码级根因分析范本。
 - rust-vmm 文档站与 `kvm-ioctls`/`vm-memory`/`virtio-queue` 仓库：8.4 节 Lab 的依赖源码；`kvm-ioctls` 文档示例与本章 Lab 同构，值得逐行对照。
 - Virtualization Compendium（Victor Bona, virtualization-compendium）：面向 VMM 作者的 KVM API/x86 启动状态速查，8.4 节常见 FAIL_ENTRY 排错的实用参考。

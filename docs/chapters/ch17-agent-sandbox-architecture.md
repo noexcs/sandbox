@@ -139,12 +139,7 @@
 
 （接上图）需要完整 Linux ABI 时，按租户敌意度选择容器、MicroVM 或 gVisor，并据此决定是否预留设备透传能力。
 
-
-<figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.light.svg" alt="架构示意图" width="413" height="1206" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.dark.svg" alt="架构示意图" width="413" height="1206" />
-</figure>
-
+<Fig name="ch17-agent-sandbox-architecture-03-bea754e016f9" />
 
 两个易用错的出口。`Q0` 不是技术可行性问题，而是**复制环境的成本能否接受**：本地开发机上，工作区、工具链、真机模拟器都在宿主机，搬进 VM 的代价常超过隔离收益（17.5 展开）。`Q2 → ISO` 有隐含前提：同租户内隔离，V8 Isolate 扛不住「任意 JS + Spectre 类侧信道」的双重威胁（第 12 章）。
 
@@ -238,7 +233,7 @@
 | 抽象 | 语义 | 各家对应 | 迁移时最容易变的东西 |
 | --- | --- | --- | --- |
 | `create(template, ttl, env)` | 从模板创建并返回句柄 | E2B / Modal / Vercel `Sandbox.create`、Daytona `sandbox.create` | 模板构建物格式（Dockerfile 最通用） |
-| `exec(cmd) → {stdout, code}` | 一次性执行，含超时与流式输出 | `commands.run` / `exec` / `commands.run` / `process.codeRun` | 工作目录、环境变量注入方式、是否共享内核状态 |
+| `exec(cmd) → {stdout, code}` | 一次性执行，含超时与流式输出 | `commands.run` / `exec` / `runCommand` / `process.codeRun` | 工作目录、环境变量注入方式、是否共享内核状态 |
 | `fs.read / fs.write / fs.watch` | 文件通道 | `files.*` / 挂载 + 直读 | 大文件与目录列举的性能 |
 | `pause() / snapshot() / resume(id)` | 状态保存与恢复（含分叉） | E2B pause + fork、Modal snapshots、Vercel 会话文件系统持久化 | **语义差异最大**：仅文件系统 / 仅内存 / 完整 VM 状态；是否支持 fork 出多份 |
 | `timeout / ttl` | 硬超时与闲置回收 | 各家均有 | 默认值与最大存活时长；到期是杀死还是休眠 |
@@ -276,12 +271,12 @@ fi
 # 2) 非特权 user namespace：Rootless 容器与 bwrap 的前提（第 3/5/6 章）
 UNS="$(readk /proc/sys/kernel/unprivileged_userns_clone)"
 field "unprivileged_userns_clone" "$UNS"
-field "apparmor_restrict_unpriv_userns" \
-  "$(readk /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
+AAR="$(readk /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
+field "apparmor_restrict_unpriv_userns" "$AAR"
 field "user.max_user_namespaces" "$(readk /proc/sys/user/max_user_namespaces)"
 
 # 3) 已启用的 LSM（Landlock 在不在里面，第 4 章）
-field "lsm.enabled" "$([[ -r /sys/kernel/security/lsm ]] && tr '\0' ' ' < /sys/kernel/security/lsm \
+field "lsm.enabled" "$([[ -r /sys/kernel/security/lsm ]] && tr ',' ' ' < /sys/kernel/security/lsm \
                         || echo 'securityfs not mounted')"
 
 # 4) cgroup v2 统一层级：资源限额与暖池都依赖它（第 3 章）
@@ -311,8 +306,8 @@ case "$KVM" in
   perm) echo "hostile workloads -> MicroVM viable once /dev/kvm permissions are fixed" ;;
   none) echo "hostile workloads -> gVisor runsc (Systrap needs no KVM, see ch.7)" ;;
 esac
-if [[ "$UNS" == "0" ]]; then
-  echo "local scenario degraded: unprivileged user namespaces disabled by sysctl"
+if [[ "$UNS" == "0" || "$AAR" == "1" ]]; then
+  echo "local scenario degraded: unprivileged user namespaces blocked (Debian sysctl=0 or Ubuntu AppArmor restriction); use the distro bwrap carrying an AppArmor policy exception"
 else
   echo "local scenario -> bwrap + seccomp-bpf (decision argument in 17.5)"
 fi
@@ -327,7 +322,7 @@ kernel                                 6.8.0-58-generic x86_64
 unprivileged_userns_clone              missing
 apparmor_restrict_unpriv_userns        1
 user.max_user_namespaces               2078373
-lsm.enabled                            lockdown y capabilities landlock
+lsm.enabled                            lockdown capability landlock yama integrity apparmor
 cgroup.controllers                     cpuset cpu io memory hugetlb pids rdma misc
 self.NoNewPrivs                        0
 self.Seccomp                           0
@@ -337,7 +332,7 @@ gpu                                    none detected
 
 == folded verdict ==
 hostile workloads -> gVisor runsc (Systrap needs no KVM, see ch.7)
-local scenario -> bwrap + seccomp-bpf (decision argument in 17.5)
+local scenario degraded: unprivileged user namespaces blocked (Debian sysctl=0 or Ubuntu AppArmor restriction); use the distro bwrap carrying an AppArmor policy exception
 ```
 
 两个读数值得当场解释，它们正是本地沙箱「起不来」的头号原因：Ubuntu 24.04 上 `unprivileged_userns_clone` 这个 Debian 老旋钮已不存在，取而代之的是 `apparmor_restrict_unprivileged_userns=1`——未受 AppArmor 策略约束的进程拿不到 user namespace，自建的 `bwrap` 会直接失败，而发行版自带的 `bwrap` 通常有策略例外。下面是模板与示例答案，针对假设产品「数析」：用户上传 CSV，Agent 写 pandas 代码分析出图，并在受控范围内读写自己的报表仓库。

@@ -90,7 +90,7 @@ deno run --allow-read --deny-read=/etc/shadow tool.ts
 
 ### 12.2.2 Spectre：进程内的邻居在读你的密钥
 
-Spectre 类攻击让 CPU 在分支预测失败前「先斩后奏」地用敏感数据做投机计算，事回滚后痕迹（主要是缓存状态）仍留在微架构里，被定时侧信道读出来。对所有多租户平台这都是一笔账，但进程内 isolate 的处境最糟：跨租户数据**就在同一个堆、同一个地址空间里**，攻击者要「够到」邻居的字节，只需要骗过引擎的边界检查——不，甚至不需要，投机执行可以越过边界检查本身去访问本就在射程内的地址。页表保护、KPTI、微码补丁这些进程/虚拟机层面的解法在这里使不上劲，因为邻居根本不在对面。V8 团队的公开立场很干脆：引擎自身防不住 Spectre（v8.dev 的 Spectre 系列文章与 arXiv:1902.05178）。
+Spectre 类攻击让 CPU 在分支预测失败前「先斩后奏」地用敏感数据做投机计算，事回滚后痕迹（主要是缓存状态）仍留在微架构里，被定时侧信道读出来。对所有多租户平台这都是一笔账，但进程内 isolate 的处境最糟：跨租户数据**位于同一个进程虚拟地址空间（各自仍在独立的 isolate 堆里）**，攻击者要「够到」邻居的字节，只需要骗过引擎的边界检查——不，甚至不需要，投机执行可以越过边界检查本身去访问本就在射程内的地址。进程内没有页表边界，跨 isolate 堆的攻击才成为可能。页表保护、KPTI、微码补丁这些进程/虚拟机层面的解法在这里使不上劲，因为邻居根本不在对面。V8 团队的公开立场很干脆：引擎自身防不住 Spectre（v8.dev 的 Spectre 系列文章与 arXiv:1902.05178）。
 
 Workers 的策略值得逐层抄下来，它是「级联减速（cascading slow-downs）」的教科书：**不求杀死攻击，只求把它减速到检测器来得及反应、反应手段来得及叠加**。
 
@@ -124,7 +124,7 @@ Workers 的策略值得逐层抄下来，它是「级联减速（cascading slow-
 
 ## 12.4 动手实验：「隔离但不安全」的三级阶梯
 
-环境：Node.js ≥ 20（本章输出采自 v26，macOS/Linux 均可，无需 root）。三个实验逐级搭建隔离强度：`vm` 上下文 → `worker_threads` 独立 isolate → `--permission` 运行期默认拒绝。
+环境：Node.js ≥ 22.13（`--permission` 在此转正；更早版本只有 `--experimental-permission`。本章输出采自 v26，macOS/Linux 均可，无需 root）。三个实验逐级搭建隔离强度：`vm` 上下文 → `worker_threads` 独立 isolate → `--permission` 运行期默认拒绝。
 
 ### 12.4.1 vm：上下文隔离是真的，安全是假的
 
@@ -176,9 +176,9 @@ $ node lab1_vm_escape.js
 
 机制逐条对质：`[1]` 说明上下文确实换掉了全局——沙箱里 `process` 不存在；`[2]` 说明换个门把手就够了——`vm.runInNewContext` 的 sandbox 默认是**宿主机 realm 创建的 `{}`**，contextify 只是加了一面镜子，全局属性查找会经由这个对象的原型链走到**宿主机 realm** 的 `Object.prototype`，于是 `constructor.constructor(...)` 拿到的 `Function` 在宿主机 realm 编译执行，作用域链上 `process` 赫然在目；`[3]` 换 `Object.create(null)` 原型链就断了——注意这只堵住了**这一条**链；`[4]` 把任何宿主机函数（示例里只是一个 `console.log`）放进沙箱，realm 边界瞬间重新透明——函数对象自带其出生 realm 的一切。历史上还有更省事的门：旧版 Node 直接把 C++ 内建模块入口 `process.binding()` 挂在对象图上（现已弃用，实验所在的 v26 仍可调用，见 Node 弃用清单 DEP0111）。结论与文档一致：`vm` 给你的是**执行上下文管理**，不是沙箱；逃逸链不需要内存破坏，一条属性查找就够——这比 12.5 的引擎漏洞廉价一万倍。
 
-### 12.4.2 重写：worker_threads + 显式消息边界 + 能力白名单
+### 12.4.2 比 vm 高一级：worker_threads + 显式消息边界 + 出站白名单（但它不是能力沙箱）
 
-正确姿势的第一步是承认「不给共享堆，只给消息」；第二步是承认「权限判断放在沙箱外的宿主机，而不是求沙箱自律」。
+比 `vm` 高一级的姿势是「不给共享堆，只给消息」，并把出站裁决收到沙箱外的宿主机——但下面 `[C]` 会立刻打脸：这仍只是**减少攻击面**，给不了**最小权限**。
 
 ```js
 // lab2_worker_host.js —— 宿主机:worker_threads + 显式消息边界 + 出站白名单
@@ -186,19 +186,20 @@ $ node lab1_vm_escape.js
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 
+process.env.LAB_SECRET = 'db-password-123456';        // 宿主机侧机密:下面 [C] 看它能否泄漏
 const ALLOWED_HOSTS = new Set(['example.com']);       // 部署时注入的出站白名单
 
-function runUntrusted(code, requestHost) {
+function runUntrusted(code) {
   return new Promise((resolve, reject) => {
     const w = new Worker(path.join(__dirname, 'lab2_worker_sandbox.js'), {
-      // 堆上限:超限直接终止,防资源耗尽(单位 MB)
+      // 堆上限:只压 V8 堆,管不住 ArrayBuffer/原生资源,更不是权限边界
       resourceLimits: { maxOldGenerationSizeMb: 32 },
-      workerData: { code, requestHost },
+      workerData: { code },
       stdout: true, stderr: true,
     });
     const timer = setTimeout(() => { w.terminate(); reject(new Error('超时,已强制回收')); }, 2000);
     w.on('message', (msg) => {
-      if (msg.type === 'fetch') {                     // 沙箱唯一对外能力:经宿主机代理取数
+      if (msg.type === 'fetch') {                     // 仅约束“经 host 申请”的出站
         if (!ALLOWED_HOSTS.has(msg.host)) {
           w.postMessage({ type: 'fetch-result', error: `出站被拒:${msg.host} 不在白名单` });
         } else {
@@ -213,11 +214,19 @@ function runUntrusted(code, requestHost) {
 }
 
 (async () => {
-  // 被托管的“租户代码”:没有 require/fs/net,想出站只能向宿主机申请
+  // 被托管的“租户代码”。消息边界只挡得住“经 host 申请”这条路,
+  // 租户代码仍在 Worker 自己的全局作用域里跑——process 触手可及。
   const evil = `const r = await host.fetch('internal-admin.corp'); return r;`;
-  console.log('[A] 恶意域名:', JSON.stringify(await runUntrusted(evil, 'x')));
+  console.log('[A] 经 host 申请恶意域名:', JSON.stringify(await runUntrusted(evil)));
   const good = `const r = await host.fetch('example.com'); return r;`;
-  console.log('[B] 白名单域名:', JSON.stringify(await runUntrusted(good, 'x')));
+  console.log('[B] 经 host 申请白名单域名:', JSON.stringify(await runUntrusted(good)));
+
+  // [C] 租户不理会 host,直接伸手拿 Worker 全局里的 process:白名单形同虚设
+  const bypass = `return {
+    envSecret: process.env.LAB_SECRET,
+    fsReachable: !!process.getBuiltinModule('node:fs').existsSync('/etc/hosts'),
+  };`;
+  console.log('[C] 绕过 host 直取 process =', JSON.stringify(await runUntrusted(bypass)));
 })();
 ```
 
@@ -236,7 +245,9 @@ const host = {
 };
 
 (async () => {
-  // 租户代码包进严格模式异步函数:作用域里没有 require/process
+  // 租户代码包进严格模式异步函数。诚实:new Function 的函数体在 Worker 自己的
+  // 全局作用域求值,作用域链不会被 host 参数截断——Worker 全局里有 process,
+  // 于是租户能绕开 host,直接 process.getBuiltinModule('node:fs')。
   const fn = new Function('host', `"use strict"; return (async () => { ${workerData.code} })();`);
   try {
     parentPort.postMessage({ type: 'result', ok: true, result: await fn(host) });
@@ -248,15 +259,16 @@ const host = {
 
 ```bash
 $ node lab2_worker_host.js
-[A] 恶意域名: {"type":"result","ok":true,"result":{"type":"fetch-result","error":"出站被拒:internal-admin.corp 不在白名单"}}
-[B] 白名单域名: {"type":"result","ok":true,"result":{"type":"fetch-result","body":"【模拟】从 example.com 取回的数据"}}
+[A] 经 host 申请恶意域名: {"type":"result","ok":true,"result":{"type":"fetch-result","error":"出站被拒:internal-admin.corp 不在白名单"}}
+[B] 经 host 申请白名单域名: {"type":"result","ok":true,"result":{"type":"fetch-result","body":"【模拟】从 example.com 取回的数据"}}
+[C] 绕过 host 直取 process = {"type":"result","ok":true,"result":{"envSecret":"db-password-123456","fsReachable":true}}
 ```
 
-对照 12.1.3：`fetch` 能力就是 bindings 的微缩模型——句柄不透明、裁决在沙箱外、消息协议只有三种类型；`resourceLimits` 与超时对应平台的 CPU/内存硬限；租户代码拿不到任何宿主机 realm 的对象，12.4.1 的构造器链无从下手（结构化克隆会克隆**值**，不会把宿主机函数带进去）。但保持诚实：Worker 与宿主机同进程、同 uid、同 seccomp 域，libuv 与原生层的 bug 依旧共享地址空间——这就是为什么 Node 官方从未宣称 worker_threads 是安全边界，它只是让 vm 那种「一条属性链」的逃逸不再可能。
+对照 12.1.3，`[A]`/`[B]` 里消息边界确实挡住了 12.4.1 那条「属性链」：`fetch` 只是消息投递、出站裁决在沙箱外、`resourceLimits` 与超时对应平台的 CPU/内存硬限，结构化克隆只搬**值**、不把宿主机函数或对象递进去，所以租户拿不到**宿主机 realm** 的 `Object`/`Function`，那条构造器链无从搭起。但 `[C]` 立刻戳破了「能力沙箱」的幻觉——租户代码运行在 Worker 自己的全局作用域里，那里有自己的 `process`：`process.env` 是宿主机环境的副本（直接读到 `LAB_SECRET`），`process.getBuiltinModule('node:fs')` 返回的是真正的 `fs`，uid 与 seccomp 域和宿主机完全一致。白名单只挡得住「经 host 申请」的流量，租户一伸手就把它绕过去了。**这正是 Node 官方从不把 `worker_threads` 列为安全机制的原因：它消除的是 realm 级的属性链逃逸，给不了资源级的最小权限。** 要真正托管不可信代码，必须在它之外再叠 12.4.3 的 `--permission`——实测叠上后 `[C]` 里的 `fs` 调用会抛 `ERR_ACCESS_DENIED`（注意 `--permission` 也管不住 `process.env`，它没有 env 权限项），或者更彻底地直接上进程/OS 边界。libuv 与原生层的 bug 依旧共享地址空间这一层，从 `[C]` 起就无需假设引擎有漏洞：一条 `getBuiltinModule` 就够了。
 
 ### 12.4.3 再进一步：运行期默认拒绝
 
-Node 自 v18.17/v20 起以 `--experimental-permission` 提供权限模型（本书写作所用版本已以 `--permission` 转正，带前缀的旧参数保持兼容），把 Deno 的默认拒绝语义搬进运行时——检查点在 C++/内建模块层，不在 JS 层：
+Node 自 v18.17/v20 起以 `--experimental-permission` 提供权限模型，在 v22.13/v23.5 转正为 `--permission`；本书写作所用 v26 上带前缀的旧参数已移除，读者在更早版本（< 22.13）需把下面示例里的 `--permission` 换成 `--experimental-permission`。它把 Deno 的默认拒绝语义搬进运行时——检查点在 C++/内建模块层，不在 JS 层：
 
 ```bash
 $ echo 'TOP-SECRET' > secret.txt
@@ -302,8 +314,8 @@ $ node --permission --allow-fs-read=$(pwd -P)/secret.txt -e "console.log('白名
 | 单租户内存 | MB 级，单进程数千租户 | 极低 | MB 级 | 10–30 MB | 5–20 MB |
 | 任意 Linux 二进制 | 否（JS/TS/Wasm） | 否（需编译到 Wasm） | 是 | 高兼容 | 是 |
 | **JS 生态覆盖率** | 纯 JS ≈100%（含兼容层）；**原生 addon = 0**，悬崖式 | 纯 JS 无关；JS 引擎本身可编译为 Wasm 间接跑 | 100%（含原生 addon） | 近 100% | 100% |
-| **单引擎漏洞的爆炸半径** | 全进程全部租户 | 单实例（边界由格式性质给出） | 全节点（共享内核） | Sentry 内全租户 | 单 VM |
-| **可抢占/动态迁移** | 极强：isolate 随时驱逐/迁进程/迁机 | 强：实例可序列化 | 中 | 中 | 弱（迁移重） |
+| **单引擎漏洞的爆炸半径** | 全进程全部租户 | 宿主进程内全部实例（引擎实现/宿主函数缺陷，13.6）；仅每实例独立进程/VM 时为单实例 | 全节点（共享内核） | Sentry 内全租户 | 单 VM |
+| **可抢占/动态迁移** | 极强：isolate 随时驱逐/迁进程/迁机 | 可缓存编译产物、快速重建、可抢占；运行态无通用序列化 | 中 | 中 | 弱（迁移重） |
 | 典型场景 | 边缘函数、请求级 API 胶水、插件热路径 | 插件/MCP 工具、零权限函数组合 | 内部微服务、CI | 无 KVM 的多租户 K8s | 不可信代码默认层 |
 
 结论：
@@ -324,7 +336,7 @@ $ node --permission --allow-fs-read=$(pwd -P)/secret.txt -e "console.log('白名
 
 - Samuel Groß & Sergei Glazunov，*CVE-2020-6418: Chrome incorrect side-effect modelling issue in Turbofan leading to type confusions*，Project Zero，2020-08。一个 JIT 逻辑漏洞的完整因果链与在野利用路径，读「推断可靠/不可靠」的契约如何被违反。
 - Sergei Glazunov，*In-the-Wild Series: Chrome Exploits*，Project Zero，2021-01。本案例的实战语境：与 Windows/Android 漏洞的串联方式与攻击场景。
-- Samuel Groß，*Exploiting Logic Bugs in JavaScript JIT Engines*，Phrack #24，2019。JIT 逻辑漏洞利用方法论的权威综述，理解为何类型混淆是引擎逃逸的「万能钥匙」。
+- Samuel Groß，*Exploiting Logic Bugs in JavaScript JIT Engines*，Phrack #70，2021。JIT 逻辑漏洞利用方法论的权威综述，理解为何类型混淆是引擎逃逸的「万能钥匙」。
 - Kenton Varda，*Mitigating Spectre and Other Security Threats: The Cloudflare Workers Security Model*，Cloudflare Blog，2020。两层沙箱、能力 RPC、级联减速的第一手设计陈述；官方文档「Security model」页是其文档化版本。
 - Cloudflare × TU Graz，*Dynamic Process Isolation*（2021）与 *A revisit of remote Spectre attacks on Cloudflare Workers*（2026）。前者是性能计数器检测与动态进程隔离上线记，后者是对远程计时攻击的再测量——攻防均未结束的活教材。
 - 浏览器引擎侧的对照：*A year with Spectre*（v8.dev/blog/spectre）与 arXiv:1902.05178。读引擎能做什么、做不到什么。

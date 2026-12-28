@@ -119,7 +119,7 @@ flowchart TD
 
 ### 1.3.1 Saltzer & Schroeder（1975）：最小权限与妥协记录
 
-Saltzer 与 Schroeder 在《The Protection of Information in Computer Systems》中给出七条原则加一条附加要求，其中四条是沙箱地基：
+Saltzer 与 Schroeder 在《The Protection of Information in Computer Systems》中提出八条设计原则，并另立「妥协记录」这一补充建议，其中三条原则加这一建议共同构成沙箱地基：
 
 - **最小权限原则（Principle of Least Privilege, POLP）**：每个主体在每次操作时只应拥有完成该操作所需的最小权限集，且存活期尽可能短。沙箱配置的每个字段（`cap_drop`、`memory.max`、egress 白名单）都是它的具体化。
 - **故障安全默认（Fail-safe defaults）**：授权基于许可而非禁止枚举，默认拒绝（Default-Deny）。这解释了 seccomp 为何该用白名单：`SCMP_ACT_ERRNO` 兜底加少量 `SCMP_ACT_ALLOW`，黑名单永远漏。
@@ -175,7 +175,7 @@ Norm Hardy 的《The Confused Deputy》给出环境权限最坏后果的构造�
 | 授权可否传递 | 不能自然传递：只能改 ACL，即全局改策略 | 可传递、可限定作用域、可衰减（attenuate） |
 | 困惑的代理人 | 结构性易发：ambient 身份会被复用 | 可根治：无句柄即无法访问，转交可区分 |
 | 撤销语义 | 改对象 ACL 即刻生效 | 句柄可能已外流，需引用计数或代理层 |
-| 代表系统 | POSIX 权限位、`setfacl` | Capsicum、WASI、seL4、CheriBSD（第 10、13、21 章） |
+| 代表系统 | POSIX 权限位、`setfacl` | Capsicum、WASI、seL4、CheriBSD（第 13、21 章） |
 
 Linux 的现状是两者混合且混得别扭：UID/GID 是 ACL 式的；POSIX Capabilities 名字像能力，实则仍是主体侧的环境权限——`CAP_NET_RAW` 是进程的属性而非对某个对象的授权，所以它解决的是 root 太粗，没有解决 ambient。真正能力式的接口更多出现在用户态内核与语言运行时：WASI 预打开目录是干净的能力句柄模型（`__rights` 与 `__inherited_rights` 显式表达可衰减性）。一句话记法：**ACL 问「你是谁，我允许你吗」，能力回答「你手里拿着什么」。**
 
@@ -304,8 +304,8 @@ bwrap \
 [3] 主机名（UTS）：      sandbox
 [4] 我能看到几个进程：   PID COMMAND
                           1 bwrap
-                         84 bash
-                         88 ps
+                          2 bash
+                          3 ps
 [5] 能写宿主机文件吗：   touch: cannot touch '/usr/evil': Read-only file system
 [6] 能连 IMDS 吗：       bash: connect: Network is unreachable
 [7] 我有几张网卡：

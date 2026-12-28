@@ -12,7 +12,7 @@
 
 平台团队翻了一遍，答案是：不知道。
 
-具体地讲。stdout 被日志驱动截断到最后 200 行；沙箱执行完即销毁，联合文件系统（OverlayFS）的可写上层随之回收，改动文件只剩最终状态，看不出"先 `rm` 再重写"；网络代理有日志，但只有目的域名与字节数，没有进程身份，答不出"是谁发的"；控制面（Control Plane）记了 3 次 `exec` API 调用，而沙箱内的 shell 从那次 `bash -c` 里 fork 出 41 个进程，控制面一个都没看见。有人补一句：我们镜像里装了审计代理。运维沉默了一会儿说，那代理是 root 跑的、日志写在容器内、套接字挂在 `/run` 下——被观测对象随时可以让它闭嘴。
+具体地讲。stdout 被日志驱动截断到最后 200 行；沙箱执行完即销毁，联合文件系统（OverlayFS）的可写上层随之回收，改动文件只剩最终状态，看不出"先 `rm` 再重写"；网络代理有日志，但只有目的域名与字节数，没有进程身份，答不出"是谁发的"；控制面（Control Plane）记了 3 次 `exec` API 调用，而沙箱内的 shell 从那次 `bash -c` 里 fork 出 40 个子进程、连同 shell 自身共 41 次 `execve`，控制面一个都没看见。有人补一句：我们镜像里装了审计代理。运维沉默了一会儿说，那代理是 root 跑的、日志写在容器内、套接字挂在 `/run` 下——被观测对象随时可以让它闭嘴。
 
 这就是黑盒沙箱的代价：**遏制（Containment）做对了，证明（Proof）完全没做**。前面各章把"不能碰宿主机"做到了不同强度的保证，但"不碰宿主机"不等于"没做坏事"：数据外泄（Data Exfiltration）恰好是一次完全合法的 `write()` 到套接字。主线三在这里第二次落地——遏制管能力边界，证明管行为可追责，二者互不替代。
 
@@ -25,7 +25,7 @@
 先明确"逃逸者"在威胁模型里的位置：一个已能在沙箱内执行任意代码的进程。它不需要提权到宿主机，只要能与观测机制**在同一权限域内竞争**，观测就不可信。沙箱内探针的常见死法：
 
 - **绕过而非卸载**。`LD_PRELOAD` 或 `/etc/ld.so.preload` 钩子只在动态链接器介入时生效；直接写 `syscall` 指令或用 `syscall(2)` 裸调用就绕过 libc，钩子静默失效——此时"没有事件"与"没有行为"在数据上无法区分。
-- **掐断出口**。守护式探针要把事件送出去：`umount -l /run/probe.sock`、删掉挂载进来的 socket、或用 `iptables`/nftables 在容器自己的网络命名空间里丢弃本机流量。事件生成得完好无损，只是到不了采集器。
+- **掐断出口**。守护式探针要把事件送出去：`umount -l /run/probe`（探针 socket 所在目录通常被 bind mount，卸载点是该目录而非 socket 文件本身）、直接 `rm` 掉 socket 文件、或用 `iptables`/nftables 在容器自己的网络命名空间里丢弃本机流量。事件生成得完好无损，只是到不了采集器。
 - **关掉生产者**。容器内 root 可以 `kill` 探针进程、删掉其二进制与依赖库、把它从服务单元里摘掉。
 - **改观测机制本身**。若被误授 `CAP_SYS_MODULE`，可 `delete_module(2)` 卸载内核模块；若被误授 `CAP_BPF`/`CAP_PERFMON`（Linux 5.8 起从 `CAP_SYS_ADMIN` 拆出）且处于宿主机初始用户命名空间，甚至能附加/分离 eBPF 程序、读写别人的 map。这正是第 3/4 章禁止授予 BPF 类能力的理由。
 - **污染语义**。进程可随意改自己的 `argv[0]`、`comm`、`/proc/self/cmdline`（`prctl(PR_SET_NAME)` 加直接改写栈上参数区）。凡"由进程自报的字段"都只能当提示。
@@ -195,7 +195,7 @@ sudo auditctl -b 8192        # backlog 上限；打满时内核在 dmesg 里丢�
 
 双源对齐的真正用途不是"数据更全"，而是**制造不一致**，不一致就是线索：
 
-- 控制面说 3 次 `exec`，数据面看到 41 次 `execve`：有人绕开 harness 自己起进程。这对"跑测试的 Agent"是正常的（`bash -c` 里 fork 出 40 个子进程），但与"读敏感路径"共现时就是能力越界的直接证据（第 2 章四类失效之一）。
+- 控制面说 3 次 `exec`，数据面看到 41 次 `execve`：数量差本身不是罪证——一次 `bash -c` 正常就会 fork 出一棵进程树，shell 加 40 个子进程正好凑成 41 次 `execve`。真正要盯的是这 41 次里是否出现 harness 未计划的命令或越权路径读取；`execve` 计数与 `exec` 调用的差只把它标成一条待查线索，与"读敏感路径"共现时才升级为能力越界的证据（第 2 章四类失效之一）。
 - 数据面说没有出站，代理日志却有 2 MB 上传：存在网络路径旁路（额外网络命名空间，或走了 `vsock`）。
 - 差异里有 3 个文件被改，控制面没有任何写类工具调用：工具白名单形同虚设。
 
@@ -350,7 +350,7 @@ stateDiagram-v2
 - `kill -STOP -<pgid>` 依赖进程组，而沙箱内进程一个 `setsid(2)` 就跳出去了；
 - 组内若有 tracer，被停的进程会被 `PTRACE_CONT` 拉起来继续跑。
 
-而 `echo 1 > /sys/fs/cgroup/<sbx>/cgroup.freeze` 是内核强制、整树生效、对被冻结者不可见。两个边界条件：冻结是**层级**的，新任务加入会让 cgroup 从 `FROZEN` 退回 `FREEZING`（直到它也被冻结），所以冻结前要确保该沙箱已无权新建子 cgroup；以及**冻结不停网络**——已建立的 TCP 连接仍在内核里保活，代理侧必须显式关闭，否则"暂停"的沙箱仍能从连接另一端被推数据。
+而 `echo 1 > /sys/fs/cgroup/<sbx>/cgroup.freeze` 是内核强制、整树生效、对被冻结者不可见。两个边界条件：冻结是**层级**的，但要分清版本——`FREEZING`/`FROZEN` 两态是 cgroup v1 `freezer.state` 的说法，cgroup v2 的 `cgroup.events` 只暴露 `frozen` 0/1，且内核 v2 文档明确"冻结状态不影响 cgroup 树操作，仍可创建新的子 cgroup"，与 `fork()` 竞争时新建的任务会在返回用户态前即被冻结，因此并不需要"冻结前先剥夺沙箱新建子 cgroup 的权限"这一前提；以及**冻结不停网络**——已建立的 TCP 连接仍在内核里保活，代理侧必须显式关闭，否则"暂停"的沙箱仍能从连接另一端被推数据。
 
 后端不同手段不同：进程/容器后端用 cgroup freezer；MicroVM 首选快照（Full snapshot 把虚拟机状态与内存一起落盘，现场最完整，代价是暂停时长与磁盘，见第 9 章）；要跨机搬运现场时用检查点与恢复（Checkpoint & Restore, CRIU）。
 
@@ -528,24 +528,24 @@ CGID=$(stat -c %i "${CG}")
 # bpftool 要 8 字节小端十六进制，因此按字节逆序（x86_64 / aarch64 均为小端）
 KEY=$(printf '%016x' "${CGID}" | sed 's/.\{2\}/&\n/g' | tac | tr '\n' ' ')
 bpftool map update pinned /sys/fs/bpf/sbx_set key hex ${KEY} \
-        value hex 00 00 00 00 00 00 00 00
+        value hex 00 00 00 00 00 00 00 00 update_flags any
 echo "cgroup id = ${CGID}"
 
 # 3) 只抓这个沙箱：exec / 文件打开 / 出站连接，三条独立流
-sudo execsnoop-bpfcc  --cgroupmap /sys/fs/bpf/sbx_set -T -U -M
+sudo execsnoop-bpfcc  --cgroupmap /sys/fs/bpf/sbx_set -T -U
 # 另开终端： sudo opensnoop-bpfcc  --cgroupmap /sys/fs/bpf/sbx_set
 # 另开终端： sudo tcpconnect-bpfcc --cgroupmap /sys/fs/bpf/sbx_set
 ```
 
-**预期输出**（列名与顺序取自 `execsnoop` 手册字段定义，数值为示例）：
+**预期输出**（`execsnoop-bpfcc -T -U` 的默认列，`COMM` 为新执行进程名，数值为示例；若加 `-M`，会在 `PID` 之后再追加一列 `PCOMM`，那是**父进程**命令名，不是新进程名）：
 
 ```text
-TIME     UID  PCOMM            PID    PPID   RET ARGS
+TIME     UID  COMM             PID    PPID   RET ARGS
 09:41:02 0    runc             31901  31888    0 runc init
 09:41:03 0    sh               31918  31917    0 /bin/sh -c for i in 1 2 3; do cat /etc/passwd > /dev/null; whoami; sleep 1; done
 09:41:03 0    cat              31919  31918    0 /bin/cat /etc/passwd
 09:41:03 0    whoami           31920  31918    0 /usr/bin/whoami
-09:41:04 0    sh               31921  31918    0 /bin/cat /etc/passwd
+09:41:04 0    cat              31921  31918    0 /bin/cat /etc/passwd
 09:41:04 0    whoami           31922  31918    0 /usr/bin/whoami
 ```
 
@@ -555,7 +555,7 @@ TIME     UID  PCOMM            PID    PPID   RET ARGS
 - `PPID` 一列直接给出进程树，不需要沙箱内任何配合；沙箱里 `kill` 掉什么都影响不了这份记录。
 - 加 `-x` 看到失败的 `exec`（`RET=-1` 之类），"探测不可达路径"就是这类事件；`-q` 给参数加引号以免空参错位。
 - 验证"自报不可信"：进容器执行 `bash -c 'exec -a totally-harmless /bin/cat /etc/passwd'`，`ARGS` 仍显示真实文件名——`argv[0]` 被换掉了，而内核记录的是 `execve` 的真实 filename 参数。
-- 收尾：`bpftool map unpins /sys/fs/bpf/sbx_set`；`docker rm -f sbx-demo`。
+- 收尾：`rm -f /sys/fs/bpf/sbx_set`（bpftool 无 `unpin` 子命令，取消 pin 即删除 bpffs 下的该文件）；`docker rm -f sbx-demo`。
 
 ### Lab B：100 行哈希链审计日志（追加 / 验证 / 篡改检出）
 
@@ -575,8 +575,9 @@ GENESIS = "0" * 64
 
 
 def canonical(obj) -> bytes:
-    """规范化序列化：键排序 + 去空白，保证任何实现都能重算同一摘要。"""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    """规范化序列化：键排序 + 去空白 + UTF-8 原样输出，Python 内自洽。
+    跨语言可重算需遵循 RFC 8785（JCS，含数字格式与 Unicode 规范化），本 Lab 为简化实现。"""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
 
 
 def tail(path: str):
@@ -701,13 +702,13 @@ cp audit.jsonl audit.jsonl.pristine   # 存一份干净副本，供后续各篡�
 ```
 
 ```text
-appended seq=1 hash=f5f637a53db463e3…
-appended seq=2 hash=e36d682d1599ecfb…
-appended seq=3 hash=e8c3e351d8911b80…
-appended seq=4 hash=115fd9591cf72125…
-appended seq=5 hash=294b956d0f743105…
-appended seq=6 hash=0f68fb6d01f82225…
-OK: 6 条记录，链完整，链头 0f68fb6d01f82225b672489b19f956545f4a453b6d87b03f37756c804031c4ce
+appended seq=1 hash=9ea223dd5cffe213…
+appended seq=2 hash=ce900bae33f2fd67…
+appended seq=3 hash=4a770021d56ccf84…
+appended seq=4 hash=97758e78970c6c3b…
+appended seq=5 hash=044e439d689fa5a1…
+appended seq=6 hash=fb520af7544bc374…
+OK: 6 条记录，链完整，链头 fb520af7544bc374c2b287806c7398d0e60e9f558da9eeb39591ab15c3246633
 NOTE: 无锚点文件，尾部截断无法检出（见 18.3 节 seal / 透明日志）
 ```
 
@@ -721,8 +722,8 @@ python3 audit_chain.py verify --log audit.jsonl
 
 ```text
 BROKEN line 4: seq=4 记录（含时间戳、采集器）与 hash 不匹配
-  期望 d35eaf7623e32eec085c66ae92d6ae1bb9dfeaf1b3d358dfcd75cf64fbd742dc
-  实际 115fd9591cf72125327971b9bfe0c629dd48402273ec468d3b9050634d054ee5
+  期望 6ce356bcaf6f1a5b1305f49db7258c5cb058a8458bec5d7f12a7a6dc8fc47145
+  实际 97758e78970c6c3b977ec86c13ae6c7eed74d8363609b6814766b3aa4e1f7e0d
   → 该条记录被篡改（正文或信封字段任一）；其后所有条目的 hash 也随之对不上
 exit=1
 ```
@@ -737,8 +738,8 @@ python3 audit_chain.py verify --log audit.jsonl
 
 ```text
 BROKEN line 4: seq=4 记录（含时间戳、采集器）与 hash 不匹配
-  期望 64f680ef2f0bc1c81619bcf530f994b5ea055b2b934d118de33013befeeb8f94
-  实际 115fd9591cf72125327971b9bfe0c629dd48402273ec468d3b9050634d054ee5
+  期望 f7db63b5eeae2d333038995501abdc73a343032fa76b3c635b8364ac7c0ed4bd
+  实际 97758e78970c6c3b977ec86c13ae6c7eed74d8363609b6814766b3aa4e1f7e0d
   → 该条记录被篡改（正文或信封字段任一）；其后所有条目的 hash 也随之对不上
 exit=1
 ```
@@ -754,9 +755,9 @@ python3 audit_chain.py verify --log audit.jsonl
 ```
 
 ```text
-sealed head=0f68fb6d01f82225b672489b19f956545f4a453b6d87b03f37756c804031c4ce -> audit.jsonl.anchor
-OK: 5 条记录，链完整，链头 294b956d0f7431056915762748ca68e7a23e30042fa4c7d233f51f97b29b8e1e
-WARNING: 链头与封印值不一致（封印 0f68fb6d01f82225… vs 当前 294b956d0f743105…）
+sealed head=fb520af7544bc374c2b287806c7398d0e60e9f558da9eeb39591ab15c3246633 -> audit.jsonl.anchor
+OK: 5 条记录，链完整，链头 044e439d689fa5a11347a513cafcbc2ba988822222466923670c6b747e191c6a
+WARNING: 链头与封印值不一致（封印 fb520af7544bc374… vs 当前 044e439d689fa5a1…）
   → 封印之后追加过记录又被删除，或尾部/整段被替换 —— 封印时刻的记录被截断
 exit=1
 ```
@@ -767,7 +768,7 @@ exit=1
 
 ### 案例一：SolarWinds SUNBURST（2020，公开事实）
 
-时间线（均为公开披露内容）：2020 年初 SolarWinds 构建环境被入侵（构建环节的植入追踪为 SUNSPOT）；2020 年 2 月起发布的 Orion 若干版本（2019.4 至 2020.2.1 HF2；修复版 2020.2.4 不在此列）中，正常组件 `SolarWinds.Orion.Core.BusinessLayer.dll` 被植入后门（SUNBURST，别名 Solorigate）；后门在程序集文件最后写入时间之后 12–14 天才活动（阈值随机取值），先用 DNS 查询算法生成的域名、以 A 记录应答决定后续行为，再以 HTTPS 连命令控制端（公开披露的域名以 CISA AA20-352A 与微软分析为准，其中 `avsvmcloud.com` 报道最充分），并通过 DNS 应答下发指令；应答中落在特定网段的地址即为终止开关，会阻止后门再次执行（配置键 `ReportWatcherRetry`）。2020 年 12 月 13 日 FireEye 公开 Sunburst，CISA 随后发布 MAR-10318845-1 与 AR21-039A；事后统计有上万个 Orion 实例拉取了被污染版本，含多家美国政府机构与大型企业。
+时间线（均为公开披露内容）：2020 年初 SolarWinds 构建环境被入侵（构建环节的植入追踪为 SUNSPOT）；2020 年发布的若干 Orion Platform 版本（受影响版本：2019.4 HF5、2020.2 RC1/RC2、2020.2、2020.2 HF1；修复版本为 2019.4 HF6 与 2020.2.1 HF2，均于 2020 年 12 月发布）中，正常组件 `SolarWinds.Orion.Core.BusinessLayer.dll` 被植入后门（SUNBURST，别名 Solorigate）；后门在程序集文件最后写入时间之后 12–14 天才活动（阈值随机取值），先用 DNS 查询算法生成的域名、以 A 记录应答决定后续行为，再以 HTTPS 连命令控制端（公开披露的域名以 CISA AA20-352A 与微软分析为准，其中 `avsvmcloud.com` 报道最充分），并通过 DNS 应答下发指令；应答中落在特定网段的地址即为终止开关，会阻止后门再次执行（配置键 `ReportWatcherRetry`）。2020 年 12 月 13 日 FireEye 公开 Sunburst，CISA 随后发布 MAR-10318845-1 与 AR21-039A；事后统计有上万个 Orion 实例拉取了被污染版本，含多家美国政府机构与大型企业。
 
 三条与本章逐条对应的教训：
 
@@ -818,7 +819,7 @@ exit=1
 - 观测组件的信任域必须真包含被观测进程的权限域；沙箱内探针的"空集"没有信息量——`LD_PRELOAD` 可绕、守护进程可杀、套接字可卸，凡进程自报的字段只能当提示。
 - 宿主机侧 eBPF 是性价比最高的强制观测点：`bpf_get_current_cgroup_id()` 给出竞态安全的沙箱身份，LSM 钩子给出内核已解析的路径并可拒绝（KRSI，Linux 5.7+），而"丢弃计数"决定"没有告警"值多少钱。
 - Falco 强在规则生态、弱在无阻断；Tetragon 把选择器下推内核并可 `Sigkill`；auditd 提供沙箱看不见的落盘与 `auditctl -e 2` 不可变配置——三者占据不同响应延迟档位。
-- 控制面（意图）、数据面（行为）、状态面（结果）三源对齐的价值在于**制造不一致**：3 次 `exec` API 对上 41 次 `execve`，就是能力越界的证据形状。
+- 控制面（意图）、数据面（行为）、状态面（结果）三源对齐的价值在于**制造不一致**：3 次 `exec` API 对上 41 次 `execve` 是一条待查线索，与敏感读共现才坐实越界。
 - 冻结用 `cgroup.freeze` 而非 `SIGSTOP`（后者会被 ptrace 观察到、`SIGCONT` 可被捕获，而 freezer 对被冻结者不可见且递归整棵子树），且冻结不停网络；取证顺序不可逆——先 `/proc` 只读采集再谈 CRIU 或快照，`unlink` 过的文件仍能从 `/proc/<pid>/fd/N` 取回。
 - Agent 的特有失控要跨事件才看得见：`argv` 模板重复率抓死循环，删除速率抓破坏性命令，`fresh-binary-exec` 抓投毒安装，敏感读 + 编码 + 首次目的地外联的三段式抓注入驱动的外泄。时间戳必须采集器单点赋值、排序靠 `seq` 不靠墙钟；`CAP_SYS_TIME` 是宿主机级风险，`clock_settime` 本身就该是告警。
 - 哈希链只防改中间、不防删尾巴：链 + 外部锚点（Merkle 封印 / 透明日志 / TEE 签名）才构成证明；LLM 的非确定性（`seed` 的尽力而为语义、持续批处理改变浮点求和顺序）应当**被记录进收据**而不是被消除。主线三的阶梯——日志 → 签名日志 → 透明日志 → TEE 远程证明 → 形式化验证——每一级都在缩小可信计算基，而不是多加几类告警；SolarWinds 给出了理由：当遥测生产者与签名密钥同属被入侵域时，链再长也不产生信任。

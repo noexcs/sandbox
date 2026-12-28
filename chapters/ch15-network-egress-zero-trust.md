@@ -87,7 +87,7 @@ int tun_open(const char *name, short flags /* IFF_TUN 或 IFF_TAP */) {
 
 **Linux Bridge 与 OVS** 的取舍是"简单 vs 表达力"。Bridge 就是一个内核 L2 交换机：MAC 学习、FDB 老化、VLAN 过滤，规则表达止步于 iptables 的 IP/端口五元组。OVS 增加 OpenFlow 多级流表、VXLAN/Geneve 隧道、原生镜像动作与（DPDK）用户态数据面，跨主机 overlay 与"给某沙箱单独接一条镜像"都是一条流表的事，代价是 ovsdb/ovs-vswitchd 两个守护进程与陡增的运维面。单机跑几十上百个沙箱的 Agent 平台，bridge 足够；跨节点多租户，OVS（或直接上 Cilium，见下文）才够用。
 
-**Macvlan 的坑**必须单独说。Macvlan 让容器在物理网卡上直接派生自己的 MAC+VLAN，交换机眼里每个容器是一台独立主机，性能近乎直连。但它有两条内核层面的硬限制：第一，**同一宿主机上，macvlan 子接口与父接口（乃至同父的兄弟接口）之间不能通信**——内核在收包路径上禁止 macvlan 把帧交给父设备，这是 macvlan 设计里防止地址混乱的有意行为，不是 bug；宿主机要访问容器就得自己也挂一个 macvlan 子接口，而这样一来"宿主机管理面"又暴露进了容器广播域。第二，**无线网卡基本不可用**：802.11 要求每客户端单一 MAC，AP 会丢弃多 MAC 帧。Ipvlan 用共享父 MAC 绕开了交换机 MAC 表上限和 Wi-Fi 限制，代价是彻底失去 L2 层隔离。结论：沙箱网络里 macvlan 只适合"容器即虚拟机、与同网段宿主机老死不相往来"的托管场景。
+**Macvlan 的坑**必须单独说。Macvlan 让容器在物理网卡上直接派生自己的 MAC+VLAN，交换机眼里每个容器是一台独立主机，性能近乎直连。但它有两条内核层面的硬限制：第一，**macvlan 子接口与父接口（宿主机自身）之间不能直接通信**——内核在收包路径上禁止 macvlan 把帧交给父设备，这是 macvlan 设计里防止地址混乱的有意行为，不是 bug；宿主机要访问容器就得自己也挂一个 macvlan 子接口，而这样一来"宿主机管理面"又暴露进了容器广播域。要厘清这条只约束"父↔子"，**同父的兄弟子接口之间能否互通取决于 macvlan 模式**：Docker macvlan 驱动默认 `macvlan_mode=bridge`，bridge 模式允许同父子接口互相通信；只有 `private` 模式才禁止兄弟互通，`vepa` 模式把帧全部甩给上游交换机、能否回环取决于交换机是否支持 hairpin。第二，**无线网卡基本不可用**：802.11 要求每客户端单一 MAC，AP 会丢弃多 MAC 帧。Ipvlan 用共享父 MAC 绕开了交换机 MAC 表上限和 Wi-Fi 限制，代价是彻底失去 L2 层隔离。结论：沙箱网络里 macvlan 只适合"容器即虚拟机、与同网段宿主机老死不相往来"的托管场景。
 
 **CNI（Container Network Interface）不是实现，是规范**：运行时把 `CNI_COMMAND=ADD`、`CNI_CONTAINERID`、`CNI_NETNS=/proc/<pid>/ns/net` 等环境变量交给一个插件二进制，插件负责建 veth/配 IP（IPAM 可以是内置、host-local 或 DHCP），返回结果 JSON。Kubernetes 的 NetworkPolicy 声明本身不产生任何数据面，真正落地的是所选 CNI 插件（Cilium/Calico……）的策略引擎。这个"声明与执行分离"的模型正好是 15.3 节策略面的部署形态。
 
@@ -96,7 +96,7 @@ int tun_open(const char *name, short flags /* IFF_TUN 或 IFF_TAP */) {
 veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可以在**自己拥有的用户命名空间（User Namespace）+ 网络命名空间**里获得这个能力（见第 3 章），但许多发行版默认收紧非特权 user namespace，且 userns 内网桥的邻居发现、端口转发都要重做。于是出现了"把整栈搬到用户态"的三代方案：
 
 - **slirp4netns**：经典 SLIRP 用户态 TCP/IP 栈。它以 `setns(/proc/<沙箱pid>/ns/net, ...)` 进入目标网络命名空间，在里面开 TAP，把容器发出的 TCP/UDP/ICMP **逐包解析后翻译成宿主机上的真实 socket 调用**，内置 DHCP/DNS，另开一个 API socket 供运行时动态加端口转发。Rootless Podman 长期以此为默认。缺点：用户态实现完整协议状态机，单线程逐包处理，吞吐与延迟都输内核栈一个量级。
-- **pasta（passt）**：Red Hat 主导，思路是反过来的——**根本不搬运数据包，直接"翻译命名空间"**。pasta 在目标 netns 内开 TAP，但只解析帧的 L2/L3/L4 头部，把每条连接映射成宿主机上一个真实 socket（端口区间做无状态映射），数据本体交给宿主机内核协议栈，全程没有用户态 TCP 状态机、没有逐包数据拷贝；项目本体不足五千行 C，极易审计。Podman 自 5.0 起已把 Rootless 默认后端换成 pasta。
+- **pasta（passt）**：Red Hat 主导，思路是反过来的——**根本不搬运数据包，直接"翻译命名空间"**。pasta 在目标 netns 内开 TAP，但只解析帧的 L2/L3/L4 头部，把每条连接映射成宿主机上一个真实 socket（端口区间做无状态映射），数据本体交给宿主机内核协议栈，全程没有用户态 TCP 状态机、没有逐包数据拷贝；它是一个单进程、无外部依赖、体量相对紧凑的 C 程序，因而易于审计。Podman 自 5.0 起已把 Rootless 默认后端换成 pasta。
 - **gvproxy**：虚拟机形态（Podman Machine / Podman Desktop）下的"用户态交换机"，用 gVisor netstack（第 7 章）在宿主机进程里实现路由器，经 vsock/virtio 与 Guest 相连，内置 DHCP/DNS 与 HTTP 配置 API。它证明了一件事：gVisor 的 netstack 可以脱离 gVisor 单独当网络组件复用。
 
 | 方案 | 特权需求 | 原理 | 吞吐 | 典型使用方 |
@@ -445,25 +445,38 @@ ALLOW = {
     "httpbin.lab":    ("/anything",),
 }
 PLACEHOLDER = "sk-placeholder-xxx"
+ALLOW_METHODS = {"GET", "POST"}   # 明确允许的方法，TRACE/CONNECT 等一律拒绝
 
 def _deny(msg: bytes) -> http.Response:
     return http.Response.make(403, msg + b"\n", {"Content-Type": "text/plain"})
 
+def _path_in_scope(path: str, prefixes) -> bool:
+    # 先拒绝路径穿越与编码斜杠，防止 ../ 或 %2f 把作用域改写到别的前缀
+    low = path.lower()
+    if ".." in low or "%2f" in low or "%5c" in low:
+        return False
+    # 按 "/" 段边界匹配：放行 /anything 与 /anything/...，拒绝 /anything_evil 这类前缀越界
+    return any(path == p or path.startswith(p + "/") for p in prefixes)
+
 def request(flow: http.HTTPFlow) -> None:
-    host, path = flow.request.pretty_host, flow.request.path
-    # 1) 名字策略：只认 SNI/Host 恢复出的域名，绝不信任目的 IP（防直连 IP 与 rebinding）
+    host, path = flow.request.pretty_host, flow.request.path_only
+    # 1) 方法最小化
+    if flow.request.method not in ALLOW_METHODS:
+        flow.response = _deny(b"denied: method not allowed")
+        return
+    # 2) 名字策略：只认 SNI/Host 恢复出的域名，绝不信任目的 IP（防直连 IP 与 rebinding）
     if host not in ALLOW:
         flow.response = _deny(b"denied: host not in allowlist")
         return
-    # 2) 路径作用域
-    if not any(path.startswith(p) for p in ALLOW[host]):
+    # 3) 路径作用域（段边界匹配，拒绝前缀越界与穿越）
+    if not _path_in_scope(path, ALLOW[host]):
         flow.response = _deny(b"denied: path out of scope")
         return
-    # 3) 仅实验环境：上游 httpbin 只监听 80。mitmproxy 9 按 request.scheme 决定回源是否套 TLS，
+    # 4) 仅实验环境：上游 httpbin 只监听 80。mitmproxy 9 按 request.scheme 决定回源是否套 TLS，
     #    且上游连接在 request 钩子之后才建立，所以这里降级即可明文回源；
     #    生产删掉下面这两行，保持端到端加密。
     flow.request.scheme, flow.request.port = "http", 80
-    # 4) 占位符替换：真密钥此刻才进入请求，沙箱内任何代码从未见过它
+    # 5) 占位符替换：真密钥此刻才进入请求，沙箱内任何代码从未见过它
     if flow.request.headers.get("authorization", "").startswith("Bearer " + PLACEHOLDER):
         flow.request.headers["authorization"] = \
             "Bearer " + os.environ.get("UPSTREAM_OPENAI_KEY", "")
@@ -554,7 +567,7 @@ denied: host not in allowlist [403]
 
 ### Codecov Bash Uploader 供应链事件（2021-04）
 
-**时间线**：攻击者先从 Codecov 公开发布的 Docker 镜像中提取了云存储凭据——官方事后报告确认，入侵起点是镜像构建流程的失误，凭据被烘焙进了镜像；2021-03-15 至 04-01 期间，在 Linux/macOS Docker 容器中运行的 1.5.0–1.5.2 版 Bash Uploader 被替换为带恶意载荷的版本，载荷即 15.0 节那行把 `$(env)` POST 到硬编码攻击者 IP 的 curl；04-01 Codecov 察觉，04-14 公开披露——Codecov 自身拥有 2.9 万余企业客户，首版通报按当时使用 Bash Uploader 的客户比例（约 4%）圈定受影响面，后续修正进一步收窄了范围；客户侧的善后以轮换全部暴露于 CI 的云凭证收场。
+**时间线**：攻击者先从 Codecov 公开发布的 Docker 镜像中提取了云存储凭据——官方事后报告确认，入侵起点是镜像构建流程的失误，凭据被烘焙进了镜像；未经授权的篡改自 2021-01-31 起持续到 04-01，被替换为带恶意载荷版本的是官方统称"Bash Uploaders"的一整套上传器——Linux 下的 Bash Uploader 脚本，以及 Codecov GitHub Action、CircleCI Orb、Bitrise Step，并不限于某一类运行环境；载荷即 15.0 节那行把 `$(env)` POST 到硬编码攻击者 IP 的 curl；04-01 Codecov 察觉，04-14 公开披露——Codecov 自身拥有 2.9 万余企业客户，首版通报按当时使用 Bash Uploader 的客户比例（约 4%）圈定受影响面，后续修正进一步收窄了范围；客户侧的善后以轮换全部暴露于 CI 的云凭证收场。
 
 **根因是三件事的合取**：上游脚本完整性失守（供应链）、CI 环境变量装满长期云凭证（环境权限）、容器出站网络全开（本章主题）。任何单一因素都不构成完整泄漏链——只篡改脚本而出站全拒，数据出不去；只开出站而环境无凭证，无数据可偷；凭证长期有效但上游未失守，则无人来偷。**启示**：① 出站未收口时，沙箱/CI 环境内的所有环境变量应视为已公开；② "这行代码来自内部可信脚本"不是网络策略的输入——代码来源本身就是一条攻击面（供应链），出站策略必须与来源无关地独立成立，这正是零信任（Zero Trust）之名的由来；③ 注意补救措施的排序：Codecov 与客户的第一动作都是轮换凭证而非加固沙箱——因为所有人都清楚，进程隔离从来就不是为保护 `env` 设计的，凭证本就不该在那里。
 
@@ -588,12 +601,12 @@ denied: host not in allowlist [403]
 | MicroVM 池 | TAP + virtio-net（见第 9 章） | 宿主机侧 tc/nft，Guest 零信任 | Guest 内核整体不可信 |
 | 已知恶意 IP 早丢 | — | XDP（仅入方向） | `XDP_DROP` 于 skb 分配前，扛小包洪泛 |
 
-明确的"不要"：单用户本机沙箱不必上 MITM（没有跨租户数据边界，默认拒绝加人工确认足够）；macvlan 拓扑中策略点难以插入且同网段互访被内核短路，不适合出站治理场景；显式 `HTTPS_PROXY` 永远不构成安全边界——攻击者清得掉它；DNS 熵检测只能当告警器，不得作为唯一防线。
+明确的"不要"：单用户本机沙箱不必上 MITM（没有跨租户数据边界，默认拒绝加人工确认足够）；macvlan 拓扑中策略点难以插入、宿主机自身与子接口又不直通，不适合出站治理场景；显式 `HTTPS_PROXY` 永远不构成安全边界——攻击者清得掉它；DNS 熵检测只能当告警器，不得作为唯一防线。
 
 ## 本章小结
 
 - 出站即边界：任意读取 + 任意出站 = 完整外泄原语；HTTP/DNS/时间三条通道带宽递减、检测难度递增，IMDS 与内网同样属于"出站"。
-- 数据面：veth 在内核内直接入队；TUN 收 IP 包、TAP 收以太帧；bridge 简单、OVS 有表达力、macvlan 有内核级互访短路硬伤；Rootless 三代方案里 pasta 以"只翻译 socket 语义、不搬运数据包"成为 Podman 5.0+ 默认。
+- 数据面：veth 在内核内直接入队；TUN 收 IP 包、TAP 收以太帧；bridge 简单、OVS 有表达力、macvlan 有父子接口不通的内核级限制；Rootless 三代方案里 pasta 以"只翻译 socket 语义、不搬运数据包"成为 Podman 5.0+ 默认。
 - 策略执行点必须在沙箱之外；XDP 只能在入方向做最早丢弃，出站策略由 tc eBPF / nftables 承担，七层交给 Envoy/mitmproxy。
 - 出口治理三件套：默认拒绝链（`DOCKER-USER`/nft）、域名白名单（DNS 合成 IP + 代理 SNI/Host 校验，双保险）、白名单 DNS 解析器（顺手消灭 DNS 隧道）。
 - 凭证零暴露：沙箱只携带占位符令牌，出口代理按域名+路径策略替换真密钥并现取短期 STS——这是主线二"环境权限 → 能力"在网络维度的落点。

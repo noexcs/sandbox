@@ -14,7 +14,7 @@
 
 答案是：自主访问控制（Discretionary Access Control, DAC）的粒度停在「用户」，而沙箱需要的粒度是「这个进程、这一次执行」。同一个 uid 下，合法构建进程与被劫持的恶意代码在 DAC 眼里是同一个主体——这正是第 1 章立论的环境权限（Ambient Authority）问题：进程一出生就继承了一份「属于某个用户的全部权力」，却没有任何机制能把它裁剪成「属于这个任务的最小授权」。本章给出这把裁剪刀的两面刃。第一面是 **seccomp-bpf**：在系统调用进入内核实现之前设一道防火墙，把「进程能向内核提出什么请求」收缩到一个可审计的白名单——上面场景里的 `ptrace(2)`/`process_vm_readv(2)` 邻进程内存窃取、`execve(2)` 拉起外联工具，都可以被这道墙挡下。第二面是 **Landlock**：让进程在 exec 之前或之后对自己追加一份不可撤销的声明——「我只能读 `/usr` 和项目目录，`~/.ssh` 不在其中」——把「这个进程能对哪些数据、哪些端口做什么」从 uid 的阴影里剥离出来单独表达。
 
-两面刃各有一半图景：seccomp 看得见「请求的形式」（系统调用号与原始寄存器参数），看不见「请求的语义」（openat 打开的 inode 到底是谁）；Landlock 恰好相反。4.4 节再引入系统级的 AppArmor/SELinux 与 eBPF LSM，把个人、主机、进程三层策略摆到同一张地图上。全章贯穿一条工程原则：**拦截要发生在语义钩子上，而不是发生在入口编号上**——违反这条原则的代价，4.6 节的 io_uring 事故复盘会用一亿美元级的数据讲给你听。
+两面刃各有一半图景：seccomp 看得见「请求的形式」（系统调用号与原始寄存器参数），看不见「请求的语义」（openat 打开的 inode 到底是谁）；Landlock 恰好相反。4.4 节再引入系统级的 AppArmor/SELinux 与 eBPF LSM，把个人、主机、进程三层策略摆到同一张地图上。全章贯穿一条工程原则：**拦截要发生在语义钩子上，而不是发生在入口编号上**——违反这条原则的代价，4.6 节的 io_uring 事故复盘会用涉及约百万美元级赏金（Google kCTF 累计 180 万美元、其中 io_uring 相关约 100 万美元）的真实数据讲给你听。
 
 ## 4.1 seccomp-bpf：系统调用防火墙
 
@@ -64,7 +64,7 @@ struct seccomp_data {
     int   nr;                    /* 偏移 0：系统调用号 */
     __u32 arch;                  /* 偏移 4：AUDIT_ARCH_* 架构/ABI 标识 */
     __u64 instruction_pointer;   /* 偏移 8：发起调用的用户态指令地址 */
-    __u64 args[6];               /* 偏移 16：rdi..r9 的零扩展 64 位值 */
+    __u64 args[6];               /* 偏移 16：rdi..r9 的原始 64 位值（不保证对 32 位参数做零扩展） */
 };
 ```
 
@@ -75,7 +75,7 @@ struct seccomp_data {
 | 动作 | 值（十六进制） | 语义 | 典型用途 | 引入版本 |
 | --- | --- | --- | --- | --- |
 | `SECCOMP_RET_KILL_PROCESS` | `0x80000000` | `SIGKILL` 终止**整个进程** | 不可信代码碰禁区 | 4.14 |
-| `SECCOMP_RET_KILL_THREAD` | `0x00000000` | 仅终止当前线程 | 同上但容忍线程级违规 | 4.14（此前 `RET_KILL` 一律杀进程） |
+| `SECCOMP_RET_KILL_THREAD` | `0x00000000` | 仅终止当前线程 | 同上但容忍线程级违规 | 4.14（4.14 前 `SECCOMP_RET_KILL` 即只杀当前线程；本版重命名为 `_KILL_THREAD` 并新增 `_KILL_PROCESS`） |
 | `SECCOMP_RET_ERRNO` | `0x00050000 \| errno` | 不进内核实现，直接返回 `-errno` | 让程序按错误路径优雅退出 | 3.5 |
 | `SECCOMP_RET_TRAP` | `0x00030000` | 投递 `SIGSYS`，`si_code=SYS_SECCOMP` | 用户态「系统调用模拟」：信号处理器代做 | 3.5 |
 | `SECCOMP_RET_LOG` | `0x7ffc0000` | 放行但按 `kernel.seccomp.actions_logged` 记审计日志 | 白名单上线前的画像期 | 4.14 |
@@ -227,13 +227,13 @@ int main(void)
 
 ### 4.1.3 三类经典绕过：架构、多路复用、io_uring
 
-**架构/ABI 混淆——「只读 rax」的过滤器等于没装。** 一个进程可以在运行期切换 ABI：x86_64 上 `int $0x80` 走的是 i386 系统调用表，`execve` 编号从 59 变成 11；x32 ABI 的编号与 i386 同号再加 `0x40000000` 标志位；i386 上所有套接字调用折叠在 `socketcall(102)` 里；ARM 的 OABI/EABI 还有复合复用调用。如果过滤器只比较 `nr` 不管 `arch`，攻击者（哪怕是个只能控制一次间接跳转的利用链）换条入口指令，被封锁的调用就换了一套编号大摇大摆通过。正确姿势：开头三条指令做架构门（`arch != AUDIT_ARCH_X86_64 → KILL`），把「哪些 ABI 被允许」当作显式策略。上面的 demo 正是这个结构。这是 Chrome、Android Zygote 过滤器的强制第一句，也是 2012 年前后多起真实利用链的共同根因。
+**架构/ABI 混淆——「只读 rax」的过滤器等于没装。** 一个进程可以在运行期切换 ABI：x86_64 上 `int $0x80` 走的是 i386 系统调用表，`execve` 编号从 59 变成 11；x32 ABI 与 x86-64 共用同一张系统调用表，编号是 **x86-64 的编号按位或 `__X32_SYSCALL_BIT`（`0x40000000`）**（另有 512–547 的 x32 专用补充编号），并非在 i386 编号上加标志位；i386 上所有套接字调用折叠在 `socketcall(102)` 里；ARM 的 OABI/EABI 还有复合复用调用。如果过滤器只比较 `nr` 不管 `arch`，攻击者（哪怕是个只能控制一次间接跳转的利用链）换条入口指令，被封锁的调用就换了一套编号大摇大摆通过。正确姿势：开头三条指令做架构门（`arch != AUDIT_ARCH_X86_64 → KILL`），把「哪些 ABI 被允许」当作显式策略。但要警惕：x32 调用在 `seccomp_data.arch` 里同样报告 `AUDIT_ARCH_X86_64`，光有架构门挡不住 x32——比较 `nr` 时还须显式拒绝带 `__X32_SYSCALL_BIT`（`nr & 0x40000000`）的编号，或在装载前就禁用 x32 ABI。上面的 demo 正是这个架构门结构。这是 Chrome、Android Zygote 过滤器的强制第一句，也是 2012 年前后多起真实利用链的共同根因。
 
 **多路复用系统调用——编号是门牌号，不是房间。** `ioctl(2)` 一个编号下面藏着上千个命令：`FICLONE` 能跨 fd 克隆文件数据，`FICLONERANGE` 同理；更要命的是终端注入类命令——`TIOCSTI` 可以「替你按下回车」，把字符串塞进同一会话控制终端的命令行，容器逃逸界 2017 年的老朋友，如今 Docker 默认 seccomp profile 已把它连 `TIOCLINUX` 一起按参数封禁；Flatpak 2023 年的 CVE-2023-28100 则是漏放 `TIOCLINUX` 后从沙箱内向虚拟控制台注入命令的同类事故。`prctl(2)` 能设置 `PR_SET_SECCOMP` 也能干别的事；`fcntl(F_DUPFD)`、`process_vm_readv(2)`/`process_vm_writev(2)`（3.2 起）让「读别的进程内存」完全不必经过 `ptrace(2)` 这个众目睽睽的编号——只封 `ptrace` 等于给横向移动留了正门。工程结论：**封禁要按能力语义枚举等价入口集合**，demo 里 `ptrace` 与两个 `process_vm_*` 同封就是示范；同理 `openat` 封了 `/proc/self/mem` 的打开路径也要 Landlock/路径策略兜底，靠 syscall 号是封不完路径的。
 
 **io_uring——把系统调用折叠进队列。** Linux 5.1 引入的异步 I/O 接口 io_uring 把「执行什么操作」从系统调用号挪进了用户态共享内存里的 SQE（submission queue entry）：`io_uring_setup(2)` 建环一次，之后成百上千次文件读写、`openat`、`connect` 全部折叠为对 `io_uring_enter(2)` 的调用，操作类型内核只有在环深处才看得见——seccomp 的入口决策点根本看不到被折叠的语义，白名单里一句 `ALLOW io_uring_enter` 等于放进了一个「能按需执行任何 I/O 与连接的虚拟机」。这不是纸面推演，4.6 节用真实数据复盘。缓解选项按强度排序：① 直接 `ERRNO`/`KILL` 掉 `io_uring_setup(2)`（Chrome 渲染进程、Android 三方应用、Docker Desktop 的现行做法）；② 内核 6.6 起的全局开关 `kernel.io_uring_disabled=2`，在创建时点一刀切；③ 确需使用时用 5.10 起的受限环：`IORING_SETUP_R_DISABLED` 建环 → `IORING_REGISTER_RESTRICTIONS` 安装操作码/注册/允许条件白名单 → `IORING_REGISTER_ENABLE_RINGS` 启用，且这些限制安装后不可撤；④ 把数据面兜底交给 Landlock——`IORING_OP_OPENAT`/`IORING_OP_CONNECT` 在内核里同样触发 LSM 钩子，路径与端口策略照拦不误。这个「钩子在深处兜底」的性质正是 4.3 节的主角，也是本章反复强调的语义拦截的制度化。
 
-还有一个不姓「绕过」但常被当成绕过的行为：**vDSO 快路径不经过拦截点**。`clock_gettime`、`gettimeofday`、部分 `getpid` 在 x86_64 上由内核映射的 vDSO 页在用户态算完直接返回，压根不产生陷入——seccomp 看不见它，也拦不了它；这类调用的可用性由内核而非过滤器决定。同理，`SIGSYS` 处理器可以伪造「被拦调用的返回值」骗过自身检查——不要基于「进程自己的 syscall 一定进了内核」做安全假设。
+还有一个不姓「绕过」但常被当成绕过的行为：**vDSO 快路径不经过拦截点**。`clock_gettime`、`gettimeofday`、`time`、`getcpu` 等在 x86_64 上由内核映射的 vDSO 页在用户态算完直接返回，压根不产生陷入——seccomp 看不见它，也拦不了它；这类调用的可用性由内核而非过滤器决定。（注意 `getpid` 并不在 x86_64 的 vDSO 里，它是 glibc 从 2.25 起在用户态缓存了结果，才同样"看不见"。）同理，`SIGSYS` 处理器可以伪造「被拦调用的返回值」骗过自身检查——不要基于「进程自己的 syscall 一定进了内核」做安全假设。
 
 ## 4.2 seccomp unotify：用户态代理与安全边界
 
@@ -253,7 +253,7 @@ int main(void)
 
 unotify 最危险的诱惑是第 3 步的「看参数再放行」：通知里 `args[0]` 只是一个**指向目标进程内存的裸指针**。经典攻击序列（一种反复出现在各沙箱项目中的攻击模式，而非单一 CVE）：
 
-1. 沙箱线程用 `args[1] = O_WRONLY` 与合法路径 `/etc/passwd` 发起 `openat`，通知送达监控进程；
+1. 沙箱线程发起 `openat`（参数布局 `args[0]=dirfd`、`args[1]` 指向合法路径 `/etc/passwd`、`args[2]=O_WRONLY`），通知送达监控进程；
 2. 监控进程 `process_vm_readv` 读出路径，检查：合法，准备放行；
 3. **检查与使用之间**，沙箱线程的另一个 CPU 核（或异步信号处理器）把路径缓冲区原地改成 `~/.ssh/id_rsa`——注意改的是指针指向的字符串，`seccomp_data` 里的寄存器快照完全不变；
 4. 监控进程发 `NOTIF_SEND` 带 `CONTINUE`，内核此刻才**真正**从用户内存读取路径字符串——读到的是改后的值；
@@ -309,7 +309,7 @@ prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
 landlock_restrict_self(ruleset, 0);                             /* 3. 生效，不可回头 */
 ```
 
-ABI 演进是 Landlock 使用中最容易踩坑的部分：不同内核支持的功能集不同，**把当前内核不支持的权限位填进 `handled_access_*` 会直接 `EOPNOTSUPP`**，因此正确程序必须先探测再按位降级：
+ABI 演进是 Landlock 使用中最容易踩坑的部分：不同内核支持的功能集不同，**把当前内核不支持的权限位填进 `handled_access_*` 会被内核按掩码校验拒绝、直接返回 `EINVAL`**；只有内核编译了 Landlock 却在启动时被禁用时，创建/探测才返回 `EOPNOTSUPP`。因此正确程序必须先探测再按位降级：
 
 ```c
 int abi = landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
@@ -688,7 +688,7 @@ cc -O2 -Wall -o sandbox sandbox.c
 
 - **2019-05** Linux 5.1 合并 io_uring：一个 `io_uring_setup(2)` + 反复 `io_uring_enter(2)`，即可在内核态代为完成 open/read/write/connect/epoll 等几乎全部 I/O 语义，参数经用户态共享内存环传递。
 - **2019–2020** 沙箱社区发现结构性问题：白名单里「仅允许 read/write/io_uring_enter」的进程，一旦获得建环权利，就能把**任意文件与网络操作**折叠进 `io_uring_enter` 提交——seccomp 的入口决策点看不见 SQE 内容。LWN 2020-07 记录了配套修补的合入（5.10 起 `IORING_SETUP_R_DISABLED` 建环 → `IORING_REGISTER_RESTRICTIONS` 安装不可逆操作码白名单 → 启用）。
-- **2022** Google kCTF 漏洞悬赏（研究者需从加固容器内部完成逃逸）全年收到 42 份内核利用样本；官方复盘披露：**其中约 60% 利用 io_uring**——它同时是 seccomp 的隐身斗篷和内核攻击面的放大器。
+- **2020–2023** Google kCTF 漏洞悬赏（研究者需从加固容器内部完成逃逸）自 2020 年纳入 VRP 以来**累计**收到 42 份内核利用样本；官方复盘披露：**过去一年约 60% 的提交利用 io_uring**（相关赏金约 100 万美元）——它同时是 seccomp 的隐身斗篷和内核攻击面的放大器。
 - **2023-06** Google 在线安全博客发布《Learnings from kCTF VRP's 42 Linux kernel exploits submissions》并宣布系统性禁用：Android 对三方应用、ChromeOS、Google 生产服务器默认禁用 io_uring；Chrome 渲染进程的 seccomp 过滤器直接封锁 `io_uring_setup(2)`。kCTF 容器随后跟进禁用。
 - **2023-10** 「用纯数据竞争逃逸 kCTF 容器」的公开 writeup：kCTF 禁用 io_uring 之前提交的利用，全程不控制任何执行流，只靠 io_uring 异步路径上的数据竞争达成容器内提权——异步工作线程（io-wq）代环执行操作，绕过的是「谁发起的」这一层假设。
 - **内核 6.6** 为发行版提供全局止血阀：`kernel.io_uring_disabled`（=2 时连特权进程也不能建环）。Docker Desktop、systemd 生态与多数加固基线相继默认关闭或限制。

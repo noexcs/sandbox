@@ -92,7 +92,7 @@ $ docker run --rm --pid=host --privileged alpine sh -c 'cat /proc/uptime'
 
 这条规则解释了为什么 `--cap-add SYS_ADMIN` 事实上等于给容器开了 Docker-in-Docker 的口子：`mount`、`setns`、`open_tree`、`move_mount` 全通。没有 `CAP_SYS_ADMIN` 时 `clone(2)` 走另一条规则，用 `SCMP_CMP_MASKED_EQ` 检查第 0 个参数的掩码 `0x7E020000`（`CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET`）：这些位必须全为 0，也就是说**默认容器不能自己造命名空间**（s390 参数顺序不同，故另有一条 `index:1` 规则）。`clone3(2)` 在无 `CAP_SYS_ADMIN` 时返回 `ENOSYS`（`errnoRet: 38`）而非 `EPERM`，是刻意让 glibc 以为「内核不认识这个调用」而回退到 `clone(2)`。
 
-同一份 profile 里还有两处值得记住：`pidfd_getfd`、`kcmp` 等需要 `CAP_SYS_PTRACE`；而 `ptrace` 与 `process_vm_readv/writev` 本身在默认 profile 里是**放行**的——跨进程内存读取的实际闸门不在 seccomp，而在 Yama `ptrace_scope` 与 AppArmor（seccomp 白名单不是容器进程间隔离的负责人，这是常见误读）；`chroot(2)` 只需 `CAP_SYS_CHROOT`，而它在默认能力位清单里，因此容器进程可以自行 `chroot`（`pivot_root(2)` 则压根不在白名单里）。
+同一份 profile 里还有两处值得记住：`kcmp`、`pidfd_getfd`、`process_madvise`、`process_vm_readv`、`process_vm_writev`、`ptrace` 被打包在**同一条** `includes.caps = ["CAP_SYS_PTRACE"]` 规则里，和前面 `CAP_SYS_ADMIN` 那组一样按能力位门控。Docker 默认能力集（`0xa80425fb`）不含 `CAP_SYS_PTRACE`，所以默认容器里这整组调用——包括 `ptrace` 与 `process_vm_readv/writev`——会被 seccomp 直接以 `EPERM` 拒绝，而不是「seccomp 放行、只剩上层把关」；只有显式 `--cap-add SYS_PTRACE` 把它们放进白名单之后，跨进程内存读取的后续闸门才轮到 Yama `ptrace_scope` 与 AppArmor（「seccomp 白名单不管容器进程间隔离」是常见误读——默认 profile 恰恰已经把 ptrace 这一族挡在了 seccomp 层）；`chroot(2)` 只需 `CAP_SYS_CHROOT`，而它在默认能力位清单里，因此容器进程可以自行 `chroot`（`pivot_root(2)` 则压根不在白名单里）。
 
 **（2）`/proc` 的信息面。** runc 默认把一批路径用 `/dev/null` 或空 tmpfs 盖住（`maskedPaths`），另一批改成只读（`readonlyPaths`）。实测：
 
@@ -434,12 +434,18 @@ int main(void)
 
 	probe_env();
 
-	/* 2) mount(2)：考察 CAP_SYS_ADMIN 与 seccomp 是否放行 */
+	/* 2) mount(2)：考察 CAP_SYS_ADMIN 与 seccomp 是否放行。
+	 * errno 必须紧跟调用保存，不能与系统调用同作 report() 的实参：C 不规定
+	 * 实参求值顺序，同列时 report 可能先取到上一次调用残留的旧 errno */
 	mkdir("/tmp/mnt", 0755);
-	report("mount tmpfs", mount("none", "/tmp/mnt", "tmpfs", 0, NULL), errno);
+	int mret = mount("none", "/tmp/mnt", "tmpfs", 0, NULL);
+	int merr = errno;
+	report("mount tmpfs", mret, merr);
 
 	/* 3) unshare(2)：考察容器能否自行创建命名空间 */
-	report("unshare(CLONE_NEWUSER)", unshare(CLONE_NEWUSER), errno);
+	int uret = unshare(CLONE_NEWUSER);
+	int uerr = errno;
+	report("unshare(CLONE_NEWUSER)", uret, uerr);
 
 	/* 4) 读取家目录私钥：考察 DAC 与镜像内残留凭证 */
 	strncat(key, home && *home ? home : "/root", sizeof(key) - 16);
@@ -518,7 +524,7 @@ docker run --rm $ENVK --cap-drop=ALL --user 1000:1000 \
 | `unshare(CLONE_NEWUSER)` | `EPERM(1)` | `EPERM(1)` | **`OK`**，`uid_map: 0 1000 1` |
 | 打开 `~/.ssh/id_rsa` | `OK read=23` | `EACCES(13)` | `EACCES(13)`（属主未映射） |
 | 创建 `/etc/probe-written` | `OK` | `EROFS(30)` | `EACCES(13)` |
-| 身份 | `uid=0 gid=0` | `uid=1000 gid=1000` | `uid=65534 gid=65534`（未映射 → nobody） |
+| 身份 | `uid=0 gid=0` | `uid=1000 gid=1000` | `uid=0 gid=0`（`unshare -r` 把宿主 uid 1000 映射为命名空间内 root；文件属主才是 nobody） |
 | `CapBnd` | `00000000a80425fb` | `0000000000000000` | `000001ffffffffff` |
 | `NoNewPrivs` | `0` | `1` | `0` |
 
@@ -585,7 +591,7 @@ podman run --rm \
   ```
   有意思的是它**不能**用 `close_range(2)`：Go 运行时的 netpoll 描述符与日志 fd 必须留下，所以实现回退到遍历 `/proc/self/fd` 并跳过 `internal/poll.IsPollDescriptor`（用 `//go:linkname` 伸手进 Go 运行时内部拿这个判断，作者自己在注释里承认「危险但别无选择」）。
 - `b6633f4 cgroup: plug leaks of /sys/fs/cgroup handle` 与 `506552a`：补掉具体泄漏。
-- `683ad2f libcontainer: mark all non-stdio fds O_CLOEXEC before spawning init`：这次是让 `O_CLOEXEC` 真正生效——在 `runc init` 被 **exec** 出来之前把所有非 stdio fd 标记为 `O_CLOEXEC`，可用 `close_range(2)` 时用 `CLOSE_RANGE_CLOEXEC`（Linux 5.9+），否则退回循环 `fcntl`。
+- `683ad2f libcontainer: mark all non-stdio fds O_CLOEXEC before spawning init`：这次是让 `O_CLOEXEC` 真正生效——在 `runc init` 被 **exec** 出来之前把所有非 stdio fd 标记为 `O_CLOEXEC`，可用 `close_range(2)` 时用 `CLOSE_RANGE_CLOEXEC`（`close_range(2)` 自 Linux 5.9 起，`CLOSE_RANGE_CLOEXEC` 标志则要到 5.11 才有），否则退回循环 `fcntl`。
 - `fbe3eed setns init: do explicit lookup of execve argument early`：`runc exec` 路径提前解析参数路径，避免攻击者用符号链接换脸（典型的 TOCTOU 收敛）。
 
 同一份通告还顺带点名了其他 runtime：`crun`、`youki`、`LXC` 当时**没有**可利用的泄漏，但都缺少 `getcwd() != ENOENT` 校验与 `close_range(3, UINT_MAX, CLOSE_RANGE_CLOEXEC)` 这类前置卫生措施——即「没中毒」和「有免疫」是两件事。
@@ -668,7 +674,7 @@ $ sudo ausearch -k runc_cwd --start today | grep -F '/proc/self/fd'
 - **`runc` 提交 `0994249`、`284ba30`、`683ad2f`**——修复比漏洞更有教学价值：`getcwd(2)` 的 `(unreachable)` 语义、`UnsafeCloseFrom` 为何不能用 `close_range(2)`、以及 `//go:linkname internal/poll.IsPollDescriptor` 这种「危险但必要」的权衡。
 - **OCI Runtime Specification（`opencontainers/runtime-spec`）**——安全字段的权威语义，重点读 `linux.namespaces`、`uidMappings`、`process.capabilities`、`maskedPaths`/`readonlyPaths`、`resources` 与 hooks 的执行时机。
 - **containerd `docs/design/architecture.md` 与 shim-v2 接口定义**——shim 模型、为什么 daemon 可重启、`TaskCreate`/`TaskExit` 事件与 stdio FIFO 的归属。
-- **moby `profiles/seccomp`（`default.json`）与 `seccomp(2)`、`close_range(2)`、`clone3(2)` 手册页**——把 6.1.3 的每条规则（能力位例外组、`clone` 掩码 `0x7E000000`、`clone3 → ENOSYS` 回退）逐条对上内核语义；连同内核文档 `filesystems/overlayfs/overlayfs.rst`（白出文件与 opaque 目录的正式定义、`redirect_dir`/`index=on` 对「容器内再跑容器」的影响）一起读。
+- **moby `profiles/seccomp`（`default.json`）与 `seccomp(2)`、`close_range(2)`、`clone3(2)` 手册页**——把 6.1.3 的每条规则（能力位例外组、`clone` 掩码 `0x7E020000`、`clone3 → ENOSYS` 回退）逐条对上内核语义；连同内核文档 `filesystems/overlayfs/overlayfs.rst`（白出文件与 opaque 目录的正式定义、`redirect_dir`/`index=on` 对「容器内再跑容器」的影响）一起读。
 - **RootlessKit 与 `passt`/`pasta` 项目文档**——父子进程分工、port driver 如何替非 root 绑定低端口、`pasta` 与 `slirp4netns` 的 NAT 语义差异。
 - **Sysbox `docs/user-guide/design.md` 与 `security.md`**——三组件分工、procfs 与 cgroupfs 虚拟化做法、ID-Mapped Mounts 与 `shiftfs` 的内核版本分界，以及它明确声明的 OCI 不兼容清单。
 - **Podman `rootless.md` 与 `podman-run(1)` 的 CONMON 一节**——双进程模型、`--userns=keep-id` 的适用场景，以及 Podman 5.0 换用 `pasta` 的理由。

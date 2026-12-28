@@ -8,7 +8,7 @@
 
 ## 9.0 开篇：冷启动的数学题
 
-2018 年前后，AWS Lambda 正面临一个典型的规模化困境：函数调用以每月数万万亿次的量级增长，同一个客户的一个函数可能在一秒内被拉起成千上万个执行环境，下一个分钟又归零。Lambda 最初的隔离方案是「Linux 容器隔离函数、EC2 虚拟机隔离客户」——但容器共享宿主机内核，一个内核漏洞就可能让不同客户的函数互相看见；而传统虚拟机的启动延迟以秒计，内存开销以百 MB 计，在「平均每次执行可能只有几十毫秒」的负载上完全摊不平。
+2018 年前后，AWS Lambda 正面临一个典型的规模化困境：函数调用以每月数万亿（trillions）次请求/事件的量级增长，单个客户函数在突发流量到来时需要在秒级补充大量执行环境，流量过去又归零。Lambda 最初的隔离方案是「Linux 容器隔离函数、EC2 虚拟机隔离客户」——但容器共享宿主机内核，一个内核漏洞就可能让不同客户的函数互相看见；而传统虚拟机的启动延迟以秒计，内存开销以百 MB 计，在「平均每次执行可能只有几十毫秒」的负载上完全摊不平。
 
 更锋利的是排队论这把刀。Lambda 的工程师在 NSDI 2020 论文里算了一笔账（Little 定律）：要让用户请求不等待虚拟机启动，宿主机上必须常驻一个预启动的 microVM 暖池（Warm Pool），池子大小 ≈ 创建速率 × 创建延迟。若启动耗时 125 ms，每 8 次/秒的创建速率只需备 1 台预热实例；若启动耗时退化到 2 s，同样的流量就要白养 16 台。启动速度直接决定了整机的经济模型。
 
@@ -122,14 +122,14 @@ Kata 通过 RuntimeClass（K8s 调度接入点，详见第 16 章）暴露多种
 
 | 维度 | QEMU | Cloud Hypervisor | Firecracker | Dragonball（内嵌） |
 | --- | --- | --- | --- | --- |
-| virtio-fs 共享 rootfs | ✅（DAX） | ✅ | ❌（退化用 virtio-9p，见 `msize_9p`） | ✅ |
+| virtio-fs 共享 rootfs | ✅（DAX） | ✅ | ❌（不支持 virtio-fs/9p；rootfs 需块设备/devmapper 后端） | ✅ |
 | CPU/内存/设备热插拔 | ✅ | ✅ | ❌ | 部分 |
 | VFIO 直通（GPU） | ✅ | ✅ | ❌ | ❌ |
 | 进程自锁（jailer 类） | 外部加固 | seccomp/内置沙箱 | 官方 jailer | 随 runtime-rs |
 | 快照/模板 | 有 | 有（n-2 兼容） | 有 | 有 |
 | 定位 | 功能全、兼容性最好 | 云工作负载主力 | 启动最快、面最小 | 免外部 VMM 进程、Rust 原生 |
 
-注意表里最有信息量的一格：Firecracker 后端下 Kata 只能退到 9p 共享文件——设备清单的取舍不会因为「我们只是在用 K8s」而豁免。Kata 3.x 起还有 Rust 运行时的 `runtime-rs` 与内嵌 VMM 库 Dragonball 组合，把「shim 进程里直接跑一个 VMM 库」做到了官方实现里——与 libkrun 殊途同归。
+注意表里最有信息量的一格：Firecracker 既无 virtio-fs 也没有 9p（9.1.1），Kata 在其上只能用块设备（官方 Firecracker how-to 要求以 devmapper 等块后端作 backing store）承载 rootfs，文件级卷共享没有去路——设备清单的取舍不会因为「我们只是在用 K8s」而豁免。Kata 3.x 起还有 Rust 运行时的 `runtime-rs` 与内嵌 VMM 库 Dragonball 组合，把「shim 进程里直接跑一个 VMM 库」做到了官方实现里——与 libkrun 殊途同归。
 
 ## 9.4 快照与极速恢复：Agent 沙箱的秒开引擎
 
@@ -169,9 +169,10 @@ File 后端把缺页交给内核，页服务只能来自本地文件。要自定
 **陷阱三：网络与 TCP 序列号重放。** 一万台克隆带着同一 IP、同一 MAC、同一份 ARP 缓存苏醒；更糟的是快照里若存在 ESTABLISHED 连接，所有克隆会沿同一条序列号继续发包——对端内核分不清它们，旧克隆（或已销毁克隆残留在网络中的重传段）发来的合法序列号 ACK 能确认新克隆的报文，乱序段能直接让对端或自己触发 RST，连接在互相投毒中死掉。官方参考方案（network-for-clones 文档）承认这是平台层拼图：每个克隆进独立网络命名空间，让同名 TAP 设备合法共存，再用 `iptables`/`nft` 的 NAT 做 SNAT/DNAT 让「同一 guest IP」映射到不同的克隆地址，恢复后在 guest 内 `ip neigh flush` 清空 ARP/邻居表；快照里预先把要用的 TCP 连接关干净（让 agent 在恢复钩子里重连）永远比对抗序列号便宜。
 
 ```bash
-# 克隆网络命名空间与 NAT 的最小骨架（来自官方 network-for-clones 思路）
+# 克隆网络命名空间与 TAP 的最小骨架（veth + iptables MASQUERADE 的完整出网/NAT 方案见官方 network-for-clones 文档）
 sudo ip netns add fc0
-sudo ip netns exec fc0 ip tuntap add name vmtap0 mode user "$(id -u)" group "$(id -g)"
+# mode 只能是 tun/tap；TAP 属主须与实际运行 Firecracker 的身份一致（配 jailer 时用其 --uid/--gid）
+sudo ip netns exec fc0 ip tuntap add name vmtap0 mode tap user "$(id -u)" group "$(id -g)"
 sudo ip netns exec fc0 ip addr add 192.168.241.1/29 dev vmtap0
 sudo ip netns exec fc0 ip link set vmtap0 up
 # 恢复时若宿主机 TAP 名字不同，可用 load API 的 network_overrides 直接改绑：
@@ -232,13 +233,12 @@ sudo ip tuntap add dev tap0 mode tap user "$(id -u)" group "$(id -g)"
 sudo ip addr add 172.16.0.1/30 dev tap0
 sudo ip link set dev tap0 up
 
-rm -f "$API" "$SOCK"
+sudo rm -f "$API" "$SOCK"   # 前次运行可能残留 root 所有的 socket，须以 sudo 删除
 sudo ./firecracker --api-sock "$API" &
 sleep 0.5
 api() { sudo curl -fsS --unix-socket "$API" -X "$1" "http://localhost$2" \
         -H 'Content-Type: application/json' -d "${3:-}"; }
 
-T0=$(date +%s%N)
 api PUT /machine-config '{"vcpu_count":2,"mem_size_mib":1024}'
 api PUT /boot-source "{
   \"kernel_image_path\": \"$(pwd)/vmlinux\",
@@ -250,10 +250,14 @@ api PUT /drives/rootfs "{
 }"
 api PUT /network-interfaces/net1 '{"iface_id":"net1","host_dev_name":"tap0","guest_mac":"06:00:AC:10:00:02"}'
 api PUT /vsock '{"guest_cid":3,"uds_path":"'"$(pwd)/v.sock"'"}'
+T0=$(date +%s%N)
 api PUT /actions '{"action_type":"InstanceStart"}'
-echo "冷启动（发起→InstanceStart 返回）约 $(( ($(date +%s%N)-T0)/1000000 )) ms"
+echo "InstanceStart API 往返约 $(( ($(date +%s%N)-T0)/1000000 )) ms（InstanceStart 在 vCPU 开跑后即返回，不代表 guest 已就绪）"
 
-sleep 4   # 等 guest 起 sshd
+# 冷启动到可用：InstanceStart → sshd 可达（与上面的 API 往返是两个不同指标）
+T1=$(date +%s%N)
+until ssh -n -i id_rsa -o StrictHostKeyChecking=no -o ConnectTimeout=1 root@172.16.0.2 true 2>/dev/null; do sleep 0.2; done
+echo "冷启动（InstanceStart→sshd 可达）约 $(( ($(date +%s%N)-T1)/1000000 )) ms"
 cat > echo_srv.py <<'PY'
 import socket, threading
 from datetime import datetime
@@ -265,7 +269,7 @@ def serve(c):
             c.sendall(d + b" |guest_time=" +
                       datetime.now().isoformat().encode())
 while True:
-    threading.Thread(target=serve, args=s.accept(), daemon=True).start()
+    threading.Thread(target=serve, args=(s.accept()[0],), daemon=True).start()
 PY
 scp -q -i id_rsa -o StrictHostKeyChecking=no echo_srv.py root@172.16.0.2:/root/
 ssh -i id_rsa -o StrictHostKeyChecking=no root@172.16.0.2 \
@@ -278,7 +282,7 @@ echo "echo server 已在 guest 的 vsock 端口 52 监听"
 ### 步骤三：宿主机经 UDS 验证 vsock 回声
 
 ```bash
-#!/usr/bin/env bash
+#!/usr/bin/env python3
 # lab_step3_vsock.py —— 宿主机侧回声测试（AF_UNIX + CONNECT 文本协议）
 import socket
 u = socket.socket(socket.AF_UNIX); u.connect("./v.sock")
@@ -308,9 +312,9 @@ api() { sudo curl -fsS --unix-socket "$API" -X "$1" "http://localhost$2" \
 api PATCH /vm '{"state":"Paused"}'
 api PUT /snapshot/create "{\"snapshot_type\":\"Full\",\"snapshot_path\":\"./vmstate\",\"mem_file_path\":\"./memfile\"}"
 ls -l vmstate memfile          # memfile 与客户机内存同尺寸（此处 1 GiB）
-pkill -f 'firecracker --api-sock' ; sleep 1
+sudo pkill -f 'firecracker --api-sock' || true ; sleep 1   # 进程由 sudo 启动，须以 sudo 终止
 
-rm -f "$API" ./v.sock; sudo ./firecracker --api-sock "$API" &
+sudo rm -f "$API" ./v.sock; sudo ./firecracker --api-sock "$API" &
 sleep 0.5
 T1=$(date +%s%N)
 api PUT /snapshot/load "{

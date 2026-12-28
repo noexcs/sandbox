@@ -21,8 +21,8 @@ unshare --user --map-root-user --mount --uts --ipc --net --pid --fork --mount-pr
 但请冷静下来追问四个问题，它们正是本章要拆解的根本矛盾：
 
 1. **它没有限制资源。** 在这个 shell 里跑一个 `:(){ :|:& };:` fork 炸弹，或者一个不断 `malloc` 的进程，耗尽的是宿主机主机的 PID 与内存——命名空间只隔离了"看得见什么"，不隔离"能用多少"。这就是 Cgroups 要补的洞。
-2. **它的文件系统根还是宿主机主机的根。** `unshare --mount` 给了你一张独立的挂载点清单，但 `/` 仍然指向宿主机那块真实磁盘。你的进程仍然可以 `cat /etc/shadow`（只要你"觉得自己"是 root）。没有 `pivot_root` 把根真正切走、没有屏蔽敏感路径，文件系统的隔离就是空的。
-3. **它的权限仍然是全能的 root。** 在新 user namespace 里你拿到了 41 个能力位（Capabilities）的满配。哪怕你只是想看个文件，内核也认为你能 `mount`、能 `mknod`、能加载内核模块。把"全能 root"收窄成"只给这一两枚能力位"，是 Capabilities 的活。
+2. **它的文件系统根还是宿主机主机的根。** `unshare --mount` 给了你一张独立的挂载点清单，但 `/` 仍然指向宿主机那块真实磁盘。你的进程仍能读取宿主机上本用户本就能读的文件（如 `~/.ssh/id_rsa`）——但别指望 `cat /etc/shadow`：非特权 user namespace 里的"假 root"并不持有 `init_user_ns` 的 `CAP_DAC_OVERRIDE`，DAC 检查仍按你映射前的真实 uid 判定，本来读不到的文件依旧读不到。没有 `pivot_root` 把根真正切走、没有屏蔽敏感路径，文件系统的隔离就是空的。
+3. **它的权限仍然是全能的 root。** 在新 user namespace 里你拿到了 41 个能力位（Capabilities）的满配，但这些位只在该 namespace 及其拥有的资源上生效——像 `CAP_SYS_MODULE`（加载内核模块）这类针对 `init_user_ns` 的检查，在这里并不会让你真的能装模块（见 3.1.4"内部全能、外部受限"）。把"全能 root"收窄成"只给这一两枚能力位"，是 Capabilities 的活。
 4. **它的系统调用没有任何拦截。** 满配 root + 完整 syscall 表 = 内核漏洞的最佳试验田。`seccomp`、Landlock 不在本章主责范围，详见第 4 章。
 
 把这四个"差在哪"补齐，就得到了 Linux 进程级沙箱的三件套：**Namespace 管"视野"、Cgroups 管"用量"、Capabilities 管"身份"**。第 1 章的隔离光谱告诉我们，进程级原语位于光谱最"共享内核"的一端——启动快、开销小，但攻击面也最大；本章就是把这一端的三块地基逐字摸透，后面 `bwrap`、runc、gVisor、Firecracker 都是在不同高度上重新组合它们。
@@ -49,7 +49,7 @@ unshare --user --map-root-user --mount --uts --ipc --net --pid --fork --mount-pr
 - **`CLONE_NEWNS` 是历史遗留的命名事故。** 它比 `CLONE_NEWUSER` 早十年出现，名字里的"NS"其实指 Mount，导致后来所有"新建命名空间"的标志都只能另起名字。
 - **PID 命名空间只影响新成员，且 `clone` 与 `unshare` 语义不同。** `clone(CLONE_NEWPID)` 时，**新建的那个子进程**直接进入新空间并成为其中的 PID 1；`unshare(CLONE_NEWPID)` 时，调用者自身的 PID 不变、也不迁入新空间，只有它此后创建的子进程才进入新空间。两种情形下，新空间里的第一个进程都必须自己充当 init（PID 1），它要是死了，整个 PID 命名空间连同其中进程都会被内核回收。
 - **Time 命名空间只平移相对时钟。** 它给 `CLOCK_MONOTONIC` 与 `CLOCK_BOOTTIME`（以及由此派生的 `CLOCK_MONOTONIC_COARSE/RAW`、`CLOCK_BOOTTIME_ALARM`）设置偏移，但**不碰 `CLOCK_REALTIME`**——墙钟一旦可被随意改写，TLS 证书校验、日志时序、cron 都会失序，内核刻意留了这一道口子。
-- **`CLONE_NEWTIME` 用不了 `clone(2)`，只能用 `clone3(2)`。** 原因是 `clone(2)` 把 `flags` 参数的低字节当作 `exit_signal`（信号号），而 `CLONE_NEWTIME` 的位值恰好落在低字节里，二者冲突。`clone3(2)`（Linux 5.3 引入）把 64 位的 `flags` 与 32 位的 `exit_signal` 拆成两个字段，才腾出空间表达它。
+- **`CLONE_NEWTIME` 用不了 `clone(2)`，只能用 `clone3(2)`。** 原因是 `clone(2)` 把 `flags` 参数的低字节当作 `exit_signal`（信号号），而 `CLONE_NEWTIME` 的位值恰好落在低字节里，二者冲突。`clone3(2)`（Linux 5.3 引入）把 `flags` 与 `exit_signal` 拆成两个独立的 64 位字段（`struct clone_args` 所有字段均为 `__aligned_u64`，不再共用低字节），才腾出空间表达它。
 
 ### 3.1.2 内核数据结构视图：`task_struct → nsproxy`
 
@@ -63,8 +63,7 @@ struct nsproxy {
     struct ipc_namespace   *ipc_ns;
     struct mnt_namespace   *mnt_ns;
     struct pid_namespace   *pid_ns_for_children;
-    struct net             *net;
-    struct user_namespace  *user_ns;        // 其余命名空间都"归属"于某个 user_ns
+    struct net             *net_ns;
     struct time_namespace  *time_ns;
     struct time_namespace  *time_ns_for_children;
     struct cgroup_namespace *cgroup_ns;
@@ -73,7 +72,7 @@ struct nsproxy {
 
 要点有三：
 
-1. **每个命名空间对象自身还持有它"归属"的 `user_namespace`。** 这是权限检查的根：内核判断你能不能 `setns` 加入某个 netns、能不能在其中 `mount`，问的是"你在**目标命名空间所属的那个 user namespace** 里有没有 `CAP_SYS_ADMIN`"，而不是问你在当前世界里是不是 root。理解这条归属链，才能理解 Rootless 的安全边界到底划在哪。
+1. **`user_namespace` 并不在 `nsproxy` 里**——它挂在 `task_struct->cred->user_ns` 上，而每个命名空间对象（`struct xxx_namespace`）又各自持有自己"归属"的 `ns->user_ns`；所以别去 `nsproxy` 结构体里找 `user_ns` 字段。这条归属链是权限检查的根：内核判断你能不能 `setns` 加入某个 netns、能不能在其中 `mount`，问的是"你在**目标命名空间所属的那个 user namespace** 里有没有 `CAP_SYS_ADMIN`"，而不是问你在当前世界里是不是 root。理解它，才能理解 Rootless 的安全边界到底划在哪。
 2. **`nsproxy` 被引用计数保护，且 `mnt_ns`/`pid_ns` 的切换是"换指针"而非"拷贝数据"。** `unshare(2)` 把某个字段替换为新对象，`setns(2)` 把字段指向已有对象，代价极低，这也是命名空间能做到亚毫秒级启动的原因。
 3. **PID 命名空间是链表嵌套的。** `pid_namespace->parent` 指向上层，`level` 记录深度，因此一个进程在宿主机主机看是 PID `40012`，在容器里看是 `1`——同一 `struct pid` 在不同 level 上有多套编号。
 
@@ -113,7 +112,8 @@ unshare --user sleep 300 &
 PID=$!
 sleep 0.3   # 等它进入命名空间
 
-# 2) 在写入 gid_map 之前必须先禁掉 setgroups(2)，否则后续 gid_map 会被拒绝写入
+# 2) 非特权写 gid_map 前须先禁 setgroups(2)，否则会被拒绝；本脚本以 root 运行（持 CAP_SETGID）可直接写，
+#    这里写 deny 属良好实践、并非强制
 echo deny > /proc/$PID/setgroups
 
 # 3) 写映射：容器内 UID 0 映射到宿主机 UID 1000，仅这一个
@@ -141,7 +141,7 @@ wait "$PID" 2>/dev/null || true
 
 ### 3.2.1 `chroot` 从设计之初就不是安全边界
 
-1979 年的 `chroot(2)` 只做一件事：把进程的"根目录指针"换掉，于是路径解析里的 `/` 改指向新根。但它**不改当前工作目录、不关文件描述符、不切挂载、不降权限**。`chroot(2)` 的 man page 明确写着它不是安全防御手段。三类经典逃逸全部因此而来（以下均**需要 `CAP_SYS_CHROOT`，即 root**，仅供加固后理解风险，请勿用于未授权系统）。
+1979 年的 `chroot(2)` 只做一件事：把进程的"根目录指针"换掉，于是路径解析里的 `/` 改指向新根。但它**不改当前工作目录、不关文件描述符、不切挂载、不降权限**。`chroot(2)` 的 man page 明确写着它不是安全防御手段。三类经典逃逸全部因此而来（以下均**需要 root**——逃逸一/二需 `CAP_SYS_CHROOT`，逃逸三靠 `CAP_MKNOD` 等而非 `CAP_SYS_CHROOT`；仅供加固后理解风险，请勿用于未授权系统）。
 
 **逃逸一：`chdir("..")` 循环。** `chroot` 换了根却没动 `cwd`。只要进程的 `cwd` 还留在旧根之上一处目录，内核解析 `..` 用的是真实目录树的父子关系，而不是新根，于是反复向上就能爬到宿主机主机的真实 `/`：
 
@@ -210,12 +210,12 @@ rmdir /.oldroot                            # 延迟卸载后该目录已空，�
 
 ### 3.2.3 屏蔽路径（Masked Paths）与只读保护
 
-切了根不等于安全——`/proc/kcore`（内存镜像）、`/proc/sysrq-trigger`、`/sys/kernel/debug` 这些路径即便在新根下也可能因为 bind mount 或 proc 暴露而可读可写，读 `kcore` 能捞内核内存，写 `sysrq-trigger` 能直接让机器重启。`runc` 的做法是 **Masked Paths**：用一个空 tmpfs 或 `/dev/null` 把该路径盖住，使其读取返回 `ENOENT`/`EACCES`，且**对目录必须盖一个空目录**（盖 `/dev/null` 只挡文件）。
+切了根不等于安全——`/proc/kcore`（内存镜像）、`/proc/sysrq-trigger`、`/sys/kernel/debug` 这些路径即便在新根下也可能因为 bind mount 或 proc 暴露而可读可写，读 `kcore` 能捞内核内存，写 `sysrq-trigger` 能直接让机器重启。`runc` 的做法是 **Masked Paths**：用一个空 tmpfs 或 `/dev/null` 把该路径盖住——文件被 `/dev/null` 覆盖后读出来是空内容（立即 EOF），目录被空 tmpfs 覆盖后其下的路径不再可见（访问得到 `ENOENT`），且**对目录必须盖一个空目录**（盖 `/dev/null` 只挡文件）。
 
 ```bash
-# 屏蔽单个文件：bind 一个 /dev/null 上去，读它只会拿到空/设备
+# 屏蔽单个文件：bind 一个 /dev/null 上去，读它立即得到 EOF（空内容）
+# 不要对 bind 上去的 /dev/null 做 chmod——改的是同一个 inode，会把全系统的 /dev/null 都变成 000
 mount -o bind /dev/null /proc/kcore
-chmod 000 /proc/kcore
 
 # 屏蔽整个目录：bind 一个空 tmpfs（对目录必须用空目录，不能用 /dev/null）
 mount -t tmpfs -o size=0 tmpfs /sys/kernel/debug
@@ -255,7 +255,7 @@ echo "+pids +memory +cpu" > /sys/fs/cgroup/sbx42/cgroup.subtree_control
 
 ### 3.3.2 四类硬限的写入
 
-下面是完整的 cgroupfs 路径与可复现写入（**需要 root**，实验默认 `/sys/fs/cgroup` 为 v2，否则 `mount -o remount,controllers=...` 或在内核启动参数加 `systemd.unified_cgroup_hierarchy=1`）。
+下面是完整的 cgroupfs 路径与可复现写入（**需要 root**，实验默认 `/sys/fs/cgroup` 为 v2；若机器还是 v1，需改内核启动参数（`systemd.unified_cgroup_hierarchy=1` 或 `cgroup_no_v1=all`）并重启，或换成默认统一层级的发行版——cgroup2 无法靠 `mount -o remount` 现切）。
 
 ```bash
 set -euo pipefail
@@ -325,7 +325,7 @@ some avg10=0.00 avg60=2.10 avg300=0.43 total=124803
 full avg10=0.00 avg60=0.00 avg300=0.00 total=0
 ```
 
-容器内的"代理"（proxy）问题值得一提：被容器看到的 `/proc/pressure/*` 是宿主机主机的全局值（procfs 在容器里若 bind 自宿主机就是宿主机数字），会误导。正确做法是在宿主机主机侧读各 cgroup 的 `*.pressure` 来分别归因，或挂载 per-cgroup 的 procfs。更进阶的是 **PSI monitor**：往某个 `/proc/pressure/<res>` 写入形如 `full 1500000000 1000000`（格式为 `some|full <阈值µs> [窗口µs]`）的阈值，然后 `poll()` 该文件，内核会在该资源停摆超过阈值时主动唤醒监听者——比轮询省 CPU，是自动扩缩容与熔断（第 18 章 Kill Switch）的现成探针。
+容器内的"代理"（proxy）问题值得一提：被容器看到的 `/proc/pressure/*` 是宿主机主机的全局值（procfs 在容器里若 bind 自宿主机就是宿主机数字），会误导。按 cgroup 细分归因请读 cgroupfs 下各组的 `*.pressure`（如 `/sys/fs/cgroup/<组>/memory.pressure`），并不存在"per-cgroup 的 procfs"这一挂载形式——`/proc/pressure/*` 为全系统值、与 procfs 怎么挂载无关。更进阶的是 **PSI monitor**：往某个 `/proc/pressure/<res>` 写入形如 `full 150000 1000000`（格式为 `some|full <阈值µs> <窗口µs>`，阈值须小于窗口——此例即"1 秒窗口内停摆累计超过 150ms 才触发"）的阈值，然后 `poll()` 该文件，内核会在该资源停摆超过阈值时主动唤醒监听者——比轮询省 CPU，是自动扩缩容与熔断（第 18 章 Kill Switch）的现成探针。
 
 ## 3.4 POSIX Capabilities 与特权收窄
 
@@ -384,9 +384,13 @@ capsh --print
 sudo setcap cap_net_bind_service=ep ./server     # e=effective, p=permitted
 ./server &        # 以普通用户启动即可 bind :80
 
-# 收窄运行：丢掉全部能力，只保留 NET_BIND_SERVICE，再切到 nobody 执行
-capsh --drop=all --add=cap_net_bind_service \
-      --user=nobody -- -c 'id; exec ./server'
+# 收窄运行：以 root 启动 setpriv，降到 nobody、只保留 NET_BIND_SERVICE（能 bind :80）
+# 跨降权 + 跨 execve 留住 effective 必须靠 ambient 集合：位先进 inheritable+permitted，再设为 ambient
+setpriv --reuid=nobody --regid=nogroup --clear-groups \
+        --inh-caps=+net_bind_service --ambient-caps=+net_bind_service \
+        ./server
+# 反例：capsh --user=nobody 切 uid 后会清空 effective，单用 --caps/--drop 兜不住这枚位；
+#       想跨降权留住 effective 就走 ambient（systemd 里对应 AmbientCapabilities=cap_net_bind_service）
 ```
 
 Ambient 集合解决的痛点很具体：一个守护进程要**先以 root 绑定 80 端口，再把身份降到普通用户并 `execve` 子进程，同时保留 `CAP_NET_BIND_SERVICE`**。在没有 Ambient 的年代，一旦 `setuid` 到非 root，Effective 会被清空；而 Ambient 让指定的能力位"粘"在进程上，跨过这次降权与 `execve` 依然留在 Effective——这正是 systemd 的 `AmbientCapabilities=` 指令背后的内核支持，也是给服务"按需给一枚能力"的标准手段。
@@ -400,21 +404,22 @@ Ambient 集合解决的痛点很具体：一个守护进程要**先以 root 绑�
 
 一句话：`execve` 从此不能再抬高权限。这听起来像一句普通的限制，但它其实是 seccomp 与 Landlock 能成立的**前置锁**：
 
-- **对 seccomp（详见第 4 章）**：`seccomp(SECCOMP_SET_MODE_FILTER, ...)` 内核硬性要求调用者要么有 `CAP_SYS_ADMIN`，要么已设 `NO_NEW_PRIVS`。为什么？设想一个装了 seccomp 过滤器的进程，若没有 NNP，它随后 `execve` 一个 setuid-root 程序拿到 `CAP_SYS_ADMIN`，就能 `ptrace` 自己、清空过滤器，或者干脆靠更高权限绕过限制。**NNP 保证了"现在收紧的边界，之后无论怎么换程序都松不回去"**，这才让 seccomp 过滤器对"未来可能获得的特权"也有效。
+- **对 seccomp（详见第 4 章）**：`seccomp(SECCOMP_SET_MODE_FILTER, ...)` 内核硬性要求调用者要么有 `CAP_SYS_ADMIN`，要么已设 `NO_NEW_PRIVS`。为什么？先纠正一个常见误解：seccomp 过滤器一旦装上就**不可卸载、不可放宽**（第 4 章 4.1.1），即便随后拿到 `CAP_SYS_ADMIN` 也清不掉它——所以 NNP 要防的不是"清空过滤器"，而是**权限跃迁**：若没有 NNP，装了过滤器的进程 `execve` 一个 setuid-root 程序就能获得新 uid 与新能力位，让过滤器原本"按普通用户假设放行"的调用在高权限上下文里造成更大破坏（比如它放行的 `mount` 从此能真正伤及宿主机）。**NNP 保证装过滤器之后权限只降不升**，使过滤器的约束不会被随后的 setuid/file-cap 提权架空。
 - **对 Landlock（详见第 4 章）**：Landlock 的策略是"可堆叠、不可撤销"，但若进程还能靠 setuid 跳到一个不受 Landlock 约束的特权上下文，限制同样会被架空。NNP 把这条逃逸路径焊死，使策略一旦叠加就随进程生命单调生效。
 
 所以 `NO_NEW_PRIVS` 是这套"进程自我降权"体系的地基：**先焊死向上爬的梯子，再谈往下削的能力位与规则**。三者的固定顺序是 NNP → seccomp/Landlock → drop capabilities → 执行不可信代码。
 
-## 3.5 动手实验：200 行微型隔离运行器
+## 3.5 动手实验：百余行微型隔离运行器
 
-下面用纯 C（约 190 行）实现一个最小隔离运行器 `miniso`：用 `clone3(2)` 一次性新建 **user + mount + pid + uts + ipc + net + cgroup + time** 八个命名空间，在其中做 `pivot_root` 真正切根、挂新的 `/proc`、由宿主机主机侧父进程写入 `pids.max`/`memory.max`、再用 `capset(2)` 把能力清空、设 `NO_NEW_PRIVS`，最后 `execvp` 目标命令。
+下面用纯 C（百余行）实现一个最小隔离运行器 `miniso`：用 `clone3(2)` 一次性新建 **user + mount + pid + uts + ipc + net + cgroup + time** 八个命名空间，在其中做 `pivot_root` 真正切根、挂新的 `/proc`、由宿主机主机侧父进程写入 `pids.max`/`memory.max`、再用 `capset(2)` 把能力清空、设 `NO_NEW_PRIVS`，最后 `execvp` 目标命令。
 
 **环境要求**：Linux x86_64/ARM64，内核 ≥ 5.6；**需要 root**（要在宿主机主机 `/sys/fs/cgroup` 建 cgroup 并写宿主机映射）。依赖 `gcc`。先准备一个可执行根：
 
 ```bash
 # 一次性：下载 static busybox 做一个自包含的极小 rootfs（避免动态链接库缺失）。
-# 关键：rootfs 必须放在与宿主机主机根【不同文件系统】的位置——这里用 tmpfs 的 /dev/shm，
-# 否则 pivot_root(2) 会因 new_root 与当前根同 fs 而返回 EINVAL。
+# 关键：pivot_root(2) 要求 new_root 本身是挂载点，且不能与当前根是同一个挂载，否则返回 EINVAL。
+# rootfs 放在 tmpfs 的 /dev/shm 并在其上做 bind mount（MS_BIND|MS_REMOUNT）形成独立挂载点，
+# 正是为了满足"独立挂载点"这一条件（并非因为要"换文件系统"）。
 mkdir -p /dev/shm/miniroot/{bin,proc,sys,etc}
 # x86_64：
 wget -qO /dev/shm/miniroot/bin/busybox https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox
@@ -450,8 +455,9 @@ ln -sf busybox /dev/shm/miniroot/bin/tr
 #include <stddef.h>
 #include <linux/capability.h>
 
-/* 只填到 tls 字段即 VER0（64 字节），所有支持 clone3 的内核（5.3+）都接受该尺寸；
-   若传含 cgroup 字段的 VER2 尺寸，在仅支持到 VER1 的 5.6 内核上会被判 EINVAL */
+/* 只填到 tls 字段即 VER0（64 字节），所有支持 clone3 的内核（5.3+）都接受该尺寸。
+   clone3 允许传更大的 size：只要超出内核已知范围的尾随字节全为 0，旧内核照常接受；
+   若尾随字节非 0（例如带上内核还不认识的 cgroup 字段值），才返回 E2BIG（不是 EINVAL）*/
 #define CA_SIZE ((size_t)(offsetof(struct clone_args, tls) + sizeof(uint64_t)))
 
 #ifndef CLONE_NEWNS
@@ -656,9 +662,9 @@ cat /sys/fs/cgroup/miniso-*/pids.events    # max <计数> 表明命中上限次�
 | 2022-01-30 | 安全研究者向内核安全列表报告 cgroup v1 `release_agent` 缺失能力检查 |
 | 2022-02-04 | oss-security 公开披露："missing capabilities check when setting release_agent" |
 | 2022-02 | Linus Torvalds 合入修复补丁，新增对 `init_user_ns` 的 `CAP_SYS_ADMIN` 校验 |
-| 2022-03-03 | CVE 编号分配；修复进入 5.17-rc4 并回合至 5.16.x/5.15.x/5.10.x 稳定分支 |
+| 2022-03-03 | CVE 记录公开发布（编号于 2022-02-04 预留）；修复进入 5.17-rc4 并回合至 5.16.x/5.15.x/5.10.x 稳定分支 |
 
-**机制与逃逸链**。cgroup v1 的 `devices` 子系统提供 `release_agent` + `notify_on_release` 两个文件：当某 cgroup 的最后一个进程退出且 `notify_on_release=1` 时，内核会用 `call_usermodehelper` 在**宿主机主机的 init 上下文**里以 **root 身份**执行 `release_agent` 指向的程序。本意是让宿主机主机在设备 cgroup 释放时回收资源，但它的两个属性合在一起极其危险——可写它意味着"在宿主机主机上 root 执行任意路径"。
+**机制与逃逸链**。`release_agent` 是每个 cgroup v1 层级根目录下的内核核心文件（不属于 `devices` 子系统，任何 v1 层级/可写 cgroupfs 挂载都有），`notify_on_release` 则是各 v1 cgroup 通用的 per-cgroup 文件：当某 cgroup 的最后一个进程退出且 `notify_on_release=1` 时，内核会用 `call_usermodehelper` 在**宿主机的 init 上下文**里以 **root 身份**执行 `release_agent` 指向的程序。本意是让宿主机在某 cgroup 释放时回收资源，但它的两个属性合在一起极其危险——可写它意味着"在宿主机上 root 执行任意路径"。
 
 漏洞在于内核的权限校验用错了"尺子"：`cgroup_release_agent_write()` 写 `release_agent` 时，只检查调用者是否在**该 cgroupfs 挂载所属的 user namespace** 里持有 `CAP_SYS_ADMIN`，而没有要求在**初始 user namespace（`init_user_ns`，即宿主机主机真正的特权）** 里持有它。于是一个**特权容器**（`docker run --privileged`，或把 `/sys/fs/cgroup` 以读写方式挂进容器）里的"root"，在它自己的 user namespace 视角里通过检查，写入了 `release_agent`，内核却把程序拿到宿主机主机上以真 root 执行——容器边界被一步击穿。可复现链条如下（**演示用，必须经授权**）：
 
@@ -674,7 +680,7 @@ echo $$ > $CG/cgroup.procs; exec true              # 当前进程退出
 # 内核此时在宿主机主机上以 root 运行 /tmp/escape.sh
 ```
 
-**根因一句话**：写"会由内核在宿主机主机特权上下文执行"的文件，必须用宿主机主机尺子（`init_user_ns` 的 `CAP_SYS_ADMIN`）量权限，却误用了容器尺子。修复（`cgroup-v1: Require capabilities to set release_agent`）在 `release_agent_write`/`notify_on_release` 写入路径上加了 `ns_capable(init_user_ns, CAP_SYS_ADMIN)` 校验，容器内"假 root"再怎么写都 `EPERM`。
+**根因一句话**：写"会由内核在宿主机主机特权上下文执行"的文件，必须用宿主机主机尺子（`init_user_ns` 的 `CAP_SYS_ADMIN`）量权限，却误用了容器尺子。修复（`cgroup-v1: Require capabilities to set release_agent`）只在 `cgroup_release_agent_write()` 一处加严：基于打开者凭据用 `file_ns_capable(..., &init_user_ns, CAP_SYS_ADMIN)` 并判断 `ctx->ns->user_ns == &init_user_ns`，`notify_on_release` 的写入路径并未改动；容器内"假 root"再怎么写 `release_agent` 都 `EPERM`。
 
 **启示**。第一，**默认加固常常比补丁更早救命**：`runc` 早已默认把 `/sys/fs/cgroup` 以只读方式挂进容器，且非特权容器默认拿不到 `CAP_SYS_ADMIN`，这两道使绝大多数普通容器即便打未打补丁也打不穿——CVE-2022-0492 主要威胁的是 `--privileged` 与历史遗留的 cgroup 可写配置，这也解释了为什么"别用特权容器"是第 6 章反复强调的红线。第二，**能力检查一定要问"在哪个 user namespace"**：本章 3.1.2 那条 `nsproxy` 的归属链在这里再次成为安全边界所在——问错命名空间，等于在隔离里开了后门。第三，**cgroup v1 本身就是历史包袱**：推动全栈迁移到 v2、并由宿主机主机侧统一管理 cgroup 视图（配合 `CLONE_NEWCGROUP` 隐藏宿主机树），能从根上缩小这类攻击面。
 
@@ -698,7 +704,7 @@ echo $$ > $CG/cgroup.procs; exec true              # 当前进程退出
 ## 本章小结
 
 - **Namespace 隔离视野**：八大命名空间给内核全局资源各做一份副本，进程靠 `task_struct->nsproxy` 这组指针"活在哪个世界"；`clone3`/`unshare`/`setns` 三调用覆盖创建、脱离、加入，`setns` 加入须先 user 后其余，`CLONE_NEWTIME` 只能用 `clone3(2)`。
-- **User NS 是 Rootless 引擎，也是攻击放大器**：`uid_map`/`gid_map` 把容器内 root 翻译为宿主机普通 uid，但 `CAP_SYS_ADMIN` 在 user ns 内可达，使 `legacy_parse_param`（CVE-2022-0185）这类内核越界漏洞对本地任意用户敞开——这正是 Debian/Ubuntu 默认关 `kernel.unprivileged_userns_clone` 的缘由。
+- **User NS 是 Rootless 引擎，也是攻击放大器**：`uid_map`/`gid_map` 把容器内 root 翻译为宿主机普通 uid，但 `CAP_SYS_ADMIN` 在 user ns 内可达，使 `legacy_parse_param`（CVE-2022-0185）这类内核越界漏洞对本地任意用户敞开——这正是 Debian 用 `kernel.unprivileged_userns_clone` 默认限制、Ubuntu 23.10+ 改用 AppArmor 的 `kernel.apparmor_restrict_unprivileged_userns` 限制非特权 user namespace 的缘由（见 3.1.4）。
 - **`chroot` 不是边界，`pivot_root` + 挂载传播 + Masked Paths 才是切根正解**：`fd`、`mknod`、`chdir("..")` 三类逃逸都因 `chroot` 只改一个指针；`pivot_root` 前必须 `--make-rprivate /`，敏感路径用空 tmpfs/`/dev/null` 覆盖。
 - **Cgroups v2 兜住用量**：统一层级靠 `subtree_control` 下放、靠"无内部进程约束"对齐记账；`cpu.max`/`memory.max`/`pids.max`/`io.max` 各挡一类 DoS，`memory.high` 是硬杀前的节流带，PSI 的 `some`/`full` 给拥塞提供领先信号。
 - **Capabilities 收窄身份**：五集合以 `execve` 公式流转，Bounding 单调收窄、`PR_SET_NO_NEW_PRIVS` 切断 setuid/file-cap 提权；NNP 是 seccomp/Landlock 不可绕过的前置锁，落地顺序是 NNP → 拦截规则 → drop caps → 跑不可信代码。

@@ -215,9 +215,9 @@ mkdir -p /tmp/d && cd /tmp/d && for i in $(seq 1 2000000); do : > "$i"; done  # 
 
 ```mermaid
 flowchart TD
-    ATK["攻击者：<br/>恶意依赖或<br/>注入内容"] --> EG["出站零信任代理<br/>默认拒绝 +<br/>白名单<br/>禁链路本地段"]
-    EG --> APP["MicroVM 内<br/>不可信代码与<br/>Agent"]
-    APP --> GK["Guest 内核：<br/>租户与内核<br/>的边界"]
+    ATK["攻击者：<br/>恶意依赖或<br/>注入内容"] --> APP["MicroVM 内<br/>不可信代码与<br/>Agent：解析即执行"]
+    APP --> EG["出站零信任代理<br/>默认拒绝 +<br/>白名单<br/>禁链路本地段"]
+    EG --> GK["Guest 内核：<br/>租户与内核<br/>的边界"]
     GK --> VMMD["VMM 设备模型：<br/>最小 VirtIO<br/>设备集"]
     VMMD --> JAIL["jailer：chroot<br/>能力清零<br/>cgroup<br/>setsid"]
     JAIL --> SEC["线程级 seccomp<br/>仅放行 VMM<br/>真正需要的调用"]

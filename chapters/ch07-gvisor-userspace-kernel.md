@@ -3,7 +3,7 @@
 > **本章学习目标**：
 >
 > 1. 阐述用户态内核（User-Space Kernel）范式如何在完全不依赖硬件虚拟化的前提下削减宿主机内核攻击面。
-> 2. 拆解 gVisor 的进程分工（runsc / Sentry / Gofer / netstack 进程）与一次系统调用从应用线程到用户态内核再返回的完整路径。
+> 2. 拆解 gVisor 的进程分工（runsc / Sentry / Gofer）与一次系统调用从应用线程到用户态内核再返回的完整路径。
 > 3. 对比 ptrace、KVM、Systrap 三种系统调用拦截平台的机制、硬件前提与性能代价，解释默认平台迁移的原因。
 > 4. 评估 gVisor 在 GPU 透传、快照恢复与真实性能画像下的工程适用边界，并能独立完成 runsc 部署与 syscall 可见性对比实验。
 
@@ -31,7 +31,7 @@
 2. 发起「一组最小的宿主机系统调用」——不包括创建新 socket（除非显式启用宿主机网络模式），不包括打开文件（除非启用 directfs，见 7.2），剩下的主要是文件描述符的复制与关闭、同步、定时器和信号管理；
 3. 在一个虚拟以太网设备上读写网络数据包。
 
-也就是说，宿主机内核暴露给用户态的内核级功能面，被翻译成了「在几条已有描述符上收发字节」。按官方安全记录页（Security Track Record）的统计口径，自 2016 年起 GKE 安全公告收录的高影响 Linux 内核漏洞中，约 96% 被 gVisor 直接防御、4% 属于其内部实现同步修复（Patched）、0% 处于可被利用状态——这份口径当然由厂商自选样本，但方向是清楚的：**攻击面从一张四百多项的系统调用表，收缩到几十个调用加几条预开描述符**。
+也就是说，宿主机内核暴露给用户态的内核级功能面，被翻译成了「在几条已有描述符上收发字节」。按官方安全记录页（Security Track Record）的统计口径，自 2016 年起 GKE 安全公告收录的高影响 Linux 内核漏洞中，约 96% 被 gVisor 直接防御、4% 属于其内部实现同步修复（Patched）、另有约 1% 需要外部缓解（Mitigatable）、0% 处于可被利用状态——这份口径当然由厂商自选样本，但方向是清楚的：**攻击面从一张四百多项的系统调用表，收缩到几十个调用加几条预开描述符**。
 
 ### 内存安全语言的红利
 
@@ -64,7 +64,7 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 
 - **Sentry**：用户态内核本体，Go 实现的 Linux 系统调用表、虚拟文件系统（VFS）、内存管理与用户态网络栈（netstack）。应用的所有线程都以「stub」形式由 Sentry 调度，运行在按容器建立的独立地址空间里。
 - **Gofer**：独立的文件代理进程，**容器文件系统在宿主机侧的唯一属主**。Sentry 自己对宿主机文件系统一无所能——它的挂载命名空间恒为空。Gofer 与 Sentry 之间历史上说 9P 协议，现行默认已是 gVisor 自研的轻量协议 LISAFS，RPC 语义相同：路径解析、打开、读写都发往 Gofer 执行。
-- **netstack 进程（netsimd，可选）**：gVisor 的网络栈默认在 Sentry 进程内运行；以 `--network=netsimd` 可以把它搬进独立进程，与 Sentry 之间只经一条字节流通道传递以太网帧，进一步缩小「拿到 Sentry 代码执行权」后能直接操作的对象。
+- **netgofer（实验特性，可选）**：网络栈（netstack）始终在 Sentry 进程内运行；实验性开关 `--netgofer`（取值 `off|proxy|proxy-loopback`，默认 `off`）会拉起一个边车网络代理进程，Sentry 的出网流量改经 Unix socket 交给它代发——移出进程的是「向宿主机网络开口」这条通道本身，而不是 netstack。
 - 宿主机内核始终在场，但只与上述进程以极小的调用面交互，且每个进程各自裹着严格的 seccomp 过滤器（seccomp 机制本身见第 4 章）。
 
 ```mermaid
@@ -72,7 +72,7 @@ flowchart TB
   subgraph sandbox["gVisor 沙箱<br/>实例，每进程<br/>各被 seccomp<br/>过滤器包裹"]
     app["应用线程<br/>（stub，独立<br/>地址空间）"]
     sentry["Sentry：<br/>用户态内核<br/>syscall 表 +<br/>VFS + 内存管理"]
-    netd["netstack<br/>（默认 Sentry<br/>内，可独立为<br/>netsimd）"]
+    netd["netstack<br/>（Sentry 内运行；<br/>--netgofer 实验<br/>代理出网）"]
     gofer["Gofer：<br/>文件代理<br/>LISAFS/9P<br/>服务端"]
   end
   runsc["runsc：<br/>OCI 运行时入口<br/>create/start<br/>checkpoint"]
@@ -100,7 +100,7 @@ flowchart TB
 
 ### ptrace 时代：便宜但慢
 
-第一代 ptrace 平台用 `PTRACE_SYSEMU` 驱动 stub 线程：每次执行到系统调用指令，宿主机内核就停下来，Sentry 作为 tracer 被唤醒、读取寄存器、代为执行，再 `PTRACE_CONT` 放回去。它的优点是**无处不在**——任何 ptrace 能用的地方（包括无嵌套虚拟化的虚拟机、ARM）都能跑。缺点是每条系统调用都要付一次「陷入—停止—唤醒 tracer—恢复」的完整往返，调度器全程在场，上下文切换开销极高；信号投递同样要经 ptrace 转发，延迟雪上加霜。官方平台指南对此的措辞毫不留情：「ptrace 平台上下文切换开销高，系统调用密集型应用要付出性能惩罚……Systrap 几乎总是更好的选择」。
+第一代 ptrace 平台用 `PTRACE_SYSEMU` 驱动 stub 线程：每次执行到系统调用指令，宿主机内核就停下来，Sentry 作为 tracer 被唤醒、读取寄存器、代为执行，再以 `PTRACE_SYSEMU`（单步调试时 `PTRACE_SYSEMU_SINGLESTEP`）恢复——下一条系统调用会再次停在进入点，而不是被放回宿主机内核执行。它的优点是**无处不在**——任何 ptrace 能用的地方（包括无嵌套虚拟化的虚拟机、ARM）都能跑。缺点是每条系统调用都要付一次「陷入—停止—唤醒 tracer—恢复」的完整往返，调度器全程在场，上下文切换开销极高；信号投递同样要经 ptrace 转发，延迟雪上加霜。官方平台指南对此的措辞毫不留情：「ptrace 平台上下文切换开销高，系统调用密集型应用要付出性能惩罚……Systrap 几乎总是更好的选择」。
 
 ### KVM 平台：向硬件虚拟化借速度
 
@@ -110,7 +110,7 @@ flowchart TB
 
 第三代 Systrap 平台是如今（2023 年中起）的默认平台，目标是「在虚拟机里、没有 `/dev/kvm` 也能快」。它把三件已有武器拼成一条流水线：
 
-1. **seccomp 陷阱**。给 stub 线程安装 `SECCOMP_RET_TRAP` 动作的过滤器：任何系统调用尝试都不会真正执行，宿主机内核改为向该线程投递 `SIGSYS`（seccomp 的三种动作见第 4 章）。
+1. **seccomp 陷阱**。给 stub 线程安装 `SECCOMP_RET_TRAP` 动作的过滤器：任何系统调用尝试都不会真正执行，宿主机内核改为向该线程投递 `SIGSYS`（seccomp 各返回动作的语义见第 4 章）。
 2. **共享内存旁路**。Sentry 预分配与 stub 共享的内存区。`SIGSYS` 处理函数从信号上下文取出系统调用号与参数写进共享内存环，唤醒 Sentry 执行，结果再经共享内存回写寄存器。相比 ptrace，宿主机内核调度器不再逐调用出场。
 3. **x86_64 热路径自改写**。官方在 2023 年 4 月的 Systrap 发布博客里给出了点睛的一笔：信号处理函数会识别应用代码里 `mov $nr, %eax; syscall` 这 7 字节指令模式，通知 Sentry 把它替换成一条 `jmp *%gs:offset` 跳板——直接跳到与信号处理等价的存根代码，系统调用号编码在跳板偏移里。热点路径从此跳过 seccomp 过滤器求值与信号栈构造；每个被改写的系统调用点都对应一个偏移，编号不丢。ARM64 无此优化，但仍受益于前两步。
 
@@ -145,7 +145,7 @@ Systrap 用 ptrace 初始化线程、用 seccomp 与共享内存跑热路径，�
 
 ### netstack：宿主机网络栈的完全旁路
 
-netstack 是 gVisor 用 Go 从头实现的 TCP/IP 协议族（TCP/UDP/ICMP、socket 语义、路由与 netfilter 的常用替身子集），跑在 Sentry 进程内或独立的 netsimd 进程里（见 7.2）。Sentry 对宿主机的网络需求退化为「在一条预开的 veth/TAP 描述符上收发裸以太网帧」，宿主机内核的网络子系统因此暴露出近似于零的、可被沙箱内代码构造的面——第 2 章攻击面分层里的「传输层/网络层」一整层被从信任基里搬走了。副作用同样明显：所有 TCP 状态机跑在用户态 Go 代码里，高吞吐场景要付 CPU 与延迟的代价；宿主机上的 `ss`/conntrack/eBPF 网络可观测工具对沙箱内部连接视而不见，运维观测必须换到沙箱侧或策略侧（出站治理详见第 15 章）。
+netstack 是 gVisor 用 Go 从头实现的 TCP/IP 协议族（TCP/UDP/ICMP、socket 语义、路由与 netfilter 的常用替身子集），始终跑在 Sentry 进程内，实验性的 netgofer 边车只代理其向宿主机开口的出网通道（见 7.2）。Sentry 对宿主机的网络需求退化为「在一条预开的 veth/TAP 描述符上收发裸以太网帧」，宿主机内核的网络子系统因此暴露出近似于零的、可被沙箱内代码构造的面——第 2 章攻击面分层里的「传输层/网络层」一整层被从信任基里搬走了。副作用同样明显：所有 TCP 状态机跑在用户态 Go 代码里，高吞吐场景要付 CPU 与延迟的代价；宿主机上的 `ss`/conntrack/eBPF 网络可观测工具对沙箱内部连接视而不见，运维观测必须换到沙箱侧或策略侧（出站治理详见第 15 章）。
 
 ### nvproxy：GPU ioctl 代理与它诚实地说出的边界
 
@@ -187,16 +187,16 @@ echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/gviso
 sudo apt-get update
 sudo apt-get install -y runsc   # 若已安装 Docker，apt 包会自动写入运行时配置
 sudo systemctl restart docker
-docker run --rm --runtime=runsc hello-world | tail -n 1
+docker run --rm --runtime=runsc hello-world
 ```
 
-预期输出末行与 runc 完全一致（`Hello from Docker!`）——这正是 gVisor 的设计目标：租户无感。若 apt 未自动配置，手工写入 `/etc/docker/daemon.json` 后重启：
+预期输出与 runc 完全一致（含 `Hello from Docker!` 一行）——这正是 gVisor 的设计目标：租户无感。apt 安装的 deb 包会把 runsc 二进制放在 `/usr/bin/runsc` 并自动写入 Docker 运行时配置；若运行时未出现，先执行官方命令 `sudo runsc install`，确需手工写配置时再改 `/etc/docker/daemon.json` 后重启（注意：`/usr/local/bin/runsc` 是 tarball 安装路径，apt 安装应写 `/usr/bin/runsc`）：
 
 ```json
 {
   "runtimes": {
     "runsc": {
-      "path": "/usr/local/bin/runsc"
+      "path": "/usr/bin/runsc"
     }
   }
 }
@@ -232,7 +232,7 @@ set -euo pipefail
 docker run -d --name gv-net --runtime=runsc alpine:latest \
   sh -c 'while true; do wget -qO- https://example.com >/dev/null 2>&1 || true; sleep 2; done'
 PID=$(docker inspect -f '{{.State.Pid}}' gv-net)
-timeout 8 sudo strace -f -p "$PID" -e trace=network -qq 2>&1 | head -n 30 || true
+timeout 8 sudo strace -f -p "$PID" -e trace=network,read,write -qq 2>&1 | head -n 30 || true
 docker rm -f gv-net
 ```
 
@@ -241,11 +241,14 @@ docker rm -f gv-net
 ### Lab 4：`getpid(2)` 微基准——把开销变成数字
 
 ```c
-/* getpid_bench.c —— 测 getpid(2) 吞吐，量级参考，勿当产品基准
+/* getpid_bench.c —— 测 getpid(2) 系统调用吞吐，量级参考，勿当产品基准
+ * 注意：glibc（≥2.25）在用户态缓存 PID，getpid() 不再陷入内核，
+ * 必须用 syscall(2) 直接发系统调用，否则两组测到的都只是用户态函数
  * 编译（宿主机，需 gcc）: gcc -O2 -static -o /tmp/getpid_bench getpid_bench.c
  * 静态链接后可在 musl 容器内直接运行 */
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -255,7 +258,7 @@ int main(void) {
     if (clock_gettime(CLOCK_MONOTONIC, &t0) != 0) { perror("clock_gettime"); return 1; }
     do {
         for (int i = 0; i < 1000; i++) {
-            if (getpid() == -1) { perror("getpid"); return 1; }
+            if (syscall(SYS_getpid) == -1) { perror("syscall(SYS_getpid)"); return 1; }
         }
         n += 1000;
         if (clock_gettime(CLOCK_MONOTONIC, &t1) != 0) { perror("clock_gettime"); return 1; }
@@ -301,7 +304,7 @@ docker rm -f gv-ckpt
 **时间线**（据 NVIDIA 安全公告、GitHub Security Advisory `GHSA-mjjw-553x-87pq` 与 Wiz 研究文章）：
 
 - 2024 年：安全公司 Wiz 披露 NVIDIA Container Toolkit（NCT）1.16.1 及更早版本存在检查时刻与使用时刻竞争（TOCTOU）漏洞，编号 CVE-2024-0132，评级 Critical。
-- 2024 年 9–10 月：NVIDIA 发布安全公告，修复随 NCT 1.16.2 上线（同时修复的还有环境变量注入问题 CVE-2024-0133；后续 1.17.0 再修同类残留 CVE-2024-0134）。
+- 2024 年 9–10 月：NVIDIA 发布安全公告，修复随 NCT 1.16.2 上线（同时修复的还有特制镜像可在宿主机文件系统创建空文件的问题 CVE-2024-0133——数据篡改类，使用 CDI 路径不受影响；后续 1.17.0 再修的同类残留 CVE-2024-0134 同样是特制镜像在宿主机创建未授权文件）。
 - gVisor 官方安全记录页将 CVE-2024-0132 列为 Patched，并明确标注「该缺陷发生在容器沙箱边界之外」，影响范围「使用 GPU 的开源容器栈」。
 
 **根因机制**。NCT 的传统工作方式是宿主机侧 prestart 钩子：以 root 身份读取**不可信容器镜像里的目录内容**，把 NVIDIA 驱动库与设备节点挂载/复制到容器指定路径。问题出在「检查—使用」两步之间：恶意镜像在驱动文件的目标路径预先放置符号链接，钩子先检查路径、随后（在竞争窗口内被换成符号链接后）跟随它读写——宿主机 root 进程被容器内容指挥着对任意宿主机路径做文件操作，造成越权访问宿主机文件乃至进一步提权。用第 1 章的语言说，这是教科书级的**困惑的代理人（Confused Deputy）**：手握宿主机 root 环境权限的钩子，接受了低权输入（镜像内路径）的指令。
@@ -330,7 +333,7 @@ docker rm -f gv-ckpt
 ## 本章小结
 
 - 用户态内核的本质是**换表而非裁表**：Sentry 用 Go 重新实现 Linux 系统调用表、VFS 与 netstack，应用永远够不到宿主机内核；Sentry 自己则被 seccomp 焊在「预开描述符上的字节搬运」这一最小面内（呼应主线一：隔离光谱上位于容器与 MicroVM 之间的独立物种）。
-- 信任基被拆成 runsc / Sentry / Gofer /（可选）netsimd 进程组，Gofer 持有容器文件系统在宿主机侧的唯一属主身份，directfs 用「FD 捐赠 + `O_NOFOLLOW` 强制」在性能与边界间取默认折中——困惑的代理人被改造成能力句柄（主线二）。
+- 信任基被拆成 runsc / Sentry / Gofer 进程组（网络出网通道可选实验性 netgofer 边车），Gofer 持有容器文件系统在宿主机侧的唯一属主身份，directfs 用「FD 捐赠 + `O_NOFOLLOW` 强制」在性能与边界间取默认折中——困惑的代理人被改造成能力句柄（主线二）。
 - 拦截平台从 ptrace 的全程调度往返，到 KVM 借硬件虚拟机（裸金属限定），再到 Systrap 的 seccomp 陷阱 + 共享内存 + x86_64 jmp 跳板——后者让强隔离在无虚拟化环境（含 ARM）里第一次变得便宜。
 - 性能画像可收束为一句话：开销 ≈ 系统调用频率 × 单次跨界成本；特性上 nvproxy 白名单代理 GPU ioctl 并诚实划界，快照/恢复是 Serverless 冷启动复用的运行时级答案。
 - CVE-2024-0132 提醒我们：隔离叙事最薄弱处常在沙箱边界**之外**的装配工具链；而 2026 年末的链式漏洞研究提醒我们：用户态内核自身也需要严格的更新与收缩纪律。

@@ -160,7 +160,7 @@ flowchart TD
     MVM --> Q5{"需要 GPU<br/>或设备透传？"}
     GV --> Q5
     MVM ~~~ GV
-    Q5 -->|"是：无透传"| SW["Cloud<br/>Hypervisor /<br/>Kata + VFIO<br/>gVisor nvproxy"]
+    Q5 -->|"是：需透传"| SW["Cloud<br/>Hypervisor /<br/>Kata + VFIO<br/>gVisor nvproxy"]
     Q5 -->|否| DONE["补网络与凭证层<br/>补遥测与熔断"]
     SW --> DONE
 ```
@@ -268,7 +268,7 @@ flowchart LR
 | 抽象 | 语义 | 各家对应 | 迁移时最容易变的东西 |
 | --- | --- | --- | --- |
 | `create(template, ttl, env)` | 从模板创建并返回句柄 | E2B / Modal / Vercel `Sandbox.create`、Daytona `sandbox.create` | 模板构建物格式（Dockerfile 最通用） |
-| `exec(cmd) → {stdout, code}` | 一次性执行，含超时与流式输出 | `commands.run` / `exec` / `commands.run` / `process.codeRun` | 工作目录、环境变量注入方式、是否共享内核状态 |
+| `exec(cmd) → {stdout, code}` | 一次性执行，含超时与流式输出 | `commands.run` / `exec` / `runCommand` / `process.codeRun` | 工作目录、环境变量注入方式、是否共享内核状态 |
 | `fs.read / fs.write / fs.watch` | 文件通道 | `files.*` / 挂载 + 直读 | 大文件与目录列举的性能 |
 | `pause() / snapshot() / resume(id)` | 状态保存与恢复（含分叉） | E2B pause + fork、Modal snapshots、Vercel 会话文件系统持久化 | **语义差异最大**：仅文件系统 / 仅内存 / 完整 VM 状态；是否支持 fork 出多份 |
 | `timeout / ttl` | 硬超时与闲置回收 | 各家均有 | 默认值与最大存活时长；到期是杀死还是休眠 |
@@ -306,12 +306,12 @@ fi
 # 2) 非特权 user namespace：Rootless 容器与 bwrap 的前提（第 3/5/6 章）
 UNS="$(readk /proc/sys/kernel/unprivileged_userns_clone)"
 field "unprivileged_userns_clone" "$UNS"
-field "apparmor_restrict_unpriv_userns" \
-  "$(readk /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
+AAR="$(readk /proc/sys/kernel/apparmor_restrict_unprivileged_userns)"
+field "apparmor_restrict_unpriv_userns" "$AAR"
 field "user.max_user_namespaces" "$(readk /proc/sys/user/max_user_namespaces)"
 
 # 3) 已启用的 LSM（Landlock 在不在里面，第 4 章）
-field "lsm.enabled" "$([[ -r /sys/kernel/security/lsm ]] && tr '\0' ' ' < /sys/kernel/security/lsm \
+field "lsm.enabled" "$([[ -r /sys/kernel/security/lsm ]] && tr ',' ' ' < /sys/kernel/security/lsm \
                         || echo 'securityfs not mounted')"
 
 # 4) cgroup v2 统一层级：资源限额与暖池都依赖它（第 3 章）
@@ -341,8 +341,8 @@ case "$KVM" in
   perm) echo "hostile workloads -> MicroVM viable once /dev/kvm permissions are fixed" ;;
   none) echo "hostile workloads -> gVisor runsc (Systrap needs no KVM, see ch.7)" ;;
 esac
-if [[ "$UNS" == "0" ]]; then
-  echo "local scenario degraded: unprivileged user namespaces disabled by sysctl"
+if [[ "$UNS" == "0" || "$AAR" == "1" ]]; then
+  echo "local scenario degraded: unprivileged user namespaces blocked (Debian sysctl=0 or Ubuntu AppArmor restriction); use the distro bwrap carrying an AppArmor policy exception"
 else
   echo "local scenario -> bwrap + seccomp-bpf (decision argument in 17.5)"
 fi
@@ -357,7 +357,7 @@ kernel                                 6.8.0-58-generic x86_64
 unprivileged_userns_clone              missing
 apparmor_restrict_unpriv_userns        1
 user.max_user_namespaces               2078373
-lsm.enabled                            lockdown y capabilities landlock
+lsm.enabled                            lockdown capability landlock yama integrity apparmor
 cgroup.controllers                     cpuset cpu io memory hugetlb pids rdma misc
 self.NoNewPrivs                        0
 self.Seccomp                           0
@@ -367,7 +367,7 @@ gpu                                    none detected
 
 == folded verdict ==
 hostile workloads -> gVisor runsc (Systrap needs no KVM, see ch.7)
-local scenario -> bwrap + seccomp-bpf (decision argument in 17.5)
+local scenario degraded: unprivileged user namespaces blocked (Debian sysctl=0 or Ubuntu AppArmor restriction); use the distro bwrap carrying an AppArmor policy exception
 ```
 
 两个读数值得当场解释，它们正是本地沙箱「起不来」的头号原因：Ubuntu 24.04 上 `unprivileged_userns_clone` 这个 Debian 老旋钮已不存在，取而代之的是 `apparmor_restrict_unprivileged_userns=1`——未受 AppArmor 策略约束的进程拿不到 user namespace，自建的 `bwrap` 会直接失败，而发行版自带的 `bwrap` 通常有策略例外。下面是模板与示例答案，针对假设产品「数析」：用户上传 CSV，Agent 写 pandas 代码分析出图，并在受控范围内读写自己的报表仓库。

@@ -89,7 +89,7 @@ Agent 时代新增的风险多数不在「逃逸」那栏，而在「仿冒 / �
 
 共享内核的沙箱，安全上限就是这一层。
 
-**系统调用面比直觉更宽。** 按公开的系统调用表统计（由内核源码生成）：Linux 6.18 的 `arch/x86/entry/syscalls/syscall_64.tbl` 排到 450 号上下的编号空间、实际启用 380+ 条（x32 ABI 的变体在独立的 `syscall_x32.tbl`，不在此表内），i386 兼容表约 459 个，AArch64 走通用表约 325 个；5.15 到 6.18 之间 x86-64 新增了 `mseal(2)`、`statmount(2)`/`listmount(2)`、`lsm_*` 与 futex 扩展等一批调用。未加过滤的 Linux 沙箱，内核入口按 ABI 展开是 **400–500 量级**，架构间差异也明显（AArch64 因 ABI 干净而更小）。直接含义：**同一份 seccomp 策略在 x86_64 与 ARM64 上保护强度并不相同**，必须按 ABI 分别编写——`x86_64` 与 `x32` 共用寄存器和实现却有不同的调用号，这是 seccomp 最经典的绕过口子（第 4 章）。
+**系统调用面比直觉更宽。** 按公开的系统调用表统计（由内核源码生成）：Linux 6.18 的 `arch/x86/entry/syscalls/syscall_64.tbl` 排到约 470 号的编号空间、实际启用 380+ 条（x32 ABI 的变体以 512 起的独立编号段列在同一张 `syscall_64.tbl` 内，并非另有一张表），i386 兼容表约 459 个，AArch64 走通用表约 460+ 个；5.15 到 6.18 之间 x86-64 新增了 `mseal(2)`、`statmount(2)`/`listmount(2)`、`lsm_*` 与 futex 扩展等一批调用。未加过滤的 Linux 沙箱，内核入口按 ABI 展开是 **400–500 量级**，且不同 ABI 的调用号与覆盖面各不相同。直接含义：**同一份 seccomp 策略在 x86_64 与 ARM64 上保护强度并不相同**，必须按 ABI 分别编写——`x86_64` 与 `x32` 共用寄存器和实现却有不同的调用号，这是 seccomp 最经典的绕过口子（第 4 章）。
 
 **`ioctl(2)` 是内核最大的多路复用面。** 一个调用号之下是 32 位打包的（方向、类型、序号、大小）命令空间，各驱动自行注册、无全局审计清单：`KVM_CREATE_VM`、DRM 命令、`/dev/fuse`、`loop`/`dm` 配置都在这条通道里。于是「允许 `ioctl`」几乎等于「允许当前可打开设备上所有驱动的接口」，收紧方式是限制可打开的设备节点而非限制系统调用。`io_uring_setup(2)`/`io_uring_enter(2)` 更进一步：read/write/connect 被搬进提交队列，**只看调用号的过滤器看不见队列里的意图**——许多生产级策略（含 Codex 在 Linux 上的 seccomp 策略）因此直接屏蔽 `io_uring_setup(2)`。
 
@@ -194,12 +194,7 @@ mkdir -p /tmp/d && cd /tmp/d && for i in $(seq 1 2000000); do : > "$i"; done  # 
 
 纵深防御不是「多堆几层」——堆砌只会让接缝增多、故障模式互踩。有效组合的四条判据：**正交性**（相邻层不能依赖同一原语失效，`seccomp` 与 Landlock 正交，两个 seccomp 配置不正交）；**异构性**（不同作者、语言、信任假设，使一个 0-day 无法同时打通两层）；**接缝最小化**（加一层若引入新解析器，收益可能为负）；**失败方向一致**（策略加载失败、代理没起来、快照损坏都必须落到「拒绝执行」——最难做对，也最易被性能优化破坏）。
 
-
-<figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-01-a90df7e0cbb1.light.svg" alt="架构示意图" width="195" height="1087" />
-  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-01-a90df7e0cbb1.dark.svg" alt="架构示意图" width="195" height="1087" />
-</figure>
-
+<Fig name="ch02-threat-modeling-01-87e9b1e9fc7d" />
 
 读法是把这条链当**逃逸成本预算表**：要造成跨租户影响，攻击者必须**串联**攻破内容判断、出站策略、Guest 内核、VMM 设备模型、jailer、seccomp 白名单，最后在宿主机内核上再找一个 0-day。每一环单独看都可能失败，但同时失败的概率乘积才是真实安全性——「假设任一单层会被攻破」不是悲观主义，是算术。
 

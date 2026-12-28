@@ -65,7 +65,7 @@
 
 ### 10.1.4 最容易被忽略的洞：共享内存窗口
 
-AMD SEV 把「这一页要不要加密」编码进客户机物理地址（GPA）的最高位之一，称 **C-bit（加密位）**：置位表示按本 VM 密钥加解密，清零表示对宿主机明文可见。位置随 CPU 而定（Milan/Genoa 上通常为 GPA bit 51，具体值由 `CPUID 0x8000001F.EAX[5:0]` 报告），Linux 用 `cc_platform_has(CC_ATTR_MEM_ENCRYPT)` 与 `set_memory_decrypted()` 一类接口维护。凡是客户机为了 DMA 主动降为共享的页——virtqueue 环、`vhost` 的描述符、以及受限 DMA 用的跳板缓冲区（bounce buffer，Linux 上即 `swiotlb` 受限池）——在宿主机眼里都是**明文且可篡改**。
+AMD SEV 把「这一页要不要加密」编码进客户机物理地址（GPA）的最高位之一，称 **C-bit（加密位）**：置位表示按本 VM 密钥加解密，清零表示对宿主机明文可见。位置随 CPU 而定（Milan 为 GPA bit 47，Genoa/Turin 为 bit 51，具体值由 `CPUID 0x8000001F.EAX[5:0]` 报告），Linux 用 `cc_platform_has(CC_ATTR_MEM_ENCRYPT)` 与 `set_memory_decrypted()` 一类接口维护。凡是客户机为了 DMA 主动降为共享的页——virtqueue 环、`vhost` 的描述符、以及受限 DMA 用的跳板缓冲区（bounce buffer，Linux 上即 `swiotlb` 受限池）——在宿主机眼里都是**明文且可篡改**。
 
 两条硬性纪律，后文的机密 GPU 与机密容器都围绕它们展开：
 
@@ -101,7 +101,7 @@ Intel 的路线是把「可信的那段代码」做成一个模块。第 8 章�
 
 **度量：MRTD + 4 个 RTMR。** TD 构建期，固件与镜像页通过 `TDH.MR.EXTEND` 累加，`TDH.MR.FINALIZE` 冻结成 **MRTD**（相当于 SEV 的 launch digest，也相当于 TPM 的 PCR[0] 位置）；运行期客户机用 `TDG.MR.RTMR.EXTEND` 扩展 **RTMR[0..3]**（GRUB/kernel/initrd/cmdline 分层落位，与第 9 章 UEFI 度量启动的思路一致）。报告路径分两段：客户机 `TDG.MR.REPORT` 得到 **TDREPORT**（CPU 硬件密钥 MAC，仅本地可信），再交给 Quoting Enclave（QE，一个跑在 SGX 里的飞地，通常由 Quote Generation Service 提供）转成 **TD Quote**——用平台 PCK 签名，证书链挂到 Intel SGX Root CA，验证还需 TCB info、QE identity、CRL 等 collateral。这段历史包袱值得记住：TDX 的签名基础设施**寄生在 SGX 上**，而 SGX 正是 10.5 节被打中的那个特性。
 
-Linux 侧时间线：TD 客户机驱动自 6.2 进入主线（`/dev/tdx-guest`，`TDX_CMD_GET_REPORT0`），Quote 生成接口 `TDX_CMD_GET_QUOTE` 在 6.6 补齐，而**主机侧 KVM 的 TDX 支持直到 2025 年才合入主线（6.1x 代际，确切合入版本随发行版而异）**——这解释了为什么 2024 年之前的机密 VM 产品几乎都跑在带外内核上。
+Linux 侧时间线：TD 客户机驱动自 6.2 进入主线（`/dev/tdx-guest`，其 ioctl 只有 `TDX_CMD_GET_REPORT0` 一个），Quote 生成自 6.7 起改由 TSM（Trusted Security Module）的 configfs 接口（`/sys/kernel/config/tsm/report`）提供给 QGS；而**主机侧 KVM 的 TDX 支持直到 2025 年才合入主线（6.16）**——这解释了为什么 2024 年之前的机密 VM 产品几乎都跑在带外内核上。
 
 ### 10.2.3 Arm CCA/RME：第四个世界 + 粒度保护表
 
@@ -153,7 +153,7 @@ flowchart TD
     HOST -.->|「看得见密文/DMA<br/>看不到明文权重」| BB
 ```
 
-必须同时记住这套方案的**坦承边界**：显存自身不加密（封装内探针不在范围内）；多卡 NVLink 域内是明文，机密域等于一个 NVLink 分区；宿主机始终看得见传输的**大小与时序**（元数据侧信道）。NVIDIA 官方博客在并发 1–16 的推理测试里报告 CC-on 保留了 CC-off 输出吞吐的 96.1–98.2%——数字真实，但条件是「大 batch、计算密集」；换成交互式低并发、频繁小对象 H2D/D2H 的 Agent 负载，第三方复现的开销能到两位数百分比。选型时不要抄百分比，要抄它的条件。
+必须同时记住这套方案的**坦承边界**：显存自身不加密（封装内探针不在范围内）；多卡 NVLink 域内是明文，机密域等于一个 NVLink 分区；宿主机始终看得见传输的**大小与时序**（元数据侧信道）。NVIDIA 官方博客（2026-09）报告了一组 CC-on 保留 CC-off 输出吞吐 96.1–98.2% 的推理数据——数字真实，但要看清前提：测试平台是 8×B200 跑 DeepSeek-R1（TP=8、32K 输入/1K 输出、并发 1–16），且该负载是作者刻意选来**暴露**开销的 long context、长输出、低并发场景（prefill 计算重，摊薄了加密通路的占比）；换成交互式、频繁小对象 H2D/D2H 的 Agent 负载，第三方复现的开销能到两位数百分比。选型时不要抄百分比，要抄它的前提——哪一代卡、哪一种负载。
 
 ### 10.2.5 三套架构对照
 
@@ -324,15 +324,13 @@ printf 'fake-initrd-payload'  > initrd
 ```bash
 # ① 只算固件度量（部署时它是最稳定的那一段，可单独固定住）
 sev-snp-measure --mode snp:ovmf-hash --ovmf ovmf-stub.fd
-# e720ca3986d91d97dfa9a6dc6952d0e9af7e44b54453258e8d9f5db5bd9e52f2
-# b8e0f74f5cdf2d17826033d172085daf
+# e720ca3986d91d97dfa9a6dc6952d0e9af7e44b54453258e8d9f5db5bd9e52f2b8e0f74f5cdf2d17826033d172085daf
 
 # ② 完整启动度量：固件 + 元数据页 + 内核/initrd/命令行 + VMSA
 sev-snp-measure --mode snp --vcpus 1 --vcpu-type EPYC-Milan --vmm-type QEMU \
   --ovmf ovmf-stub.fd --kernel bzImage --initrd initrd \
   --append "console=ttyS0 reboot=k panic=1" --guest-features 0x1
-# 5b9290cf36cd7d3b2a27a9e887b7a4bbd0a5943a5ba4f68c332c6cd5d33af7fd
-# 3948ccb3e4aef327d476f303d6a5f3f8
+# 5b9290cf36cd7d3b2a27a9e887b7a4bbd0a5943a5ba4f68c332c6cd5d33af7fd3948ccb3e4aef327d476f303d6a5f3f8
 
 # ③ 复用①的固件度量：结果必须与②逐位相同（说明固件度量可独立缓存/固定）
 sev-snp-measure --mode snp --vcpus 1 --vcpu-type EPYC-Milan --vmm-type QEMU \
@@ -461,16 +459,18 @@ attester-verify --evidence evidence.json \
 sev-snp-measure --mode snp --vcpus 1 --vcpu-type EPYC-Genoa --vmm-type QEMU \
   --ovmf /usr/share/OVMF/OVMF.fd --kernel vmlinuz --initrd initrd.img \
   --append "console=ttyS0" --guest-features 0x1
-qemu-system-x86_64 -object sev-snp-guest,id=sev0,policy=0x3033,vmpl=0 \
-  -machine memory-encryption=sev0,cvm=on ...
+qemu-system-x86_64 -object sev-snp-guest,id=sev0,policy=0x3033,cbitpos=51,reduced-phys-bits=1 \
+  -machine confidential-guest-support=sev0,cvm=on ...
 # 进客户机后索取报告，与上面离线值比对（报告字段 MEASUREMENT 应逐位相等）
-./snpguest report ./report.bin --vmpl 0 --report-data $(openssl rand -hex 32)
+openssl rand 64 > req.bin   # report 需要一个 64 字节的请求文件，其内容会写进报告的 REPORT_DATA 字段
+./snpguest report ./report.bin req.bin --vmpl 0   # 也可用 --random 让 snpguest 自行生成请求数据
 openssl base64 -in report.bin -out report.b64    # 交给 verifier 的就是这坨
 
 # Intel TDX：QEMU + TDX 模块，Quote 由 QGS 生成（示意）
 qemu-system-x86_64 -object tdx-guest,id=tdx,quote-generation-service=vsock:2:4050 \
   -machine memory-encryption=tdx,cvm=on ...
-# 客户机内：/dev/tdx-guest 的 TDX_CMD_GET_REPORT0（Linux ≥ 6.2）与 TDX_CMD_GET_QUOTE（≥ 6.6）
+# 客户机内：/dev/tdx-guest 只暴露 TDX_CMD_GET_REPORT0（Linux ≥ 6.2）；
+# Quote 自 6.7 起经 TSM configfs（/sys/kernel/config/tsm/report）取回
 
 # 共享窗口的可观测证据：受限 DMA 的跳板缓冲区确实被大量使用
 cat /sys/kernel/debug/swiotlb/io_tlb_used /sys/kernel/debug/swiotlb/io_tlb_nslabs
@@ -497,7 +497,7 @@ cat /sys/kernel/debug/swiotlb/io_tlb_used /sys/kernel/debug/swiotlb/io_tlb_nslab
 **同期另两类「TEE 被逻辑攻破」的案例**，机制不同，教训同源：
 
 - **Load Value Injection（LVI，CVE-2020-0551 / INTEL-SA-00334，2020-03-10）**：非特权侧先把 L1D 缓存行填成攻击者选定的值，再触发飞地内异常/中断；飞地在异步事件返回时的加载可能命中那条被污染的缓存行，于是「攻击者写、飞地读」这条跨边界数据流被打开。它不违反任何内存保护规则，违反的是「飞地的秘密出不去」。Intel 的缓解（进出飞地冲刷 L1D、调整可疑加载）代价高昂，对「仅以屏蔽内存内容为目的」的用法保护有限——这是设计层面的隔离缺口，不是实现漏洞。
-- **瞬态执行类**：ZombieLoad 等（2019，RIDL/Fallout 家族）用 TSX 事务的乱码执行把飞地数据搬进攻击者寄存器，事务回滚也撤不回已落到缓存/寄存器的数据；SgxPectre（2020）更进一步，直接利用**飞地内程序自己的** Spectre v1 gadget 泄密钥。缓解（关 TSX、关 SMT、序列化指令）都在性能上收税。
+- **瞬态执行类**：ZombieLoad 等（2019，RIDL/Fallout 家族）用 TSX 事务的乱码执行把飞地数据搬进攻击者寄存器，事务回滚也撤不回已落到缓存/寄存器的数据；SgxPectre（EuroS&P 2019，期刊扩展版 2020）更进一步，直接利用**飞地内程序自己的** Spectre v1 gadget 泄密钥。缓解（关 TSX、关 SMT、序列化指令）都在性能上收税。
 
 **对『硬件 ≠ 数学证明』的三点启示**：
 

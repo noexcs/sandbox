@@ -32,12 +32,12 @@ Wahbe、Lucco、Anderson 与 Graham 在 SOSP 1993 提出的 SFI，针对的是�
 
 代价与保证的边界，比机制本身更需要记住。
 
-- **开销**。Wahbe 等人当年在 1993 年的 RISC 机型上测得：读写都检查时平均慢 22%；只检查写（只保证"不弄坏别人"）时降到约 4%（Tan 等人 2023 年的 SFI 综述复述了这组数字）。这个 5 倍差值解释了 SFI 家族长期的分歧——**多数系统要的其实是"不破坏别人"，而不是"读不到别人"**。
+- **开销**。Wahbe 等人当年在 1993 年的 RISC 机型上测得：读写都检查时平均慢 22%；只检查写（只保证"不弄坏别人"）时降到约 4%（Gang Tan 2017 年的 SFI 综述复述了这组数字）。这个 5 倍差值解释了 SFI 家族长期的分歧——**多数系统要的其实是"不破坏别人"，而不是"读不到别人"**。
 - **它保证隔离，不保证保密**。原始 SFI 对读越界相对宽松，于是在侧信道与推测执行时代，"读"成了主要泄露面。
 - **域内的合法计算完全在墙这边**。SFI 不检查语义：程序在自己域内把待发送结构体的字段改掉，墙不会响。所以任何 SFI 系统都必须再配一道**接口校验**，否则攻破沙箱只需攻破数据。这一条会在 11.2.3 与 11.5 以 Mojo 的形式再次出现。
 - **可静态重写是前提**。内联汇编、自修改代码、运行时生成的跳转表都要额外处理，NaCl 因此对二进制下了很硬的约束。
 
-Google 的 Native Client（Yee 等，IEEE S&P 2009）是 SFI 在 x86-64 上最大规模的落地：32 字节 bundle；"no store into branch target"（禁止任何 store 写入可执行页，这样即便跳进立即数区也只会落到预置的 trap 指令）；代码段与数据段各自掩码；系统调用只能通过少量 trampoline 入口进入。NaCl/PNaCl 作为插件运行系统在 2020–2021 年间从 Chrome 退役，但它的约束被两个后代完整继承：WebAssembly（干脆不给原生指令，从源头消灭指令边界问题，详见第 13 章）与 V8 堆沙箱（把掩码从每条指令挪到一次性编码，见 11.2.4）。
+Google 的 Native Client（Yee 等，IEEE S&P 2009）是 SFI 在 x86-64 上最大规模的落地：32 字节 bundle；"no store into branch target"（禁止任何 store 写入可执行页，这样即便跳进立即数区也只会落到预置的 trap 指令）；代码段与数据段各自掩码；系统调用只能通过少量 trampoline 入口进入。作为插件运行系统，PNaCl 于 2018 年初从 Chrome 移除（Chromium 公告《Goodbye PNaCl, Hello WebAssembly!》，Chrome Apps/Extensions 例外），NaCl 也于 2020 年退役，但它们的约束被两个后代完整继承：WebAssembly（干脆不给原生指令，从源头消灭指令边界问题，详见第 13 章）与 V8 堆沙箱（把掩码从每条指令挪到一次性编码，见 11.2.4）。
 
 ### 11.1.2 硬件开始帮忙：内存保护键、内存标记扩展、指针认证码
 
@@ -97,7 +97,7 @@ macOS 上对应的是 Seatbelt（SBPL profile），Windows 上是受限令牌（
 
 2018 年 1 月的 Spectre 让浏览器安全模型里一条隐含假设破产：**"JavaScript 读不到跨源数据"过去是靠"代码里不会去读"保证的**。推测执行下的瞬态读不受软件检查约束，而当时的桌面 Chrome 一个 renderer 进程里可以并存多个站点（同一标签页里的跨源 `<iframe>`）。只要攻击者能触发一次任意读，同进程里兄弟站点的数据就在同一个地址空间里等他。
 
-站点隔离（Site Isolation）的回答是架构级的：**让跨源数据物理上不存在于同一个地址空间**。桌面 Chrome 自 67 版（2018 年）起默认启用**站点隔离（Site Isolation）**——一个 renderer 最多承载一个站点（site = scheme + eTLD+1；注意不是源（origin），否则同站的 `www` 与 `api` 会不断换进程）。跨源 iframe 因此必然落在另一个进程里。要区分术语：更进一步的 **Strict Site Isolation** 连跨源的子资源响应也按 origin 单独切进程，它需要企业策略或 flag 开启，并非桌面默认——默认态下同站不同源（`a.example.com` 与 `b.example.com`）仍共享进程，这正是后来被称作 same-site weakness 的残留面。
+站点隔离（Site Isolation）的回答是架构级的：**让跨源数据物理上不存在于同一个地址空间**。桌面 Chrome 自 67 版（2018 年）起默认启用**站点隔离（Site Isolation）**——一个 renderer 最多承载一个站点（site = scheme + eTLD+1；注意不是源（origin），否则同站的 `www` 与 `api` 会不断换进程）。跨源 iframe 因此必然落在另一个进程里。要区分术语：**Strict Site Isolation** 指对所有站点（而非仅高风险站点）强制 site-per-process，桌面 Chrome 自 67 起默认启用的就是它，且桌面平台已不支持用企业策略关闭（Android 因内存受限，需 flag 或高内存档位才启用）；把粒度进一步细化到 origin 是另一项能力——Origin Isolation（`--isolate-origins` 命令行、COOP 等触发），不要与 Strict Site Isolation 混为一谈。无论哪种，隔离粒度都停在 site 一层：同站不同源（`a.example.com` 与 `b.example.com`）仍共享进程，这正是后来被称作 same-site weakness 的残留面。
 
 但进程边界本身不构成信任边界，还需要三个补漏（`docs/process_model_and_site_isolation.md` 与 "Blocking Cross-Site Documents"）：
 
@@ -134,26 +134,21 @@ interface URLLoaderFactory {
 
 **它对自己的定义**：`docs/sandbox/architecture.md` 第一句就是 "an in-process software fault isolation (SFI) mechanism"。三十年前 Wahbe 的思路在引擎里复活，只是掩码从"每条指令插入"变成"一次性编码"。
 
-**地址空间布局。** 64 位桌面上一次性预留 **1 TiB（`kSandboxSize = 2^40`）连续虚拟地址空间**，前后各 32 GiB 的 `PROT_NONE` 护栏页（Guard Page，把护栏页思想放大到地址空间尺度）；Android 因用户态只有 39 bit 地址空间而缩小规模。（不少二手资料写的"16 GiB 预留"是早期提案阶段的数字，以 `include/v8-internal.h` 里的常量为准。）
+**地址空间布局。** 64 位桌面上一次性预留 **1 TiB（`kSandboxSize = 2^40`）连续虚拟地址空间**，前后各 64 GiB 的 `PROT_NONE` 护栏区（Guard Region，把护栏页思想放大到地址空间尺度）。护栏大小随版本变过：2026-03 前为前后各 32 GiB，此后为吸收"沙箱内指针 + 最大有界长度"的最坏越界改为 `kSandboxGuardRegionSize = 32 GiB + (kMaxSafeBufferSizeForSandbox + 1) = 64 GiB`，x64 桌面默认还追加尾部护栏 224 GiB（`kAdditionalTrailingGuardRegionSize`，尾部合计 288 GiB）；Android、ARM64 ChromeOS 等用户态地址空间只有 39 bit 的平台不追加尾部护栏，改由 TypedArray 访问掩码兜底。（不少二手资料写的"16 GiB 预留"是早期提案阶段的数字，以 `include/v8-internal.h` 里的常量为准。图 11-2 中的"32 GiB"为该次扩容前的旧值。）
 
-
-<figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.light.svg" alt="架构示意图" width="309" height="582" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.dark.svg" alt="架构示意图" width="309" height="582" />
-</figure>
-
+<Fig name="ch11-sfi-chromium-sandbox-01-3895138a79df" />
 
 图 11-2 里这道墙的安全性来自三条算术性质，而不是运行时分支：
 
 - **压缩指针**：32 bit `Tagged_t` 相对笼基址解压缩，无符号算术保证落在 $[base,\ base+4\ \text{GiB})$。
 - **`SandboxedPointer`**：指向堆外 backing store 的指针存成 40 bit 偏移并左移 24 位（`kSandboxedPointerShift = 24`），解码是"右移 + 加基址"，必然落在 $[base,\ base+1\ \text{TiB})$，零分支。
-- **`BoundedSize`**：`JSArrayBuffer` 的 `byte_length`、`JSDataView` 的 `byte_offset` 这类长度字段左移 29 位存储，解码后必然小于 32 GiB（`kMaxSafeBufferSizeForSandbox = 32 GiB − 1`）。于是"沙箱内指针 + 攻击者控制的偏移"最远撞进 32 GiB 护栏区，结果是 `SIGSEGV` 而不是逃逸。
+- **`BoundedSize`**：`JSArrayBuffer` 的 `byte_length`、`JSDataView` 的 `byte_offset` 这类长度字段左移 29 位存储，解码后必然小于 32 GiB（`kMaxSafeBufferSizeForSandbox = 32 GiB − 1`）。于是"沙箱内指针 + 攻击者控制的偏移"最远撞进护栏区（护栏区正是按"最大指针偏移 + 最大有界长度"来定尺寸的，见上），结果是 `SIGSEGV` 而不是逃逸。
 
 **跨出沙箱的引用一律走表。** 任何含机器码、原生指针或不可伪造不变量的对象都不许住在沙箱里：它们被搬到沙箱外的 `TrustedSpace`（另一个 4 GiB 的 `TrustedCage`），沙箱内对象只持有 32 bit 句柄；解析句柄要过四张表——`TrustedPointerTable`（条目打包 7 bit 类型标签 + GC 标记位 + 地址；标签不匹配时残留位留在高位，形成非规范地址而由硬件立刻异常）、`ExternalPointerTable`（C++ 裸指针 + 标签范围检查；可能先于包装对象释放的对象继承 `ManagedResource`，析构时把条目 zap 掉，杜绝悬挂句柄复用）、`CppHeapPointerTable`（指向 Oilpan C++ 对象的引用），以及 `JSDispatchTable`：`JSFunction` 调用不再走"对象 → SharedFunctionInfo → Code → 入口"的多重间接，而是用 32 bit 句柄索引沙箱外条目里的 `entrypoint` 与 16 bit `argc`——**两者同处一条沙箱外条目**，攻击者无法用"形式参数个数与 Code 不匹配"制造调用栈破坏；这张表在支持 PKEY 的平台上用 MPK 做写保护（11.1.2 说过的硬件协作点）。字节码等可信对象还要过 `InitDontPublish → BytecodeVerifier::Verify → Publish` 的生命周期（未发布条目带 `kUnpublishedTrustedPointerTag`，解析即失败），并且泛型容器（`TrustedFixedArray` 等）**禁止**暴露句柄——否则就退化成"把 A 模块 2 元素数组的句柄喂给期待 100 元素、元素类型不同的 B 模块"这类句柄替换（handle substitution）攻击。
 
 **净效果。** V8 内的内存破坏被固定成："在 1 TiB 里任意读写 + 无法控制控制流"。攻击者必须再找一个跨表边界的缺陷才能出沙箱，而 V8 文档把这类缺陷归纳成四类反复出现的模式（可直接当 C++/Torque 代码评审清单）：检查时刻与使用时刻竞争（TOCTOU）双读——检查一次、使用时再读一次，被并发线程在中间改掉；用有符号 32 位整数算长度——乘法溢出绕过上界；信任沙箱内的 `Map` / `MemoryChunk` 标志来授权一次沙箱外写；以及句柄替换与未发布对象。
 
-**与进程沙箱的叠加关系。** V8 堆沙箱保护的是"进程之外"，它不阻止进程内的攻击者读取本进程的 DOM、用户输入或该站点的 Web 平台数据——那是站点隔离与 Web 平台策略的职责。两道墙语义正交：**站点隔离决定"谁的数据能出现在这个进程里"，V8 堆沙箱决定"这个进程里的内存破坏能走多远"**。少了前者，后者守不住任何用户数据；少了后者，前者一旦被 JIT 漏洞越过就把整个 renderer 连 Mojo 发送权一起交出去。表 11-2 是全章主干。
+**与进程沙箱的叠加关系。** V8 堆沙箱是 in-process SFI，保护的是"沙箱之外、进程之内"——`TrustedSpace`、间接表、C++ 堆对象与 Mojo 能力这些住在沙箱外的东西；出沙箱之后，才轮到进程沙箱接着守操作系统边界。它不保护同进程内的 Web 平台数据本身：一个已逃出沙箱（或干脆在进程内握有代码执行权）的攻击者照样能读本进程的 DOM 与用户输入——拦住跨站数据的是站点隔离，拦住本站数据滥用的是 Web 平台策略。两道墙语义正交：**站点隔离决定"谁的数据能出现在这个进程里"，V8 堆沙箱决定"这个进程里的内存破坏能走多远"**。少了前者，后者守不住任何用户数据；少了后者，前者一旦被 JIT 漏洞越过就把整个 renderer 连 Mojo 发送权一起交出去。表 11-2 是全章主干。
 
 | 维度 | ① 进程沙箱（Target） | ② 站点隔离 | ③ V8 堆沙箱 |
 | --- | --- | --- | --- |
@@ -193,7 +188,7 @@ interface URLLoaderFactory {
 </figure>
 
 
-要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**（CI 里靠 `--no-sandbox` 拆内层是最常见的错误，11.4 实测它关掉了什么）；CDP 只绑 `127.0.0.1`、控制端同处沙箱内，绝不做 `-p 9222:9222` 之类端口转发；出站（Egress）默认拒绝 + 域名白名单，凭证由占位符令牌代填（第 15 章）；超时即销毁实例（第 18 章的熔断开关（Kill Switch））。
+要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**（CI 里靠 `--no-sandbox` 拆内层是最常见的错误，11.4 实测它关掉了什么）；驱动库的默认参数不等于安全默认——Playwright 的 `chromiumSandbox` 默认为 `false`，`launch()` 会自动注入 `--no-sandbox`，必须显式传 `chromiumSandbox=True` 才有内层沙箱，其他驱动库也一律先查其默认参数是否注入 `--no-sandbox`，启动后读 renderer 的 `/proc/<pid>/status` 确认 `Seccomp_filters != 0` 才算数；CDP 只绑 `127.0.0.1`、控制端同处沙箱内，绝不做 `-p 9222:9222` 之类端口转发；出站（Egress）默认拒绝 + 域名白名单，凭证由占位符令牌代填（第 15 章）；超时即销毁实例（第 18 章的熔断开关（Kill Switch））。
 
 | Agent 风险 | 机制根源 | 首选缓解 | 兜底缓解 |
 | --- | --- | --- | --- |
@@ -245,7 +240,10 @@ def hardened_args(profile: str) -> list[str]:
         # DNS 层收窄：除白名单外一律解析失败（最粗的一层出站控制，代理层仍需存在）
         "--host-resolver-rules=MAP * ~NOTFOUND"
         + "".join(f", EXCLUDE {host}" for host in ALLOW),
-        # 刻意不传：--no-sandbox / --disable-setuid-sandbox / --allow-file-access-from-files
+        # 不传：--disable-setuid-sandbox / --allow-file-access-from-files。
+        # 注意"不传 --no-sandbox"并不等于沙箱在：Playwright 的 launch() 只要
+        # chromiumSandbox 不为 True（默认值正是 False）就会自动注入 --no-sandbox，
+        # 必须由调用方显式传 chromiumSandbox=True（见 session()）。
     ]
 
 
@@ -267,11 +265,14 @@ def renderer_status() -> list[tuple[int, str]]:
     return rows
 
 
-def session(extra: list[str], label: str) -> None:
+def session(extra: list[str], label: str, sandbox: bool = True) -> None:
     profile = tempfile.mkdtemp(prefix=f"agent-{label}-")
     try:
         with sync_playwright() as p:
+            # chromiumSandbox=True 才会启用 Chromium 内层沙箱；Playwright 该选项
+            # 默认 False，不显式传就等于自动注入 --no-sandbox
             browser = p.chromium.launch(headless=True,
+                                        chromiumSandbox=sandbox,
                                         args=hardened_args(profile) + extra)
             page = browser.new_page()
             try:
@@ -280,7 +281,7 @@ def session(extra: list[str], label: str) -> None:
             except Exception as exc:            # 无网络环境下不影响后面的检查
                 print(f"[{label}] 导航未完成（可离线忽略）：{type(exc).__name__}")
             for pid, info in renderer_status()[:2]:
-                print(f"[{label}] sandbox={'off' if extra else 'on '}  "
+                print(f"[{label}] sandbox={'on ' if sandbox else 'off'}  "
                       f"renderer pid={pid}  {info}")
             browser.close()                     # 会话到此为止，不留后台进程
     finally:
@@ -292,7 +293,8 @@ def blocked_by_dns() -> None:
     profile = tempfile.mkdtemp(prefix="agent-dns-")
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=hardened_args(profile))
+            browser = p.chromium.launch(headless=True, chromiumSandbox=True,
+                                        args=hardened_args(profile))
             page = browser.new_page()
             try:
                 page.goto("https://example.com", timeout=15000)
@@ -307,12 +309,12 @@ def blocked_by_dns() -> None:
 if __name__ == "__main__":
     if sys.platform != "linux":
         print("注意：Seccomp/NoNewPrivs 字段仅 Linux 有；macOS/Windows 见 11.2.1")
-    session([], "on")
-    session(["--no-sandbox"], "off")   # 只为观察差异；生产环境禁止这样启动
+    session([], "on")                                  # 显式 chromiumSandbox=True
+    session(["--no-sandbox"], "off", sandbox=False)    # 只为观察差异；生产环境禁止这样启动
     blocked_by_dns()
 ```
 
-读结果的正确方式：`Seccomp_filters` 是内核为该进程挂上的 BPF 过滤器链长度，`--no-sandbox` 之后它是 `0`——意味着那个 renderer 里的任意代码可以直接向内核提交**任何**系统调用，11.2.1 里第 2、3、4 步全部消失（`NoNewPrivs` 也回到 `0`，即 `PR_SET_NO_NEW_PRIVS` 没被设置，提权路径重新打开）。某些发行版上启用时该值为 `2`（zygote 与目标进程各装一层），关键是它不为 `0`。顺带一提：Playwright 默认通过调试管道（`--remote-debugging-pipe`）而非 TCP 端口驱动 Chromium，这本身就避免了 9222 暴露；只有你显式传 `--remote-debugging-port` 时才需要担心 11.3 的第 1 条风险。
+读结果的正确方式：`Seccomp_filters` 是内核为该进程挂上的 BPF 过滤器链长度，`--no-sandbox` 之后它是 `0`——意味着那个 renderer 里的任意代码可以直接向内核提交**任何**系统调用，11.2.1 里第 2、3、4 步全部消失（`NoNewPrivs` 也回到 `0`，即 `PR_SET_NO_NEW_PRIVS` 没被设置，提权路径重新打开）。某些发行版上启用时该值为 `2`（zygote 与目标进程各装一层），关键是它不为 `0`。还有一个更容易踩的坑：Playwright 的 `chromiumSandbox` 选项默认为 `false`，`launch()` 会自动注入 `--no-sandbox`——不显式传 `chromiumSandbox=True`，本应 "on" 的会话同样测得 `Seccomp_filters:0`，你测到的"沙箱差异"根本不存在；本 Lab 两处 `launch()` 都已显式开启。顺带一提：Playwright 默认通过调试管道（`--remote-debugging-pipe`）而非 TCP 端口驱动 Chromium，这本身就避免了 9222 暴露；只有你显式传 `--remote-debugging-port` 时才需要担心 11.3 的第 1 条风险。
 
 ### Lab 2：观察站点隔离——跨源 iframe 真的在不同进程
 
@@ -460,11 +462,11 @@ int main(void)
 
 **时间线。** 2019-05 VUSec 公布 MDS 家族（含 RIDL）；2019-11 出现 TSX Asynchronous Abort（TAA）变体；2019-12 出现更快的 MLPDS；2020-02-15 Project Zero 发表完整利用链，文中说明 Apple 与 Microsoft 正与 Chrome 安全团队协同修复。整条链的起点是一个 renderer 内的 V8 漏洞（作者前一篇《Trashing the Flow of Data》），终点是**沙箱外**的任意文件读取与代码执行。
 
-**为什么 renderer 里的任意代码不够。** 11.2 的三道墙此时全部生效：进程沙箱挡住了系统调用，站点隔离挡住了别的数据，V8 堆沙箱挡住了控制流。攻击者剩下的是**合法通道**——renderer 必须能让 Broker/Network Service 替它做事。于是问题变成：怎么让特权进程做不该做的事？
+**为什么 renderer 里的任意代码不够。** 按 2020 年当时的防护面，生效的是 11.2 三道墙中的两道：进程沙箱挡住了系统调用，站点隔离挡住了别的数据——V8 堆沙箱要到 2024 年才上线，此刻并不存在，这条链也不依赖绕过它（若在今天重演，攻击者在获得任意读写之前还要先过这道墙）。攻击者剩下的是**合法通道**——renderer 必须能让 Broker/Network Service 替它做事。于是问题变成：怎么让特权进程做不该做的事？
 
 **链条（TAA 版本）。**
 
-1. renderer 已完全控制（V8 漏洞给出任意读写，甚至不需要逃出 V8 堆沙箱）。
+1. renderer 已完全控制（V8 漏洞给出进程内任意读写；当时尚无 V8 堆沙箱，整条链也不以绕过它为前提）。
 2. 目标：`NetworkService` 的 port。拿到它就能调用 `CreateNetworkContext`，而该接口允许指定 cookie SQLite 数据库的**路径**——一个由特权进程执行的、路径可控的文件写。
 3. 泄露手段：`NodeName`/`PortName` 是 128 bit 随机值，存在目标进程的内存里。作者让目标 Node 去查找一个不存在的 port：哈希桶冲突时实现会读出同桶另一条记录的完整哈希，而 port 名字通常就在同一缓存行里，随后用 TAA/MFBDS 从微架构缓冲采样这 64 字节。为了让概率可行，他用带 navigation preload 的 service worker 加被服务端卡住的 iframe 请求，制造数千个长期存活的特权 `URLLoaderFactory` 撑大哈希表，再用每条 32 KB 的消息把目标值挤出 L1；触发路径找的是 renderer 能影响到的调用——伪造 WebRTC 连接反复 connected/disconnected，使 Browser 不停向 `NetworkService` 发 `OnPeerToPeerConnectionsCountChange`，把目标值写进缓冲。
 4. 提权：伪冒一条消息给 `NetworkService`，创建一个 NetworkContext 并把其 cookie SQLite 数据库路径指向用户自启动目录里的 `cookies.bat`；然后写一条内容为 `"\r\ncalc.exe\r\n"` 的 cookie。Windows 批处理会跳过文件开头的垃圾直到换行，于是下次登录执行任意命令。同一条思路的另一个原语是伪冒给特权 `URLLoaderFactory`（它无视 same-site 策略且被允许上传本地文件），把 `/etc/passwd` 传到攻击者站点。整条链平均 1–2 分钟。
@@ -478,7 +480,7 @@ int main(void)
 
 **启示。** 信息泄露型缺陷不是"只是 ASLR 绕过"：能读跨进程内存，就能把能力从别人手里搬到自己手里；因此评估沙箱要按"攻击者能读到同机其他进程内存"来估威胁，而这类读原语在共享云主机 + SMT 环境里是可获得的。对 Browser Agent 场景这不是理论：多租户 Agent 跑在同一台开超线程的宿主机上，就是这个案例的适用条件。
 
-**历史对照（同一条教训的 2012 年版本）。** Java Applet 沙箱走"类型安全 + 运行时校验"路线，失守方式也是类型混淆：Java 7 的 `AtomicReferenceArray` 字段类型被 JIT 误信，攻击者让装着 `String` 的数组被当成装着 `sun.misc.Unsafe` 的数组读出来，拿到 `Unsafe` 即得任意读写，再加载本地库，`SecurityManager` 全废（CVE-2012-0507，2012 年初在野利用；同批修复里还有同类缺陷 CVE-2012-0519）。今天 V8 把 `Code`/`BytecodeArray` 搬到沙箱外、校验通过才 `Publish`、禁止泛型可信容器暴露句柄，正是把这条教训写成了架构约束。
+**历史对照（同一条教训的 2012 年版本）。** Java Applet 沙箱走"类型安全 + 运行时校验"路线，失守方式也是类型混淆：Java 7 的 `AtomicReferenceArray` 字段类型被 JIT 误信，攻击者让装着 `String` 的数组被当成装着 `sun.misc.Unsafe` 的数组读出来，拿到 `Unsafe` 即得任意读写，再加载本地库，`SecurityManager` 全废（CVE-2012-0507，2012 年初在野利用）。今天 V8 把 `Code`/`BytecodeArray` 搬到沙箱外、校验通过才 `Publish`、禁止泛型可信容器暴露句柄，正是把这条教训写成了架构约束。
 
 ## 架构权衡与选型建议
 
@@ -510,7 +512,7 @@ int main(void)
 ## 延伸阅读
 
 - Wahbe, Lucco, Anderson & Graham, *Efficient Software-Based Fault Isolation*, SOSP 1993（<https://dl.acm.org/doi/10.1145/168619.168635>）——掩码与"安全指令组"的原始定义，以及开销数字的第一手出处。
-- Tan 等, *Principles and Implementation Techniques of Software-Based Fault Isolation*, CCS 2023——现代 SFI 的统一分类与硬件配合路线（Segue、ColorGuard 等），是 11.1 的最佳延伸。
+- Gang Tan, *Principles and Implementation Techniques of Software-Based Fault Isolation*, Foundations and Trends in Privacy and Security 1(3):137–198, 2017（<https://doi.org/10.1561/3300000013>）——现代 SFI 的统一分类与硬件配合路线（Segue、ColorGuard 等），是 11.1 的最佳延伸。
 - Yee 等, *Native Client: A Sandbox for Portable, Untrusted x86 Native Code*, IEEE S&P 2009——bundle、"no store into branch target" 与 trampoline 在 x86-64 上的具体约束。
 - V8 仓库 `docs/sandbox/architecture.md` 与 `src/sandbox/README.md`，配合 v8.dev 博客 *The V8 Sandbox*（2024）——1 TiB 布局、四张间接表、四类沙箱缺陷模式，最后一节可直接当代码评审清单用。
 - Chromium 仓库 `docs/process_model_and_site_isolation.md`、`sandbox/docs/design/sandbox.md`、`sandbox/linux/README.md`、`docs/linux/zygote.md`——进程模型、站点定义、setuid + 命名空间 + `seccomp(2)` BPF 的具体做法。

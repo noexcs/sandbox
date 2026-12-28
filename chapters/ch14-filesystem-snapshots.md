@@ -115,7 +115,7 @@ PY
 
 **路径遍历与 TOCTOU**：即使不玩符号链接，`../../etc/passwd` 这类字符串遍历也在提醒你不能靠拼字符串拼出安全路径，要靠 `openat` 系列在文件描述符（fd）层面锚定目录。更隐蔽的是检查时刻与使用时刻竞争（Time-of-Check to Time-of-Use, TOCTOU）：宿主机先 `stat` 确认「是普通文件」，紧接着 `open`——攻击者在两步之间把文件替换成符号链接。正确姿势是先用 `O_NOFOLLOW`/`openat2` 拿到 fd，再对 fd 做 `fstat`，把「打开」作为信任边界，而不是「打开前的 stat」。
 
-**FUSE `allow_other` 与 user_id 映射**。默认只有挂载 FUSE 的用户能访问挂载点。沙箱要跨用户暴露文件就必须加 `-o allow_other`，于是宿主机上其他 UID 也能访问——此时 `user_id`/`group_id` 选项决定 Guest 传来的 uid/gid 在宿主机映射成谁。用 `-o uid=1000 -o allow_other` 会把所有 Guest 文件"伪装"成宿主机某个 UID，权限模型瞬间从"每用户隔离"塌缩成"共享一个身份"。Rootless Podman 之所以默认不加 `allow_other`，正是因为多用户宿主机上这条捷径不安全。共享目录的安全默认值应是：`allow_other` 关闭、或配合独立用户命名空间把映射收进沙箱自己的 UID 段。
+**FUSE `allow_other` 与 UID 映射**。默认只有挂载 FUSE 的用户能访问挂载点。沙箱要跨用户暴露文件就必须加 `-o allow_other`，于是宿主机上其他 UID 也能访问。要先厘清各选项的真实语义：`allow_other` 只是**扩大可访问主体**（允许非挂载者访问），它并不改写文件的属主；`user_id`/`group_id` 是 FUSE 挂载选项里的**挂载者（mount owner）**数字 UID/GID，供内核做权限判断用，**不是**把 Guest 传来的 uid/gid 翻译成宿主机某个身份的映射开关。Guest uid/gid 真正落到宿主机显示成谁，取决于**用户命名空间 / idmapped mount**，或由具体 FUSE 守护进程自己的映射配置决定（例如 virtiofsd 的 uid/map 参数）；通用 FUSE 根本没有 `-o uid=1000` 这种挂载选项——那是 sshfs 等具体文件系统各自定义的私有选项，不能照搬到 virtiofsd 之类。要控制属主映射，正确手段是 idmapped mount 或命名空间映射，再配合 `default_permissions` 让内核按属主做权限校验；指望 `allow_other` 顺带解决映射，只会把"每用户隔离"塌缩成"共享一个身份"。Rootless Podman 之所以默认不加 `allow_other`，正是因为多用户宿主机上这条捷径不安全。共享目录的安全默认值应是：`allow_other` 关闭、或配合独立用户命名空间把映射收进沙箱自己的 UID 段。
 
 ## 14.2 镜像极速分发与按需加载
 
@@ -144,7 +144,7 @@ sequenceDiagram
   SS->>REG: 按 TOC 预取后续常访问文件（预热）
 ```
 
-**eStargz** 改的是镜像格式本身：标准 `tar.gz` 只能顺序流式解，无法随机访问单个文件。eStargz 在 gzipped tar 里内嵌一份 TOC（Table Of Contents）索引，记录每个文件内容在压缩流中的偏移，配合一个解压Seekable gzip（如 `stargz-snapshotter` 的 lazystargz）就能**按文件随机读**，实现懒拉取；TOC 的「fs-verity / 预取信息」还让它能在启动时预测性预热常用文件。它兼容 OCI 分发，可在 push 后由 `ctd-stargz-tool` 从既有镜像离线转换（配合优先级拉取 priority pulling，把高频文件的元数据排到镜像前部）。
+**eStargz** 改的是镜像格式本身：标准 `tar.gz` 只能顺序流式解，无法随机访问单个文件。eStargz 在 gzipped tar 里内嵌一份 TOC（Table Of Contents）索引，记录每个文件内容在压缩流中的偏移，配合一个解压Seekable gzip（如 `stargz-snapshotter` 的 lazystargz）就能**按文件随机读**，实现懒拉取；TOC 的「fs-verity / 预取信息」还让它能在启动时预测性预热常用文件。它兼容 OCI 分发，可在 push 后由 stargz-snapshotter 自带的 `ctr-remote` 从既有镜像离线转换：`ctr-remote image optimize <源镜像> <目标镜像>` 按访问模式分析并生成 TOC、配合优先级拉取 priority pulling 把高频文件的元数据排到镜像前部，`ctr-remote image convert <源镜像> <目标镜像>` 则做不优化的直接格式转换。
 
 **Nydus** 走得更远：不保留 tar 结构，而是把文件切成内容寻址（content-addressed）的 chunk，组织成一个只读的、为顺序读优化的自定义格式（RAFS）。好处是相同 chunk 跨镜像去重、按 chunk 精确拉取。Nydus 的数据面有两条后端：一条是 FUSE（`nydusd` 直接做 FUSE 服务端），一条是把镜像做成 **EROFS（Enhanced Read-Only File System）经 fscache 的 on-demand 读**——把 Nydus blob 呈现为一个只读块设备，缺的块由守护进程按需填充，完全在内核 EROFS + cachefiles 里闭环，省掉 FUSE 上下文切换。EROFS 的 fscache 按需读模式自 Linux 5.19 起进入主线。对追求极致冷启动与安全边界的 MicroVM，EROFS-over-virtio-fs 是当下最激进的一条路：Guest 挂 virtio-fs 后端，缺页时触发宿主机侧 Nydus 拉 chunk。
 
@@ -159,8 +159,8 @@ version = 2
     type = "snapshot"
     address = "/run/containerd-stargz-grpc/containerd-stargz-grpc.sock"
 
-# 若要设为默认快照器（谨慎：影响所有工作负载）：
-# [plugins."io.containerd.grpc.v1.cri"]
+# 若要设为默认快照器（谨慎：影响所有工作负载）——CRI 的 snapshotter 字段在 .containerd 子表下：
+# [plugins."io.containerd.grpc.v1.cri".containerd]
 #   snapshotter = "stargz"
 ```
 

@@ -40,12 +40,12 @@
 | `prctl(2)` | 2 | `PR_SET_NO_NEW_PRIVS`（3.5，切断 setuid/dumpable 提权，Landlock/seccomp 前置）、`PR_CAPBSET_DROP`、`PR_SET_SECCOMP`、`PR_SET_PDEATHSIG`、`PR_CAP_AMBIENT` |
 | `capset(2)`/`capget(2)` | 2 | 读进程五能力集（Permitted/Inheritable/Effective/Bounding/Ambient）；`capsh(1)` 调试 |
 | `seccomp(2)` | 2 | operation：`SECCOMP_SET_MODE_STRICT`/`SECCOMP_SET_MODE_FILTER`、`SECCOMP_GET_ACTION_AVAIL`/`GET_NOTIF_SIZES`；`SECCOMP_FILTER_FLAG_*`（LOG/TSYNC/NEW_LISTENER） |
-| `seccomp_unotify(2)` | 2 | 用户态通知代理（5.0）：`SECCOMP_FILTER_CMD_NOTIF_RECV/NOTIF_SEND/ID_VALID/GET_FD`；TOCTOU 见第 4 章 |
+| `seccomp_unotify(2)` | 2 | 用户态通知代理（5.0）：`SECCOMP_IOCTL_NOTIF_RECV/NOTIF_SEND/ID_VALID/ADDFD`（前缀是 `SECCOMP_IOCTL_`，不是 `SECCOMP_FILTER_CMD_`，也没有 `GET_FD`）；`ADDFD` 由内核把代理侧 fd 装进目标进程的 fd 表，"从目标进程取已有 fd"是另一个接口 `pidfd_getfd(2)`；尺寸与开关见 `SECCOMP_GET_NOTIF_SIZES`、`SECCOMP_FILTER_FLAG_NEW_LISTENER`；TOCTOU 见第 4 章 |
 | `landlock_create_ruleset(2)` | 2 | 建 Landlock 规则集（5.13），探测 ABI 版本（`LANDLOCK_CREATE_RULESET_VERSION`） |
 | `landlock_add_rule(2)` | 2 | 加规则：`LANDLOCK_RULE_PATH_BENEATH`、`LANDLOCK_RULE_NET_PORT`（网络自 ABI v4 / 6.7；scope 是 ruleset 的 `scoped` 字段，不是规则） |
 | `landlock_restrict_self(2)` | 2 | 生效规则集，**不可撤销**，可叠加；`flags` 在 ABI v7 前必须为 0，v7+ 控制审计日志（`LOG_*`）、v8+ 支持 `TSYNC` |
 | `personality(2)` | 2 | `READ_IMPLIES_EXEC`、`ADDR_NO_RANDOMIZE` 等影响安全属性，沙箱通常显式禁止 `READ_IMPLIES_EXEC`（防可读页隐含可执行） |
-| `process_vm_readv(2)`/`writev(2)` | 2 | 跨进程内存读写，信息泄漏面之一，seccomp 常拒绝 |
+| `process_vm_readv(2)`/`process_vm_writev(2)` | 2 | 跨进程内存读写，信息泄漏面之一，seccomp 常拒绝 |
 | `ptrace(2)` | 2 | 跟踪/注入；`PTRACE_TRACEME`；沙箱通常禁止（`yama ptrace_scope`） |
 
 ## B.4 cgroup、资源与内存

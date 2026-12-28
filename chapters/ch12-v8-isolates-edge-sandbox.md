@@ -105,7 +105,7 @@ flowchart TB
 
 ### 12.2.2 Spectre：进程内的邻居在读你的密钥
 
-Spectre 类攻击让 CPU 在分支预测失败前「先斩后奏」地用敏感数据做投机计算，事回滚后痕迹（主要是缓存状态）仍留在微架构里，被定时侧信道读出来。对所有多租户平台这都是一笔账，但进程内 isolate 的处境最糟：跨租户数据**就在同一个堆、同一个地址空间里**，攻击者要「够到」邻居的字节，只需要骗过引擎的边界检查——不，甚至不需要，投机执行可以越过边界检查本身去访问本就在射程内的地址。页表保护、KPTI、微码补丁这些进程/虚拟机层面的解法在这里使不上劲，因为邻居根本不在对面。V8 团队的公开立场很干脆：引擎自身防不住 Spectre（v8.dev 的 Spectre 系列文章与 arXiv:1902.05178）。
+Spectre 类攻击让 CPU 在分支预测失败前「先斩后奏」地用敏感数据做投机计算，事回滚后痕迹（主要是缓存状态）仍留在微架构里，被定时侧信道读出来。对所有多租户平台这都是一笔账，但进程内 isolate 的处境最糟：跨租户数据**位于同一个进程虚拟地址空间（各自仍在独立的 isolate 堆里）**，攻击者要「够到」邻居的字节，只需要骗过引擎的边界检查——不，甚至不需要，投机执行可以越过边界检查本身去访问本就在射程内的地址。进程内没有页表边界，跨 isolate 堆的攻击才成为可能。页表保护、KPTI、微码补丁这些进程/虚拟机层面的解法在这里使不上劲，因为邻居根本不在对面。V8 团队的公开立场很干脆：引擎自身防不住 Spectre（v8.dev 的 Spectre 系列文章与 arXiv:1902.05178）。
 
 Workers 的策略值得逐层抄下来，它是「级联减速（cascading slow-downs）」的教科书：**不求杀死攻击，只求把它减速到检测器来得及反应、反应手段来得及叠加**。
 
@@ -146,7 +146,7 @@ sequenceDiagram
 
 ## 12.4 动手实验：「隔离但不安全」的三级阶梯
 
-环境：Node.js ≥ 20（本章输出采自 v26，macOS/Linux 均可，无需 root）。三个实验逐级搭建隔离强度：`vm` 上下文 → `worker_threads` 独立 isolate → `--permission` 运行期默认拒绝。
+环境：Node.js ≥ 22.13（`--permission` 在此转正；更早版本只有 `--experimental-permission`。本章输出采自 v26，macOS/Linux 均可，无需 root）。三个实验逐级搭建隔离强度：`vm` 上下文 → `worker_threads` 独立 isolate → `--permission` 运行期默认拒绝。
 
 ### 12.4.1 vm：上下文隔离是真的，安全是假的
 
@@ -290,7 +290,7 @@ $ node lab2_worker_host.js
 
 ### 12.4.3 再进一步：运行期默认拒绝
 
-Node 自 v18.17/v20 起以 `--experimental-permission` 提供权限模型（本书写作所用版本已以 `--permission` 转正，带前缀的旧参数保持兼容），把 Deno 的默认拒绝语义搬进运行时——检查点在 C++/内建模块层，不在 JS 层：
+Node 自 v18.17/v20 起以 `--experimental-permission` 提供权限模型，在 v22.13/v23.5 转正为 `--permission`；本书写作所用 v26 上带前缀的旧参数已移除，读者在更早版本（< 22.13）需把下面示例里的 `--permission` 换成 `--experimental-permission`。它把 Deno 的默认拒绝语义搬进运行时——检查点在 C++/内建模块层，不在 JS 层：
 
 ```bash
 $ echo 'TOP-SECRET' > secret.txt
@@ -336,8 +336,8 @@ $ node --permission --allow-fs-read=$(pwd -P)/secret.txt -e "console.log('白名
 | 单租户内存 | MB 级，单进程数千租户 | 极低 | MB 级 | 10–30 MB | 5–20 MB |
 | 任意 Linux 二进制 | 否（JS/TS/Wasm） | 否（需编译到 Wasm） | 是 | 高兼容 | 是 |
 | **JS 生态覆盖率** | 纯 JS ≈100%（含兼容层）；**原生 addon = 0**，悬崖式 | 纯 JS 无关；JS 引擎本身可编译为 Wasm 间接跑 | 100%（含原生 addon） | 近 100% | 100% |
-| **单引擎漏洞的爆炸半径** | 全进程全部租户 | 单实例（边界由格式性质给出） | 全节点（共享内核） | Sentry 内全租户 | 单 VM |
-| **可抢占/动态迁移** | 极强：isolate 随时驱逐/迁进程/迁机 | 强：实例可序列化 | 中 | 中 | 弱（迁移重） |
+| **单引擎漏洞的爆炸半径** | 全进程全部租户 | 宿主进程内全部实例（引擎实现/宿主函数缺陷，13.6）；仅每实例独立进程/VM 时为单实例 | 全节点（共享内核） | Sentry 内全租户 | 单 VM |
+| **可抢占/动态迁移** | 极强：isolate 随时驱逐/迁进程/迁机 | 可缓存编译产物、快速重建、可抢占；运行态无通用序列化 | 中 | 中 | 弱（迁移重） |
 | 典型场景 | 边缘函数、请求级 API 胶水、插件热路径 | 插件/MCP 工具、零权限函数组合 | 内部微服务、CI | 无 KVM 的多租户 K8s | 不可信代码默认层 |
 
 结论：
@@ -358,7 +358,7 @@ $ node --permission --allow-fs-read=$(pwd -P)/secret.txt -e "console.log('白名
 
 - Samuel Groß & Sergei Glazunov，*CVE-2020-6418: Chrome incorrect side-effect modelling issue in Turbofan leading to type confusions*，Project Zero，2020-08。一个 JIT 逻辑漏洞的完整因果链与在野利用路径，读「推断可靠/不可靠」的契约如何被违反。
 - Sergei Glazunov，*In-the-Wild Series: Chrome Exploits*，Project Zero，2021-01。本案例的实战语境：与 Windows/Android 漏洞的串联方式与攻击场景。
-- Samuel Groß，*Exploiting Logic Bugs in JavaScript JIT Engines*，Phrack #24，2019。JIT 逻辑漏洞利用方法论的权威综述，理解为何类型混淆是引擎逃逸的「万能钥匙」。
+- Samuel Groß，*Exploiting Logic Bugs in JavaScript JIT Engines*，Phrack #70，2021。JIT 逻辑漏洞利用方法论的权威综述，理解为何类型混淆是引擎逃逸的「万能钥匙」。
 - Kenton Varda，*Mitigating Spectre and Other Security Threats: The Cloudflare Workers Security Model*，Cloudflare Blog，2020。两层沙箱、能力 RPC、级联减速的第一手设计陈述；官方文档「Security model」页是其文档化版本。
 - Cloudflare × TU Graz，*Dynamic Process Isolation*（2021）与 *A revisit of remote Spectre attacks on Cloudflare Workers*（2026）。前者是性能计数器检测与动态进程隔离上线记，后者是对远程计时攻击的再测量——攻防均未结束的活教材。
 - 浏览器引擎侧的对照：*A year with Spectre*（v8.dev/blog/spectre）与 arXiv:1902.05178。读引擎能做什么、做不到什么。

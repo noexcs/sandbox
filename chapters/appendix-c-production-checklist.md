@@ -64,7 +64,7 @@
 ## C.5 资源层
 
 - [ ] 🔴 CPU 配额（`cpu.max`）、内存硬限（`memory.max`）+ swap 限（`memory.swap.max`）+ PID 上限（`pids.max`）。
-  - 验证：fork bomb / 内存炸弹在限额内被 OOM/EBUSY 拦下（见第 3/19 章实验）。
+  - 验证：fork bomb 撞 `pids.max` 时 `fork`/`clone` 返回 `EAGAIN`（EINTR/EBUSY 都不是这两类限额的失败码）；内存炸弹申请返回 `ENOMEM` 或被 cgroup OOM killer 杀掉（见第 3/19 章实验）。
 - [ ] 磁盘配额（Project Quota / 独立块设备）+ inode 限制，`io.max` 限流。
   - 验证：`dd` 填盘 / `mkdir` 造百万文件被配额拒。
 - [ ] 🔴 最大执行**墙钟超时** + **CPU 时间超时** + 空闲休眠（Scale-to-Zero）。

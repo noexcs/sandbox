@@ -75,7 +75,7 @@ flowchart TD
 | --- | --- | --- | --- | --- |
 | Dirty COW<br/>CVE-2016-5195 | 竞争 + 写时复制（Copy-on-Write, CoW）语义错误 | `mm/gup.c` 的 `follow_page_pte()` 在 `FOLL_WRITE` 路径把只读映射的页当作已 CoW 直接返回页缓存页；与另一线程的 `madvise(MADV_DONTNEED)` 竞争后，写越过 CoW 落到**共享的页缓存页** | 2.6.22（2007）起至修复前；容器内写穿 `/etc/passwd`，加一行 UID 0 即宿主机 root | 主线 4.8.3 / 4.7.6 / 4.4.26（2016-10）；须核对发行版补丁号 |
 | Dirty Pipe<br/>CVE-2022-0847 | 未初始化状态位继承 | 5.8 引入的回归：`copy_page_to_iter_pipe()`/`push_pipe()` 复用环形缓冲槽位时未清 `flags`，残留的 `PIPE_BUF_FLAG_CAN_MERGE` 让 `write()` 认为可直接追加进已有页；先 `splice(2)` 把只读文件一页接入管道再 `write()` | 5.8 至 5.16.10（含 5.10/5.15 LTS）；只需一个可读的只读文件即可覆写其内容 | 主线 5.16.11 / 5.15.25 / 5.10.102（2022-03）；检测见 20.5 的不变量探测 |
-| OverlayFS 文件能力<br/>CVE-2021-3493 | 校验缺失（能力位剥离遗漏） | 联合文件系统（OverlayFS）向上层复制文件并设置文件能力时未按用户命名空间校验；叠加 Ubuntu 允许非特权用户命名空间挂载 overlayfs 的下游策略 | Ubuntu 各 LTS（4.4–5.11），CVSS 7.8；容器内非特权用户放一个带能力的二进制即提权 | USN-4951-1（2021-04-01）；探测 `unshare -Um sh -c 'mount -t overlay ...'` 是否成功 |
+| OverlayFS 文件能力<br/>CVE-2021-3493 | 校验缺失（能力位剥离遗漏） | 联合文件系统（OverlayFS）向上层复制文件并设置文件能力时未按用户命名空间校验；叠加 Ubuntu 允许非特权用户命名空间挂载 overlayfs 的下游策略 | Ubuntu 各 LTS（4.4–5.11），NVD CVSS 7.8（Ubuntu 自评 8.8，差异在 scope 是否 CHANGED）；容器内非特权用户放一个带能力的二进制即提权 | USN-4917-1（2021-04-15）；探测 `unshare -Um sh -c 'mount -t overlay ...'` 是否成功 |
 
 共同检测难点：**同一 `uname -r` 在不同发行版上补丁状态不同**（Ubuntu、Amazon Linux 回填补丁而不改主版本号）。所以「补丁是否已装」应交给发行版工具链（`pro fix CVE-...`、`dnf updateinfo info --cve ...`）而非自己比版本号；离线机器退而做**不变量探测**（20.5）。
 
@@ -168,7 +168,7 @@ stateDiagram-v2
 | L1TF / Foreshadow | CVE-2018-3615 等 | L1D 中任意**物理地址**内容（含宿主机内存） | **是** | 页表反转、core scheduling、关 SMT |
 | MDS / Fallout / RFDS | CVE-2018-12130 等 | 微架构缓冲区残留 | **是** | 微码清除 + 关 SMT 或 core scheduling |
 | Downfall（Gather Data Sampling） | CVE-2022-40982 | AVX2 gather 内部临时缓冲里其他上下文的寄存器值 | **是** | 微码清零（`GDS_Mitigated`）或禁用 gather |
-| Retbleed / Inception / Zenbleed | CVE-2022-29900、CVE-2023-0557、CVE-2023-20593 | 各自的推测执行/乱序窗口 | 视变体 | 微码 + 指令序列替换 |
+| Retbleed / Inception / Zenbleed | CVE-2022-29900、CVE-2023-20569、CVE-2023-20593 | 各自的推测执行/乱序窗口 | 视变体 | 微码 + 指令序列替换 |
 
 Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内部聚合缓冲加速访存，微架构未保证这些缓冲在不同上下文间清零，同核另一方便可把对方寄存器读回。缓解两条路——微码在 gather 后清零（多数负载开销小），或禁用 gather，后者会让依赖 gather 的向量化库明显回退，幅度必须实测。Intel 另提供 `GDS_NO` 一类 CPUID 上报，便于把「已缓解」写进实例元数据（见第 15 章）。
 
@@ -267,8 +267,11 @@ n8n 这类工作流平台定位是连接一切，天然是带沙箱宣称的执�
 # lab/spin_up_pair.sh —— 配错容器 vs 加固容器
 set -euo pipefail
 IMAGE=audit-target:1
+# audit.sh 是第二步的探测脚本：先把它原样存成本目录下的 audit.sh，否则下面的 COPY 无源可取。
+test -f audit.sh || { echo "先把第二步的 audit.sh 存为 ./audit.sh 再运行本脚本" >&2; exit 1; }
 
-docker build -t "$IMAGE" - <<'EOF'
+# -f - 让 Dockerfile 走 stdin，末尾的 "." 才是构建上下文；只写 "-" 时上下文为空，COPY 会失败。
+docker build -t "$IMAGE" -f - . <<'EOF'
 FROM ubuntu:24.04
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       libcap2-bin curl iproute2 kmod && rm -rf /var/lib/apt/lists/*

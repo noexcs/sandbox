@@ -7,8 +7,9 @@
 | 年份 | 论文 / 作者 | 读什么 | 关联章节 |
 | :--- | :--- | :--- | :--- |
 | 1966 | *Programming Semantics for Multiprogrammed Computations*（Dennis & Van Horn） | 能力安全（capability）的起源概念：以对象句柄而非全局名字授权 | 1、13 |
-| 1974 | *Protection in Operating Systems*（Lampson） | 访问矩阵模型、保护域形式化——现代访问控制理论起点 | 1 |
+| 1974 | 🔁 *Protection*（Lampson，ACM SIGOPS Operating Systems Review 8(1)） | 访问矩阵模型与保护域：现代访问控制理论起点（同名的 *Protection in Operating Systems* 是下一条 HRU 论文） | 1 |
 | 1975 | 🔁 *The Protection of Information in Computer Systems*（Saltzer & Schroeder） | 八大设计原则：经济机制、全中介、最小权限、开放设计、最小特权心理……逐条对应到今天 | 1、5、15 |
+| 1976 | *Protection in Operating Systems*（Harrison, Ruzzo & Ullman，CACM） | 把保护矩阵形式化后证明其安全性判定不可解——"策略能否被算法验证"的边界 | 1 |
 | 1988 | 🔁 *The Confused Deputy*（Norm Hardy） | 权限混淆的精确构造与「capability 传递」解药；理解 MCP/代理鉴权必读 | 1、13、15 |
 | 1993 | *Efficient Software-Based Fault Isolation*（Wahbe, Lucco, Anderson, Graham） | SFI 原始思想：指令重写 + 地址掩码；今天 Wasm/V8/NaCl 的祖先 | 11、13 |
 | 2005 | *The Sorcerer's Apprentice*（Halderman 等，IEEE Security & Privacy Magazine） | 环境权限（ambient authority）在计划任务中的失控——Ambient 危害的经典 | 1、15 |
@@ -21,11 +22,11 @@
 ## D.2 系统实现类论文（读懂一个家族）
 
 - **gVisor**：官方设计文档 *The gVisor API Manual* 与 blog《The gVisor open source sandbox》。读 Sentry/Gofer/netstack 的职责切分与平台（ptrace→KVM→systrap）演进。→ 第 7 章
-- **KVM**：*KVM: Linux Virtual Machine Monitor*（Figueira, 2007 早期白皮书）+ 内核 `Documentation/virt/kvm/api.rst`。读 VMCS/VM-Exit 与 `KVM_RUN` 循环。→ 第 8 章
+- **KVM**：*kvm: the Linux Virtual Machine Monitor*（Kivity、Kamay、Laor、Lublin、Liguori，Linux Symposium 2007）+ 内核 `Documentation/virt/kvm/api.rst`。读 VMCS/VM-Exit 与 `KVM_RUN` 循环。→ 第 8 章
 - **VirtIO**：*VirtIO: Towards the Integration of I/O Virtualization* 与 OASIS VirtIO 1.x 规范第 2 章（split/packed virtqueue）。→ 第 8 章
 - **Chromium**：Chromium Security 设计文档（Sandbox Design、Site Isolation、V8 Sandbox 系列 blog）。读「目标进程零权限 + Broker 中介 + IPC 强类型」。→ 第 11 章
 - **V8**：V8 Security blog《Sandboxing in V8 and beyond》《On "danger V8"》。读 V8 Sandbox 如何把引擎 RCE 降级为受限读写。→ 第 12 章
-- **CHERI**：*CHERI: A Hybrid Capability-Enhanced Processor Architecture*（ISCA 2013）+ Morello 平台文档。→ 第 21 章
+- **CHERI**：*The CHERI capability model: Revisiting RISC in an age of risk*（Woodruff 等，ISCA 2014）；工程口径续读 *CHERI: A Hybrid Capability-System Architecture for Scalable Software Compartmentalization*（Watson 等，IEEE S&P 2015）+ Morello 平台文档。→ 第 21 章
 - **侧信道**：*Spectre Attacks*（Kocher 等）、*Meltdown*（Lipp 等）、*L1TF/Foreshadow*、*Downfall*（Moghimi 等，USENIX Security 2023）。各读 threat model 与缓解章节。→ 第 20 章
 
 ## D.3 核心规范（工程必读）

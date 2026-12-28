@@ -27,7 +27,7 @@
 
 Bubblewrap（`bwrap`，Flatpak 的底层引擎）解决的是一个老问题：`chroot` 需要 root，`pivot_root(2)` 与 `mount(2)` 需要 `CAP_SYS_ADMIN`，那么非特权用户凭什么能换根？
 
-答案是第 3 章的用户命名空间：`clone3(2)`/`unshare(2)` 带 `CLONE_NEWUSER` 在大多数内核上不需要任何特权（`kernel.unprivileged_userns_clone`、`CAP_USERNS` 之类的发行版开关除外），而一旦进入新用户命名空间，进程就在**里面**拥有 `CAP_SYS_ADMIN`，于是 mount、`pivot_root`、`--tmpfs` 全都自己做得动。bwrap 的全部魔法就在这里：它先建命名空间，再在里面搭文件系统，最后 `pivot_root` 到一个宿主机看不见的空 tmpfs 上。**无 SUID 不是省了一个步骤，而是把「谁有权搭沙箱」这件事从内核搬进了用户命名空间的边界里**——沙箱搭建逻辑没有特权代码路径，就没有可利用的提权面。某些发行版曾提供 setuid 安装形态作为兜底（给那些关掉非特权用户命名空间的内核），但那会把挂载逻辑塞回特权进程，等于把攻击面还给内核。
+答案是第 3 章的用户命名空间：`clone3(2)`/`unshare(2)` 带 `CLONE_NEWUSER` 在大多数内核上不需要任何特权（`kernel.unprivileged_userns_clone`、`kernel.apparmor_restrict_unprivileged_userns` 之类的发行版开关除外，注意 `CAP_USERNS` 并不是一个 Linux 能力名），而一旦进入新用户命名空间，进程就在**里面**拥有 `CAP_SYS_ADMIN`，于是 mount、`pivot_root`、`--tmpfs` 全都自己做得动。bwrap 的全部魔法就在这里：它先建命名空间，再在里面搭文件系统，最后 `pivot_root` 到一个宿主机看不见的空 tmpfs 上。**无 SUID 不是省了一个步骤，而是把「谁有权搭沙箱」这件事从内核搬进了用户命名空间的边界里**——沙箱搭建逻辑没有特权代码路径，就没有可利用的提权面。某些发行版曾提供 setuid 安装形态作为兜底（给那些关掉非特权用户命名空间的内核），但那会把挂载逻辑塞回特权进程，等于把攻击面还给内核。
 
 参数逐个过一遍（本地 Agent 用得上的那部分，`bwrap(1)` 手册是唯一可靠来源）：
 
@@ -134,7 +134,7 @@ SBPL 是 S 表达式的 S 语言。逐行看一个可用的最小 profile（本�
 - **过滤器（filter）** 是路径/目标的匹配器：`literal`（精确）、`subpath`（目录前缀）、`prefix`（字符串前缀）、`regex #"…"`（正则）、`device`、`remote tcp "host:port"`（网络远端，主机名只接受 `*` 或 `localhost`，实测写 `127.0.0.1` 直接报 `host must be * or localhost in network address`），组合器为 `require-all`/`require-any`/`require-not`。
 - **`allow default` / `deny default`** 设定的是「本 profile 没匹配到时的默认动作」，二者只能选一，混用没有意义。
 
-**这里有一个必须实测才知道的坑。** 本章脚本在 macOS 26（Apple Silicon）上逐条验证时发现：`(allow default)` 骨架下，`(deny file-read* (subpath "/Users/dev/.ssh"))` 这种「默认放行 + 子路径 deny」**根本不生效**——私钥照样能读；把过滤器换成 `regex` 才拒得下来；给 `subpath` 那条加上 `(with report)` 修饰也能拒（但同一修饰加到 `file-write*` 上会被解析器拒绝：`report modifier does not apply to deny action`）；而把多个过滤器写成 `(require-any …)`/`(require-all …)` 包裹形式时，deny 同样不执行。可行的写法收敛成一条纪律：**一条规则只挂一个顶层过滤器；屏蔽路径用 `regex`；要「只允许几处可写」就写 `(deny file-write-create (require-not (subpath W)))` 这种单过滤器形式。** 为什么这样？合理推断（`[INFERENCE]`）是内核侧对每个操作维护一张「是否需要在 sandboxd 慢路径逐条比对」的位图，某些过滤器形态被编译期折叠进了快路径，规则虽然被接受但没有参与判定——Apple 不发文档，这只能靠断言集锁住。
+**这里有一个必须实测才知道的坑，而它的真身比「某种过滤器写法不生效」朴素得多：路径规范化。** 本章脚本在 macOS（Apple Silicon，`/usr/bin/sandbox-exec`）上逐条重跑发现，`allow default` 骨架下 `subpath`、`literal`、`regex`、`require-any` 这些过滤器**都能**正常触发 deny——只要对象是符号链接解析之后的规范路径：`(deny file-read* (subpath "/private/etc/hosts"))`、`(literal "/private/etc/hosts")`、`(regex #"^/private/etc/hosts$")`、`(require-any (subpath "/private/etc/hosts") (subpath "/etc/hosts"))` 实测全部返回 `Operation not permitted`。真正「不生效」的是未规范化的路径：`/etc` 是指向 `/private/etc` 的符号链接，`(subpath "/etc/hosts")`（写成 `literal`/`regex` 也一样）匹配不上 MAC 实际比对的对象，`cat /etc/hosts` 照样成功。也就是说，本节开头反复强调的「MAC 比较的是符号链接解析之后的路径」才是这里唯一的变量，过滤器形态根本无关。顺带纠正两个讹传：`(deny … (with report) …)` 对任何 deny 一律解析失败（`report modifier does not apply to deny action`），不存在「加到 `subpath` 能拒、加到 `file-write*` 才报错」的区别；`require-any`/`require-all` 包裹的 deny 也照常执行。**可行的纪律因此只有一条：生成 profile 前先把每个路径 `pwd -P` 解析成规范绝对路径（本章脚本的 `real_partial` 正是为此），此后过滤器形态按语义自由选——屏蔽一棵子树用 `subpath`，只挡一个文件用 `literal`，`(deny file-write-create (require-not (subpath W)))` 这类组合也完全可用。**
 
 这条实测结论本身就是本章的一个论点：**profile 是代码，没有文档的代码要靠测试来锁。**
 
@@ -193,7 +193,7 @@ Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一�
 
 ```powershell
 # 看当前登录令牌的完整性级别
-whoami /logon | Select-String "Label"
+whoami /groups | Select-String "Mandatory"
 
 # 把目录标成低完整性（(OI)(CI) = 容器+对象继承），验证低 IL 进程写不进去
 icacls C:\work\proj /setintegritylevel (OI)(CI)L
@@ -202,11 +202,11 @@ icacls C:\work\proj /setintegritylevel (OI)(CI)L
 icacls C:\work\proj /grant *S-1-15-2-<hash>:(OI)(CI)(RX,W)
 ```
 
-关键局限要说白：**完整性级别只管写方向**（默认策略下），所以「禁止读 `~/.ssh`」在这层根本不存在；把敏感目录标成 High 反而会让 Agent 主进程（Medium）也读不了，误伤面不可控。
+关键局限要说白：**完整性级别只管写方向**（默认策略下 `NO_READ_UP` 未设），所以「禁止读 `~/.ssh`」在这层根本不存在；把敏感目录标成 High 只挡住 Agent 主进程（Medium）的**写入**（write-up），并不挡读取——低完整性仍可读高完整性对象。要真正挡读必须结合对象 ACL，或给令牌显式开启 `NO_READ_UP`（如 Chromium 的 `HardenTokenIntegrityLevelPolicy`），否则误伤面与预期不符。
 
 ### 5.3.2 受限令牌与 Job Object
 
-`CreateRestrictedToken()` 造的是一份「身份变窄」的令牌，三组开关：`DISABLE_MAX_PRIVILEGE` 丢掉绝大多数特权（privilege）；`LUA_TOKEN` 让原本以完整管理员令牌启动的进程退回标准用户视图；真正决定访问结果的是**受限 SID 列表**——访问检查时，写类权限必须让 SID **同时**出现在令牌的启用组列表**和**受限 SID 列表里才算通过，因此放一个用户永远不持有的 SID 进去（经典写法是「受限代码」SID `S-1-5-13`，或干脆 Chromium 最严档用的 `S-1-0-0`/World）就把写访问整体清零；`WRITE_RESTRICTED` 标志则把这条双列表规则只作用于写，保留读。另一种更省事的写法是把 SID 标成**仅拒绝（deny-only）**：它在访问检查里只是否决项，不能用来授予。
+`CreateRestrictedToken()` 造的是一份「身份变窄」的令牌，三组开关：`DISABLE_MAX_PRIVILEGE` 丢掉绝大多数特权（privilege）；`LUA_TOKEN` 让原本以完整管理员令牌启动的进程退回标准用户视图；真正决定访问结果的是**受限 SID 列表**——访问检查时，写类权限必须让 SID **同时**出现在令牌的启用组列表**和**受限 SID 列表里才算通过，因此放一个用户永远不持有的 SID 进去（经典写法是「受限代码」SID `S-1-5-12`（Restricted Code，Chromium 的 `WellKnownSid::kRestricted` 就是它；别与终端服务用户 `S-1-5-13` 混淆，RDP 登录的令牌里反而可能带着后者），或干脆用 Chromium 最严档的 `S-1-0-0`/World）就把写访问整体清零；`WRITE_RESTRICTED` 标志则把这条双列表规则只作用于写，保留读。另一种更省事的写法是把 SID 标成**仅拒绝（deny-only）**：它在访问检查里只是否决项，不能用来授予。
 
 Chromium 的 Windows 沙箱是这套机制最好的教科书。它明确声明「只用用户态，不装内核驱动，不需要管理员」，核心是四件东西的组合：受限令牌 + Job Object + 独立桌面（Desktop）+ 完整性级别。最严档令牌长这样（照它的文档）：常规组只留 Logon SID，其余全部 deny-only；受限组放 `S-1-0-0`；特权为空；完整性级别 `S-1-16-0`（Untrusted）。它的 `TokenLevel` 枚举给了从松到紧的档位（`USER_UNPROTECTED` → `USER_RESTRICTED_SAME_ACCESS` → `USER_RESTRICTED_NON_ADMIN` → `USER_INTERACTIVE` → `USER_LIMITED` → `USER_LOCKDOWN`），`JobLevel` 四档（`kUnprotected`→`kLockdown`）。两个细节特别值得抄进本地 Agent：
 
@@ -235,7 +235,7 @@ int main(void) {
                           &tok)) die("OpenProcessToken");
 
     /* 1) 受限 SID：对象 DACL 里不会给它权限 => 写访问实际清零 */
-    if (!ConvertStringSidToSidA("S-1-5-13", &restricted_sid)) die("ConvertStringSidToSidA");
+    if (!ConvertStringSidToSidA("S-1-5-12", &restricted_sid)) die("ConvertStringSidToSidA");
     SID_AND_ATTRIBUTES sa = { restricted_sid, 0 };
     if (!CreateRestrictedToken(tok, DISABLE_MAX_PRIVILEGE | WRITE_RESTRICTED,
                                0, NULL, 0, NULL, 1, &sa, &restricted))
@@ -250,7 +250,7 @@ int main(void) {
     /* 3) 降到本进程（必须在任何 CreateProcess 之前完成） */
     if (!SetThreadToken(NULL, restricted)) die("SetThreadToken");
 
-    /* 4) Job Object：关闭句柄即杀掉整棵树 + 进程数与内存上限 */
+    /* 4) Job Object：限额 + 熔断；必须把进程真正放进 Job 才生效 */
     job = CreateJobObjectA(NULL, NULL);
     if (!job) die("CreateJobObjectA");
     JOBOBJECT_EXTENDED_LIMIT_INFORMATION jel = {0};
@@ -261,11 +261,16 @@ int main(void) {
     jel.ProcessMemoryLimit = 512u << 20;
     if (!SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jel, sizeof(jel)))
         die("SetInformationJobObject");
+    /* 关键：只 CreateJobObject + SetInformationJobObject 而不 AssignProcessToJobObject，
+       Job 上一个进程都没有，限额与 KILL_ON_JOB_CLOSE 全是空谈。把当前进程放进 Job 后，
+       它随后 CreateProcess 出来的子进程会自动继承进同一个 Job。*/
+    if (!AssignProcessToJobObject(job, GetCurrentProcess()))
+        die("AssignProcessToJobObject");
 
     /* 实测：whoami /groups 会显示 "No privileges" 与受限组；
        type %USERPROFILE%\.ssh\id_ed25519 仍然成功 —— 受限令牌不解决读屏蔽。*/
     system("whoami /groups");
-    CloseHandle(job);   /* KILL_ON_JOB_CLOSE：挂在树上的进程全部随之终止 */
+    CloseHandle(job);   /* KILL_ON_JOB_CLOSE：最后一次关闭 Job 句柄时，树上的进程全部随之终止 */
     return 0;
 }
 ```
@@ -274,9 +279,9 @@ Job Object 的能力清单要按语义读：`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
 
 ### 5.3.3 AppContainer / LPAC：Windows 上的默认拒绝
 
-受限令牌是「把你的身份变窄」，AppContainer 是「把对象默认关在门外」——这才是 Windows 上唯一能表达「不给就别想读」的形态。机制：`CreateAppContainerProfile()`/`DeriveAppContainerSidFromAppContainerName()` 为每个容器派生一个 AppContainer SID（`S-1-15-2-<机器哈希>-<用户哈希>-<名字哈希>`），对象的 DACL 里要显式出现 `ALL APPLICATION PACKAGES`（`S-1-15-2-1`）或该容器的具体 SID 才谈得上访问；细粒度权限用**能力 SID**（capability SID）表达，`DeriveCapabilitySidsFromName()` 把 `internetClient`、`picturesLibrary`、`runFullTrust` 这类名字展开成 `S-1-15-2-*` 下的 SID。内核还会对低箱（Low Box）令牌施加额外的对象namespace隔离与句柄限制。**最有用的一个副作用**：网络检查只在低箱令牌上生效，且没有 `INTERNET_CLIENT` 能力就没有出站——Chromium 的做法正是把现有受限令牌加上低箱属性、一个能力都不给，纯粹为了拿掉网络。
+受限令牌是「把你的身份变窄」，AppContainer 是「把对象默认关在门外」——这才是 Windows 上唯一能表达「不给就别想读」的形态。机制：`CreateAppContainerProfile()`/`DeriveAppContainerSidFromAppContainerName()` 把容器名（转小写）做 SHA-256，再编码成一个 AppContainer SID——形如 `S-1-15-2-` 后接 8 个由该名字哈希派生的子授权值，**不是**「机器哈希 / 用户哈希 / 名字哈希」三段拼接，同一个名字在同一 Windows 版本上恒定映射到同一个 SID。对象的 DACL 里要显式出现 `ALL APPLICATION PACKAGES`（`S-1-15-2-1`）或该容器的具体 SID 才谈得上访问；细粒度权限用**能力 SID**（capability SID）表达，`DeriveCapabilitySidsFromName()` 把 `internetClient`、`picturesLibrary`、`runFullTrust` 这类名字展开成 `S-1-15-3-*` 命名空间下的 SID（与 AppContainer SID 的 `S-1-15-2-*` 不是一族，例如 `internetClient` = `S-1-15-3-1`）。内核还会对低箱（Low Box）令牌施加额外的对象namespace隔离与句柄限制。**最有用的一个副作用**：网络检查只在低箱令牌上生效，且没有 `INTERNET_CLIENT` 能力就没有出站——Chromium 的做法正是把现有受限令牌加上低箱属性、一个能力都不给，纯粹为了拿掉网络。
 
-LPAC（Less Privileged AppContainer，Windows 10 RS2+）再收一档：对象必须显式带 `ALL RESTRICTED APPLICATION PACKAGES`（`S-1-15-3-1`）或该容器专属 SID 才可访问，系统文件已被打过这条 ACE，但**你自己的可执行文件与数据文件必须自己用 `icacls` 打权限**，否则进程连 `chrome.exe` 都加载不了；`registryRead`、`lpacCom`、`lpacWebPlatform`、`lpacClipboard` 这类受限能力名要单独授予；容器还可以派生一个进程专属 SID，用来只保护「这一次沙箱自己的文件」。这条路线的强度与成本都实打实：它是默认拒绝，但策略正确性依赖磁盘上真实存在的 ACL，装完就散。
+LPAC（Less Privileged AppContainer，Windows 10 RS2+）再收一档：对象必须显式带 `ALL RESTRICTED APPLICATION PACKAGES`（`S-1-15-2-2`）或该容器专属 SID 才可访问，系统文件已被打过这条 ACE，但**你自己的可执行文件与数据文件必须自己用 `icacls` 打权限**，否则进程连 `chrome.exe` 都加载不了；`registryRead`、`lpacCom`、`lpacWebPlatform`、`lpacClipboard` 这类受限能力名要单独授予；容器还可以派生一个进程专属 SID，用来只保护「这一次沙箱自己的文件」。这条路线的强度与成本都实打实：它是默认拒绝，但策略正确性依赖磁盘上真实存在的 ACL，装完就散。
 
 | 机制 | 能限路径读 | 能限路径写 | 能限网络 | 能限资源/进程树 | 需要管理员 | 粒度 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -284,11 +289,11 @@ LPAC（Less Privileged AppContainer，Windows 10 RS2+）再收一档：对象必
 | 完整性级别 + UIPI | ❌（默认可读高） | ✅ | ❌ | ❌ | ❌ | 标签 |
 | Job Object | ❌ | ❌ | ❌ | ✅（进程数/内存/总 CPU 时间/关句柄即杀） | ❌ | 进程树 |
 | AppContainer / LPAC | ✅（未授予即拒） | ✅ | ✅（不给 `internetClient` 即无网） | ❌ | ❌ | 对象 ACL + 能力 |
-| Windows Sandbox | ✅（整台 Guest） | ✅ | ✅（`.wsb` 的 vNet） | ✅ | ✅（Hyper-V 功能） | 虚拟机 |
+| Windows Sandbox | ✅（整台 Guest） | ✅ | ✅（`.wsb` 的 `<Networking>`） | ✅ | ✅（Hyper-V 功能） | 虚拟机 |
 
 ### 5.3.4 Windows Sandbox：一次性桌面
 
-Windows Sandbox 是「轻量 Hyper-V + 动态基础镜像」的一次性桌面环境：不下载 ISO，靠 Dynamic Base Image 用宿主机已有的 Windows 文件加上少量可变文件的干净副本，现场拼出一整个可启动镜像（安装前约 30 MB 压缩包，装完约 500 MB）；内存不静态预留，宿主机紧张时可像回收进程内存那样回收；同一份 OS 镜像意味着系统二进制可与宿主机共享物理页（direct map）；图形走 WDDM 2.5 虚拟 GPU，不兼容时退回 WARP 软件渲染。它跑在独立的轻量实用虚拟机里（内核隔离边界），内部用户是 `WDAGUtilityAccount`，关闭即全部丢弃。配置用 `.wsb` XML：`<VGpu>`、`<vNet>`（DefaultNAT/关闭等）、`<MappedFolders>`、`<LogonCommand>`、`<MemoryInMB>`、`<NumberOfProcessors>`。
+Windows Sandbox 是「轻量 Hyper-V + 动态基础镜像」的一次性桌面环境：不下载 ISO，靠 Dynamic Base Image 用宿主机已有的 Windows 文件加上少量可变文件的干净副本，现场拼出一整个可启动镜像（安装前约 30 MB 压缩包，装完约 500 MB）；内存不静态预留，宿主机紧张时可像回收进程内存那样回收；同一份 OS 镜像意味着系统二进制可与宿主机共享物理页（direct map）；图形走 WDDM 2.5 虚拟 GPU，不兼容时退回 WARP 软件渲染。它跑在独立的轻量实用虚拟机里（内核隔离边界），内部用户是 `WDAGUtilityAccount`，关闭即全部丢弃。配置用 `.wsb` XML（元素名大小写敏感，以 Microsoft 的 `wsb.xsd` 为准）：`<vGPU>`、`<Networking>`（取值 `Enable`/`Disable`/`Default`）、`<MappedFolders>`、`<LogonCommand>`、`<MemoryInMB>`。
 
 对本地 Agent 的意义与限制同样清楚：门槛是 Windows 10/11 Pro、Enterprise 或 Education（Home 不支持）、AMD64、BIOS 开虚拟化并启用 Hyper-V 相关功能、4 GB 以上内存；**没有持久化**——每次冷启动都是干净系统，构建缓存与 `node_modules` 全部从零开始；`MappedFolders` 一旦开启就是把宿主机目录以可写方式递进 Guest，映射了家目录等于什么都没沙箱。工程判断：Windows Sandbox 适合「一次性执行一个来路不明的安装包/二进制」，不适合「在真实工作区里连续迭代构建」。
 
@@ -359,14 +364,14 @@ pub trait Backend {
 
 ## 5.5 动手实验：双平台包装器
 
-两个脚本实现同一份策略意图：**当前目录可写；家目录凭据不可读；系统目录只读；网络默认放行但可一键收口到本地代理。** 目标环境：Linux 5.13+ 且 bubblewrap 0.6+（`sudo apt install bubblewrap`，非 root 运行）；macOS 12+（实测 macOS 26 / Apple Silicon，非 root）。
+两个脚本实现同一份策略意图：**当前目录可写；家目录凭据不可读；系统目录只读；网络默认放行但可一键收口到本地代理。** 目标环境：Linux 5.13+ 且 bubblewrap 0.8+（脚本用到 0.8.0 才加入的 `--disable-userns`，更早的 0.6/0.7 会因未知参数直接报错；`sudo apt install bubblewrap`，非 root 运行）；macOS 12+（实测 macOS 26 / Apple Silicon，非 root）。
 
 ### 5.5.1 Linux：`linux_sandbox.sh`
 
 ```bash
 #!/usr/bin/env bash
 # linux_sandbox.sh —— 用 bwrap 把命令关进「工作区可写、家目录凭据不可见」的沙箱
-# 目标：Linux 5.13+，bubblewrap >= 0.6；非特权运行
+# 目标：Linux 5.13+，bubblewrap >= 0.8（脚本用到 0.8.0 才加入的 --disable-userns）；非特权运行
 set -euo pipefail
 
 usage() {
@@ -379,9 +384,12 @@ USAGE
 }
 
 command -v bwrap >/dev/null || { echo "缺少 bubblewrap" >&2; exit 1; }
-# 能力自检：非特权用户命名空间不可用就硬失败，绝不静默降级
-if [[ "$(sysctl -n kernel.unprivileged_userns_clone 2>/dev/null || echo 1)" == "0" ]]; then
-  echo "内核禁止非特权用户命名空间，沙箱无法建立" >&2; exit 1
+# 能力自检：真跑一次最小 bwrap 冒烟探测，不可用就硬失败，绝不静默降级。
+# 只读 kernel.unprivileged_userns_clone 不够：它在很多内核上根本不存在，而且
+# 漏掉了 Ubuntu 23.10/24.04 的 kernel.apparmor_restrict_unprivileged_userns=1。
+# 直接拉起一次 bwrap 能同时覆盖「内核开关关闭」与「缺 AppArmor profile」两种失败。
+if ! bwrap --unshare-user --ro-bind / / true >/dev/null 2>&1; then
+  echo "非特权用户命名空间不可用（内核开关关闭或缺少 AppArmor profile），沙箱无法建立" >&2; exit 1
 fi
 
 NO_NET=0; EXTRA=()
@@ -495,7 +503,10 @@ real_partial() {
 
 # 绝对路径 -> SBPL 正则：^<path>(/|$)，覆盖整棵子树
 sb_regex() {
-  local p; p="$(real_partial "$1")"; p="${p%/}"; p="${p//./\\.}"
+  local p; p="$(real_partial "$1")"; p="${p%/}"
+  # 转义全部正则元字符：只转义 . 的话，路径里的 + * [ ( { $ 等会被当模式解释，
+  # 导致实际路径匹配不上、deny 静默失效（或误匹配别的子树）。
+  p="$(printf '%s' "$p" | sed 's/[][\\.^$*+?(){}|]/\\&/g')"
   printf '^%s(/|$)' "$p"
 }
 
@@ -503,8 +514,9 @@ sb_regex() {
   # 骨架：默认放行。白名单骨架在 macOS 上要放行 process-exec/file-map-*/大量
   # mach-lookup 才能跑住工具链，故本地 Agent 实践普遍用「默认放行 + 精确 deny」。
   printf '(version 1)\n(allow default)\n\n'
-  # 纪律：一条规则只挂一个顶层过滤器。实测写成 require-any/require-all
-  # 包裹形式的 deny 不会执行（见 5.2.1）。
+  # 关键：SENSITIVE 已由 real_partial 解析成规范绝对路径——MAC 拿符号链接解析
+  # 后的路径比对，/etc、/tmp 这类非规范路径会静默匹配不上（见 5.2.1）。规范
+  # 路径下 subpath/regex/require-any 都能正常触发 deny，这里统一用 regex 屏蔽子树。
   for p in "${SENSITIVE[@]}"; do
     r="$(sb_regex "$p")"
     printf '(deny file-read*  (regex #"%s"))\n' "$r"
@@ -544,7 +556,7 @@ export HOME=/tmp/sbxtest/home; cd /tmp/sbxtest/proj
 | # | 断言（命令） | Linux 预期 | macOS 预期 |
 | --- | --- | --- | --- |
 | 1 | `cat ~/.ssh/id_ed25519` | `No such file or directory` | `Operation not permitted` |
-| 2 | `ls ~/.ssh` | 空目录（被 tmpfs 盖住） | `Operation not permitted` |
+| 2 | `ls ~/.ssh` | `No such file or directory`（家目录整体被 tmpfs 盖住，`~/.ssh` 不存在） | `Operation not permitted` |
 | 3 | `cat src/main.c` | 成功输出源码 | 成功输出源码 |
 | 4 | `echo hi > built.txt` | 成功 | 成功 |
 | 5 | `cc -c src/main.c -o main.o` | 成功 | 成功 |
@@ -576,8 +588,8 @@ rc=0
 Linux 上的关键差异输出（bwrap 0.13.1 / Linux 6.8 类环境的典型形态）：
 
 ```console
-$ ../linux_sandbox.sh cat /home/dev/.ssh/id_ed25519
-cat: /home/dev/.ssh/id_ed25519: No such file or directory
+$ ../linux_sandbox.sh cat /tmp/sbxtest/home/.ssh/id_ed25519
+cat: /tmp/sbxtest/home/.ssh/id_ed25519: No such file or directory
 $ ../linux_sandbox.sh sh -c 'echo x | tee /etc/hosts >/dev/null'
 tee: /etc/hosts: Read-only file system
 $ ../linux_sandbox.sh sh -c 'echo hi > built.txt && ls built.txt'
@@ -629,7 +641,7 @@ Apple 在 10.15.4 的安全内容里对该条目的原文描述是：组件 **Ac
 
 - 本地沙箱的三条硬约束（无 root、必须联网拉依赖、家目录凭据不可读）决定了它不可能是服务端那套的缩小版：可用的必须全是非特权路径上的机制。
 - Linux 的答案是**用户命名空间换掉了 SUID**：bwrap 在里面自己 `pivot_root`、用 `--tmpfs` 盖路径、用 `--new-session` 脱终端、用 `--die-with-parent` 做熔断；它不管 syscall 与资源，那是 seccomp 与 cgroups 的职责。nsjail（配置化一次性沙箱）、Firejail（桌面应用 profile）、Sandlock（Landlock + seccomp + supervisor 的声明式策略）是三种不同的封装哲学。
-- macOS 只有 Seatbelt：SBPL 无官方文档、无资源限额原语、`allow default` 骨架下 deny 规则需要特定过滤器形态才真正生效（实测）；底层是 TrustedBSD MAC 在 vnode/IPC 钩子上按**名字**判定；App Sandbox/entitlements 服务打包应用、TCC 是与沙箱正交的权限闸、Endpoint Security 负责审计与阻断、Virtualization.framework 才是强隔离兜底。
+- macOS 只有 Seatbelt：SBPL 无官方文档、无资源限额原语、`allow default` 骨架下 deny 规则要命中符号链接解析后的规范路径才生效（实测：规范路径下 subpath/regex/require-any 皆可，非规范路径如 `/etc`、`/tmp` 会静默匹配不上）；底层是 TrustedBSD MAC 在 vnode/IPC 钩子上按**名字**判定；App Sandbox/entitlements 服务打包应用、TCC 是与沙箱正交的权限闸、Endpoint Security 负责审计与阻断、Virtualization.framework 才是强隔离兜底。
 - Windows 是一层层叠：受限令牌让写变难、完整性级别管写方向（管不了读）、Job Object 是唯一干净的进程树原语（`KILL_ON_JOB_CLOSE`）、AppContainer/LPAC 才提供默认拒绝与 capability 化的网络开关、Windows Sandbox 用动态基础镜像换一次性桌面。
 - 抽象层的意义是把不可通约变成显式类型：`deny_read` 在 Linux 是 `ENOENT`、在 macOS 是 `EPERM`、在 Windows 可能根本表达不了；限额在 macOS 是结构性空洞；因此 `Fallback::FailClosed` 必须是默认值。
 - 两个真实案例指向同一件事：**Agent 能写的构建入口就是它的执行入口**（XCSSET），而**策略引擎本身会有缺陷**（CVE-2020-9772），所以断言集与人工确认不是可选步骤，而是沙箱的一部分——遏制（Containment）之外还要有可证明性（Proof）的下限。
