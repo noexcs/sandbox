@@ -87,17 +87,7 @@ struct nsproxy {
 
 `setns(2)` 的标准流程是：打开目标进程 `/proc/<pid>/ns/<type>` 拿到文件描述符，再 `setns(fd, nstype)` 把自己接上去。这里有一条**加入顺序的铁律**：如果要一次性加入多个同属某个非 root user namespace 的命名空间，必须先 `setns` 那个 user namespace，再 `setns` 其余的——因为每一次 `setns` 都要在目标命名空间的属主 user namespace 里校验 `CAP_SYS_ADMIN`，先把自己搬进对的 user 世界，后面才拿得到相应权限。
 
-```mermaid
-flowchart TD
-    A["服务进程启动<br/>（例如 CRI<br/>shim 接管已有<br/>netns）"] --> B["open(<br/>'/proc/12345/<br/>ns/net',<br/>O_RDONLY)"]
-    B --> C["得到命名空间<br/>文件描述符 fd"]
-    C --> D["setns(fd,<br/>CLONE_NEWNET)"]
-    D --> E{"内核校验：<br/>调用者是否在<br/>目标netns属主<br/>userns中持有<br/>CAP_SYS_ADMIN<br/>？"}
-    E -- 否 --> F["返回 EINVAL /<br/>EPERM，<br/>加入失败"]
-    E -- 是 --> G["当前 task 的<br/>nsproxy->net<br/>改为指向目标<br/>网络命名空间"]
-    G --> H["exec 业务进程<br/>与宿主机 pause<br/>容器共享<br/>网卡/端口/路由"]
-    H --> I["后续 socket<br/>bind/listen<br/>全部落在共享<br/>netns 内"]
-```
+<Fig name="ch03-namespaces-cgroups-capabilities-00-59fcccfaff1a" />
 
 ### 3.1.4 User Namespace：Rootless 的引擎，也是攻击面的放大器
 
@@ -356,20 +346,7 @@ P'(bounding)    =  P(bounding)        # execve 不改变 Bounding，只能经 pr
 若 F 非特权（既非 setuid/setgid、也无文件能力位）：P'(permitted/effective) 还会并入 P(ambient)（受 bset 约束）
 ```
 
-```mermaid
-flowchart TD
-    P0["Permitted/<br/>Effective/<br/>Inheritable/<br/>Bounding/<br/>Ambient"] --> EX["execve(F)"]
-    F0["F_permitted<br/>F_inheritable<br/>F_effective<br/>无 bounding 集"] --> EX
-    EX --> R1["P'perm =<br/>(P_inh∩F_inh)∪<br/>(F_perm∩<br/>P_bset)"]
-    EX --> R2["P'inh =<br/>P_inheritable"]
-    EX --> R3["P'eff =<br/>P'perm 若 F<br/>置 exec 位<br/>否则清空"]
-    EX --> R4["P'bset =<br/>P_bset<br/>execve 不变<br/>仅 prctl 收窄"]
-    R1 --> P1["execve 后进程"]
-    R2 --> P1
-    R3 --> P1
-    R4 --> P1
-    R1 ~~~ R2 ~~~ R3 ~~~ R4
-```
+<Fig name="ch03-namespaces-cgroups-capabilities-01-a7ac52f3d9bb" />
 
 两个常被误解的点：**其一，Effective 清空意味着"有也等于没有"**——一个 Permitted 里有 `CAP_NET_BIND_SERVICE` 但 Effective 没有的程序，绑定 80 端口仍会 `EACCES`，必须显式把该位提进 Effective。**其二，Bounding 只能单向收窄**：`prctl(PR_CAPBSET_DROP)` 或 `capsh --bounding=` 能把某位永久从天花板抹掉，此后即使 `execve` 了一个 `setuid` 程序也无法再获得它——这正是"自我锁死、不可反悔"的安全范式，和 Landlock 策略不可撤销、`PR_SET_NO_NEW_PRIVS` 不可清除是同一条哲学主线。
 

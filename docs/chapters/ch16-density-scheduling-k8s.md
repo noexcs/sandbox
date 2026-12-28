@@ -49,29 +49,7 @@
 
 一次交付的时间线如下：
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as 调用方 Agent
-    participant G as 接入层与准入
-    participant S as 调度器
-    participant H as 宿主机 Agent
-    participant V as VMM 或 Runtime
-    participant E as Guest 内 envd
-    C->>G: 创建请求（模板、租户、资源规格）
-    G->>G: 配额与并发准入（限流、降级判定）
-    G->>S: 选择宿主机（本地暖池优先）
-    S->>H: 绑定，从池中取实例或新建
-    alt 命中暖池
-        H->>E: 打租户标签，注入网络策略与凭证占位符
-    else 未命中，走冷路径
-        H->>V: 镜像与快照页就位（懒加载）
-        V->>V: 建 TAP 与 vsock、起内核或从快照恢复
-        V->>E: Guest 内服务监听端口
-        E-->>H: 就绪探针通过
-    end
-    H-->>C: 返回端点，开始首次往返
-```
+<Fig name="ch16-density-scheduling-k8s-00-3d6e8e8fd2b8" />
 
 分段与责任模块：
 
@@ -257,29 +235,11 @@ KSM 自 Linux 2.6.32 进入主线，工作方式是：应用用 `madvise(2)` 打
 
 平均存活 90 秒意味着绝大多数实例正在等待下一个请求，而等待期它是纯成本。缩容至零就是把"等待期"从计算资源变成存储对象：
 
-```mermaid
-stateDiagram-v2
-    state "Running 运行中" as R
-    state "Idle 空闲确认" as I
-    state "Snapshotting<br/>冻结中" as S
-    state "Dormant 休眠中<br/>只剩快照与<br/>路由记录" as D
-    R --> I: 空闲判定，CPU 与 IO 增量加会话活动
-    I --> S: 暂停 vCPU，写脏页差分
-    S --> D: 销毁 VMM，保留快照位置与租户路由记录
-```
+<Fig name="ch16-density-scheduling-k8s-01-c782877ce2dd" />
 
 （接上图）休眠态收到命中请求后恢复运行，或在 TTL 与计费策略到期时彻底回收。
 
-```mermaid
-stateDiagram-v2
-    state "Dormant 休眠中<br/>只剩快照与<br/>路由记录" as D
-    state "Restoring<br/>恢复中" as P
-    state "Running 运行中" as R
-    state "Reaped 彻底回收" as X
-    D --> P: 请求路由命中，查回快照所在宿主机或对象存储
-    P --> R: envd 就绪，会话重建
-    D --> X: TTL 到期或计费策略决定
-```
+<Fig name="ch16-density-scheduling-k8s-02-0d35aa835e31" />
 
 这条链上有四个工程要点：
 

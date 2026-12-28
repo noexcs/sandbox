@@ -155,33 +155,13 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 
 下图给出 `minisb` 的整体数据流：策略是唯一的真相源，四个模块消费同一份策略，后端由 `SandboxDriver` 分派，审计在旁路收集证据。
 
-```mermaid
-flowchart TD
-  P["policy.yaml<br/>声明式策略"] --> V["策略校验器<br/>路径/重叠/上限"]
-  V --> M1["模块一<br/>进程隔离器<br/>clone3+<br/>pivot_root"]
-  V --> M2["模块二<br/>Landlock+<br/>seccomp"]
-  M1 --> SBX["沙箱内<br/>不可信代码"]
-  M2 --> SBX
-```
+<Fig name="ch19-mini-sandbox-00-129598585c57" />
 
 （接上图）沙箱内代码运行后，出站流量走凭据代理，/proc 与 cgroup 访问交审计与回收模块落盘。
 
-```mermaid
-flowchart TD
-  V["策略校验器"] --> M3["模块三<br/>凭据代理"]
-  V --> M4["模块四<br/>审计+回收"]
-  SBX["沙箱内<br/>不可信代码"] -->|"egress"| M3
-  SBX -->|"/proc / cgroup"| M4
-  M4 --> AU["audit.jsonl<br/>执行收据"]
-```
+<Fig name="ch19-mini-sandbox-01-a9b018c46e5a" />
 
-```mermaid
-flowchart LR
-  V["策略校验器"] --> DRV{"SandboxDriver<br/>后端分派"}
-  DRV --> B1["process"]
-  DRV --> B2["firecracker"]
-  DRV --> B3["wasmtime"]
-```
+<Fig name="ch19-mini-sandbox-02-7baa301e855e" />
 
 ## 19.2 核心引擎：四模块实现
 
@@ -347,24 +327,7 @@ fn close_range(first: u32, last: u32) -> Result<(), std::io::Error> {
 
 `clone3` 之后，父进程做三件事：写用户命名空间的 `uid_map`/`gid_map`（先 `deny` 写 `setgroups`）、把子 pid 写入 cgroup、通过同步 socket 放行子进程继续。父侧启动与同步的时序如下：
 
-```mermaid
-sequenceDiagram
-  participant PR as 父(minisbd)
-  participant CG as cgroup v2
-  participant CH as 子(clone3)
-  participant SB as 沙箱内命令
-  PR->>CG: mkdir /sys/fs/cgroup/minisb/j42
-  PR->>CG: 写 memory.max / cpu.max / pids.max
-  PR->>CH: clone3(全 ns + CLONE_NEWUSER)
-  CH->>CH: 阻塞在同步 socket
-  PR->>CH: 写 uid_map/gid_map（setgroups=deny）
-  PR->>CG: 写 cgroup.procs（子入受限组）
-  PR-->>CH: 同步放行
-  CH->>CH: pivot_root → close_range → no_new_privs → cap drop
-  CH->>CH: landlock + seccomp 收紧
-  CH->>SB: execve(目标命令)
-  Note over PR,SB: 子经 pidfd 追踪，回收时对整棵进程树发信号
-```
+<Fig name="ch19-mini-sandbox-03-10709bcc16e6" />
 
 父进程那三件事里藏着模块一最阴的一个失效模式：**`uid_map` 竞态**。`clone3` 带回 `CLONE_NEWUSER` 后，子进程立刻处于新用户命名空间，但此时 `uid_map` 还是空的——内核把它的 uid 映射到 overflowuid，任何对宿主机属主文件的访问都会 `EPERM`。若子进程在父进程写好 `uid_map` 之前就抢先 `pivot_root` 或 `openat`，会得到与"权限真被拒"无法区分的错误，导致偶发启动失败。`minisb` 用一个匿名 `socketpair` 握手把它钉死：子进程进入后第一件事是在 socket 上 `read` 阻塞，父进程写完 `uid_map`/`gid_map`（且先 `deny` 写 `setgroups`，否则非特权下写 `gid_map` 直接 `EPERM`）再 `write` 一字节放行，子进程才继续后面的挂载序列。这类"顺序对了才安全、顺序错了偶发失败"的坑，正是组合式沙箱比单层封装更容易翻车、也因此更需要 19.4 红队回归的地方。
 
@@ -737,36 +700,15 @@ pub fn choose(policy: &Policy, drivers: &[Box<dyn SandboxDriver>]) -> Result<Box
 
 生命周期在三类后端间共享同一状态机，差异只在箭头落到哪次 API：
 
-```mermaid
-stateDiagram-v2
-  [*] --> Created: create()
-  Created --> Running: start()
-  Running --> Paused: pause()
-  Paused --> Running: resume
-```
+<Fig name="ch19-mini-sandbox-04-ef57e6310b44" />
 
 （接上图）运行或暂停中的实例可以被快照，快照恢复后回到 Created 状态等待再次启动。
 
-```mermaid
-stateDiagram-v2
-  Running --> Snapshot: snapshot()
-  Paused --> Snapshot: snapshot()
-  Snapshot --> Created: restore()
-  note right of Snapshot
-    process: CRIU(可选)
-    firecracker: PUT /snapshot/create
-    wasmtime: Unsupported
-  end note
-```
+<Fig name="ch19-mini-sandbox-05-c9d195788973" />
 
 （接上图）实例在运行或暂停时可直接销毁，超时熔断同样触发销毁并走终止转移。
 
-```mermaid
-stateDiagram-v2
-  Running --> Destroyed: destroy()/超时熔断
-  Paused --> Destroyed: destroy()
-  Destroyed --> [*]
-```
+<Fig name="ch19-mini-sandbox-06-1d34d0e7dba2" />
 
 快照这条线要额外提防一个安全陷阱，呼应第 9 章：**快照不是纯性能特性，它把内存原样冻结再原样解冻**。Firecracker 的 `PUT /snapshot/create` 把整块 Guest 内存写进 `mem_file_path`，里面可能有刚解密的数据、会话密钥、Landlock 也挡不住的已打开 fd 状态——恢复出来的 VM 会重新拥有这一切。所以 `minisb` 把快照文件视为机密：落在 jailer chroot 内、`0600`、属主受控，且默认不进 Git、不进普通对象存储。Wasmtime 在 `capabilities()` 里直接报 `memory_snapshot: false`，一部分原因也是它的线性内存语义与"冻结整块内存"根本不是一回事，硬凑只会制造"以为能快照、其实语义不对"的错觉——这正是要拒绝静默降级的又一例。**混合调度的实际样子**是这样的：一次 Agent 运行里，"给模型算一段 Python 取结果"是任意 ELF + 多租户，走 Firecracker；"解析一段用户已上传的 Wasm 插件"走 Wasmtime，冷启动微秒级、天然无网络；"跑一个团队自己维护的可信 lint 工具"走进程级，省去 VM 开销。三者共用同一份 `policy.yaml` 字段集，调度器只做能力匹配，不替负载发明新语义。
 

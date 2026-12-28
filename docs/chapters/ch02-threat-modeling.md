@@ -68,31 +68,7 @@ Agent 时代新增的风险多数不在「逃逸」那栏，而在「仿冒 / �
 
 攻击面不是单个数字，而是**入口 × 权限域**的乘积。按权限域切成四层，才能回答「这层被攻破会怎样」与「这层能不能缩小」。箭头不是攻击顺序，而是**信任穿透方向**：不可信代码天然落在 L1，要造成严重后果必须逐层向上穿透。
 
-```mermaid
-flowchart TD
-    U["不可信代码 /<br/>被注入的<br/>Agent 指令"] --> L1
-    subgraph L1["L1 数据与<br/>凭证层"]
-      D1["环境变量与<br/>配置文件"]
-      D2["IMDS<br/>169.254.169.254"]
-      D3["内网服务与<br/>API Token"]
-    end
-    subgraph L2["L2 运行时<br/>与用户态层"]
-      C1["runc /<br/>containerd 等<br/>运行时"]
-      C2["解释器与<br/>JIT 编译器"]
-      C3["依赖树<br/>node_modules"]
-    end
-    subgraph L3["L3 虚拟化<br/>与内核层"]
-      B1["系统调用表<br/>数百条目"]
-      B2["ioctl 与<br/>io_uring<br/>多路复用面"]
-      B3["VMM 设备模型<br/>与 KVM"]
-    end
-    subgraph L4["L4 硬件与<br/>微架构层"]
-      A1["缓存与推测<br/>执行侧信道"]
-      A2["DRAM Rowhammer"]
-      A3["DMA 设备<br/>与 IOMMU"]
-    end
-    L1 --> L2 --> L3 --> L4
-```
+<Fig name="ch02-threat-modeling-00-0cd04d1bd809" />
 
 ### 2.2.1 硬件与微架构层
 
@@ -213,17 +189,7 @@ mkdir -p /tmp/d && cd /tmp/d && for i in $(seq 1 2000000); do : > "$i"; done  # 
 
 纵深防御不是「多堆几层」——堆砌只会让接缝增多、故障模式互踩。有效组合的四条判据：**正交性**（相邻层不能依赖同一原语失效，`seccomp` 与 Landlock 正交，两个 seccomp 配置不正交）；**异构性**（不同作者、语言、信任假设，使一个 0-day 无法同时打通两层）；**接缝最小化**（加一层若引入新解析器，收益可能为负）；**失败方向一致**（策略加载失败、代理没起来、快照损坏都必须落到「拒绝执行」——最难做对，也最易被性能优化破坏）。
 
-```mermaid
-flowchart TD
-    ATK["攻击者：<br/>恶意依赖或<br/>注入内容"] --> EG["出站零信任代理<br/>默认拒绝 +<br/>白名单<br/>禁链路本地段"]
-    EG --> APP["MicroVM 内<br/>不可信代码与<br/>Agent"]
-    APP --> GK["Guest 内核：<br/>租户与内核<br/>的边界"]
-    GK --> VMMD["VMM 设备模型：<br/>最小 VirtIO<br/>设备集"]
-    VMMD --> JAIL["jailer：chroot<br/>能力清零<br/>cgroup<br/>setsid"]
-    JAIL --> SEC["线程级 seccomp<br/>仅放行 VMM<br/>真正需要的调用"]
-    SEC --> HOSTK["宿主机内核<br/>+ KVM<br/>（最终边界）"]
-    HOSTK --> SCOPE["半径终点：<br/>单实例内存<br/>与配额<br/>邻居不受影响"]
-```
+<Fig name="ch02-threat-modeling-01-a90df7e0cbb1" />
 
 读法是把这条链当**逃逸成本预算表**：要造成跨租户影响，攻击者必须**串联**攻破内容判断、出站策略、Guest 内核、VMM 设备模型、jailer、seccomp 白名单，最后在宿主机内核上再找一个 0-day。每一环单独看都可能失败，但同时失败的概率乘积才是真实安全性——「假设任一单层会被攻破」不是悲观主义，是算术。
 

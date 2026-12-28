@@ -67,26 +67,7 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 - **netstack 进程（netsimd，可选）**：gVisor 的网络栈默认在 Sentry 进程内运行；以 `--network=netsimd` 可以把它搬进独立进程，与 Sentry 之间只经一条字节流通道传递以太网帧，进一步缩小「拿到 Sentry 代码执行权」后能直接操作的对象。
 - 宿主机内核始终在场，但只与上述进程以极小的调用面交互，且每个进程各自裹着严格的 seccomp 过滤器（seccomp 机制本身见第 4 章）。
 
-```mermaid
-flowchart TB
-  subgraph sandbox["gVisor 沙箱<br/>实例，每进程<br/>各被 seccomp<br/>过滤器包裹"]
-    app["应用线程<br/>（stub，独立<br/>地址空间）"]
-    sentry["Sentry：<br/>用户态内核<br/>syscall 表 +<br/>VFS + 内存管理"]
-    netd["netstack<br/>（默认 Sentry<br/>内，可独立为<br/>netsimd）"]
-    gofer["Gofer：<br/>文件代理<br/>LISAFS/9P<br/>服务端"]
-  end
-  runsc["runsc：<br/>OCI 运行时入口<br/>create/start<br/>checkpoint"]
-  hostfs["宿主机内核：<br/>文件系统"]
-  hostnet["宿主机内核：<br/>veth / TAP<br/>设备"]
-  nvidia["宿主机内核：<br/>NVIDIA KMD<br/>（仅 nvproxy<br/>场景）"]
-  runsc -->|"创建并监管"| sandbox
-  app -->|"syscall<br/>被平台层截获<br/>永不进入<br/>宿主机内核"| sentry
-  sentry -->|"LISAFS/9P RPC<br/>directfs 下<br/>预捐赠挂载点 FD"| gofer
-  gofer -->|"openat(2) 等<br/>少量宿主机调用"| hostfs
-  sentry <-->|"裸以太网帧"| netd
-  netd -->|"预开设备 fd<br/>上的读写"| hostnet
-  sentry -->|"按驱动版本<br/>白名单的<br/>ioctl(2)"| nvidia
-```
+<Fig name="ch07-gvisor-userspace-kernel-00-d800e5410c3a" />
 
 注意图中两条「出境」通道都刻意保持了最小语义：文件路径解析永远发生在 Gofer 一侧，宿主机内核看不到沙箱的目录名；网络上宿主机内核只会看到某条 veth 上「出现了帧」，它的 TCP/IP 栈、netfilter、conntrack 对沙箱内部的连接一无所知——不是被过滤了，而是这些连接从来就不存在于宿主机的概念里。
 
@@ -116,20 +97,7 @@ flowchart TB
 
 一次 Systrap 系统调用的完整时序如下：
 
-```mermaid
-sequenceDiagram
-  participant A as 应用线程（stub）
-  participant K as 宿主机内核
-  participant S as Sentry
-  A->>A: 设置调用号与参数，执行 syscall 指令
-  A->>K: 陷入 seccomp 过滤器，命中 SECCOMP_RET_TRAP
-  K-->>A: 投递 SIGSYS（系统调用从未被执行）
-  A->>S: 信号处理函数把调用号/参数写入共享内存并通知 Sentry
-  S->>S: 查自己的 syscall 表执行（VFS、netstack、mm 均为 Go 实现）
-  S-->>A: 结果经共享内存回写，恢复寄存器现场
-  A->>A: 从 syscall 指令的下一条指令继续
-  Note over A,S: x86_64 热路径：syscall 指令已被替换为 jmp 跳板，跳过信号栈构造，直接进存根
-```
+<Fig name="ch07-gvisor-userspace-kernel-01-f83c3a72d4c1" />
 
 Systrap 用 ptrace 初始化线程、用 seccomp 与共享内存跑热路径，兼得两者的兼容性（无需虚拟化）与接近 KVM 裸金属的体验。ptrace 平台自此标记为不再支持、将从代码库移除。
 

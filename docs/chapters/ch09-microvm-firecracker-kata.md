@@ -65,31 +65,7 @@ jailer 的操作序列本身就是一份 Linux 进程加固教程，每一步都
 
 seccomp 过滤器则由 Firecracker 进程自己在启动时按线程角色加载。注意威胁模型的诚实声明：jailer 的输入（`--exec-file`、`--netns` 等路径）全部被视为可信，**执行 jailer 的运维方在信任基（Trusted Computing Base, TCB）之内**——jailer 防的是 guest 方向的逃逸，不防宿主机上的恶意调度器。
 
-```mermaid
-flowchart TB
-    subgraph guest["microVM 客户机"]
-        WK["不可信工作负载"] --> GK["独立客户机内核"]
-    end
-    subgraph fc["Firecracker<br/>进程<br/>（jailer<br/>已加固）"]
-        API["API 线程<br/>Unix socket<br/>REST"]
-        VMMT["VMM 线程<br/>epoll +<br/>virtio-mmio<br/>串口 / i8042"]
-        VC["vCPU 线程 × N<br/>阻塞在 KVM_RUN"]
-    end
-    subgraph jail["jailer 约束<br/>（进程级）"]
-        C1["pivot_root +<br/>chroot<br/>文件监狱"] ~~~ C2["cgroup v1/v2<br/>资源隔离"]
-        C2 ~~~ C3["setuid/setgid<br/>降权"]
-        C3 ~~~ C4["setrlimit<br/>资源上限"]
-        C4 ~~~ C5["seccomp 白名单<br/>约二十余个调用"]
-    end
-    HK["宿主机内核：<br/>KVM<br/>/dev/kvm"]
-    WK -.->|"系统调用<br/>只触及<br/>客户机内核"| GK
-    GK ==>|"VM-Exit<br/>（硬件边界）"| VC
-    VC --- VMMT
-    API --- VMMT
-    fc --- jail
-    VMMT -->|"virtio 后端<br/>内核文件/TAP"| HK
-    VC -->|"ioctl(2)，仅<br/>30 个 KVM 调用"| HK
-```
+<Fig name="ch09-microvm-firecracker-kata-00-446df052db71" />
 
 ### 9.1.4 Snapshot API：把「恢复」也做成极简
 
@@ -124,27 +100,7 @@ Firecracker 和 CH 都刻意不做编排与容器语义。谁来向 kubelet 假�
 
 Kata 的运行时是一个 containerd shim v2（「shimv2」）兼容二进制 `containerd-shim-kata-v2`：每个 Pod 一个 shim 实例，gRPC 双向通道。shim 内嵌 virtcontainers 库，把 Pod/容器语义翻译成 VMM 操作；客户机内部跑一个 Rust 编写的 `kata-agent` 常驻进程（经 ttrpc 协议通信），充当 guest 侧的「runc」。
 
-```mermaid
-sequenceDiagram
-    participant KL as kubelet
-    participant CD as containerd
-    participant SH as shimv2（virtcontainers）
-    participant HV as Hypervisor（QEMU/CLH/FC）
-    participant AG as kata-agent（Guest 内）
-    KL->>CD: RunPodSandbox
-    CD->>SH: Create（gRPC task/service）
-    SH->>SH: 运行 CNI，取得 Pod 网络（veth 已配好 IP）
-    SH->>HV: 启动 VMM，创建轻量 VM
-    Note over HV: 客户机根文件系统：guest image<br/>经 DAX/pmem 或 virtio-fs 共享
-    HV-->>AG: 内核启动，agent 作为 init 拉起
-    SH->>AG: CreateSandbox（ttrpc over vsock）
-    Note over SH,AG: rootfs 与卷经 virtio-fs 共享<br/>块卷经 virtio-blk/scsi 直通
-    SH->>AG: CreateContainer + StartContainer
-    AG->>AG: 在 Guest 内核上创建 Namespace/Cgroup<br/>（等价 runc 的隔离）
-    AG-->>SH: 容器就绪
-    SH-->>CD: 就绪
-    CD-->>KL: Pod Running
-```
+<Fig name="ch09-microvm-firecracker-kata-01-4983a31953d8" />
 
 关键机制三句话讲透。**rootfs**：Pod 级客户机镜像（含 agent）作为 VM 根文件系统（现代默认 erofs，经 pmem + DAX 直接访问）；每个容器在 OCI bundle 里的 rootfs 目录由宿主机侧准备好，经 `virtio-fs` 共享进 guest，agent 在 guest 内核上再切一层 Namespace/Cgroup 容器环境——所以 Kata 是「VM 隔离 + 容器隔离」的双层结构，guest 内被容器化的工作负载连 VM 根目录都看不见。**网络**：CNI 照常运行在**宿主机**上——kubelet 视角的 Pod netns、veth、IPAM 一切不变，Kata 只是把 CNI 配好的那个接口作为 virtio-net 设备送进虚拟机，于是 guest 里的 `eth0` 直接携带 CNI 分配的 IP，Service/NetworkPolicy 语义不需要任何改动。**存储**：CSI 块卷在宿主机完成 attach 后，整盘以 virtio-blk/scsi 传入，由 agent 在 guest 内格式化挂载；hostPath/ConfigMap 这类文件卷则走 virtio-fs 共享——9.6 节的 Kata 案例正出在这条文件共享路径上。
 
@@ -185,18 +141,7 @@ Kata 通过 RuntimeClass（K8s 调度接入点，详见第 16 章）暴露多种
 
 File 后端把缺页交给内核，页服务只能来自本地文件。要自定义页的来源与顺序（远程对象存储、P2P、预取策略），用 `backend_type: "Uffd"`：`/snapshot/load` 时通过一条 Unix socket 把用户态缺页处理（userfaultfd, `userfaultfd(2)`）的文件描述符传给平台自己的页服务进程，guest 触发的每次缺页变成一条消息（含故障地址与 fd 传递），页服务读回对应页后用 `UFFDIO_COPY` ioctl 注入。这与后拷贝迁移（Post-copy Migration）是同一套技术；第 14 章的镜像按需拉取在文件系统层做的是同一件事。v1.x 新增的 SharedMemfd 后端则把客户机内存收敛成单个 memfd 一并交给用户态进程，便于多实例共享与 CoW 编排。
 
-```mermaid
-stateDiagram-v2
-    [*] --> Booting: 冷启动
-    Booting --> Running: 内核与应用就绪
-    Running --> Paused: PATCH /vm Paused<br/>drain IO + fsync 块设备
-    Paused --> Running: PATCH /vm Resumed（原地恢复）
-    Paused --> SnapshotFiles: PUT /snapshot/create<br/>vCPU 状态 + 设备状态 + 内存页
-    SnapshotFiles --> Loading: 新进程 PUT /snapshot/load<br/>File（MAP_PRIVATE）或 Uffd（userfaultfd）
-    Loading --> Paused2: 状态装入，保持 Paused
-    Paused2 --> Running2: PATCH /vm Resumed<br/>缺页按需调入
-    Running --> SnapshotFiles: 会话闲置时反向快照<br/>（Scale-to-Zero）
-```
+<Fig name="ch09-microvm-firecracker-kata-02-daeae8f4be98" />
 
 ### 9.4.4 一个快照、N 个克隆：fork 语义与三个陷阱
 

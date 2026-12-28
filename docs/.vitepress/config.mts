@@ -1,11 +1,10 @@
 import { defineConfig } from 'vitepress'
-import { withMermaid } from 'vitepress-plugin-mermaid'
+
 
 // 自动兼容环境变量，本地与 GitHub Actions 均可无痛切换
 const BASE_PATH = process.env.DOCS_BASE || '/sandbox-systems-book/'
 
-export default withMermaid(
-  defineConfig({
+export default defineConfig({
     base: BASE_PATH,
     lang: 'zh-CN',
     title: '沙箱系统设计与实现',
@@ -37,12 +36,6 @@ export default withMermaid(
         light: 'github-light',
         dark: 'github-dark',
       },
-    },
-
-    mermaid: {
-      theme: 'neutral',
-      fontFamily: '"Noto Sans SC", -apple-system, BlinkMacSystemFont, sans-serif',
-      flowchart: { curve: 'basis', padding: 14 },
     },
 
     themeConfig: {
@@ -173,5 +166,4 @@ export default withMermaid(
         },
       ],
     },
-  })
-)
+})

@@ -37,7 +37,7 @@ LANG_FALLBACK = {
 }
 
 
-def transform_markdown(text: str) -> str:
+def transform_markdown(text: str, stem: str = "") -> str:
     # 1. 转换 > [!CVE] 为 VitePress 自定义 danger 盒
     def _cve_repl(m):
         title = (m.group(1) or "安全漏洞复盘").strip()
@@ -67,6 +67,19 @@ def transform_markdown(text: str) -> str:
             inside_fence = not inside_fence
         out.append(line)
     text = "".join(out)
+
+    # 4. mermaid 围栏 → <Fig> 组件（手绘 drawio 渲染出的静态 SVG，运行时内联注入）
+    import hashlib
+    counter = {"i": 0}
+
+    def _fig_repl(m):
+        src = m.group(1).strip()
+        h = hashlib.sha256(src.encode()).hexdigest()[:12]
+        name = f"{stem}-{counter['i']:02d}-{h}"
+        counter["i"] += 1
+        return f'<Fig name="{name}" />'
+
+    text = re.sub(r"```mermaid\n(.*?)```", _fig_repl, text, flags=re.DOTALL)
     return text
 
 
@@ -75,7 +88,7 @@ def main():
     DST_APPENDIX.mkdir(parents=True, exist_ok=True)
 
     for md in sorted(SRC_DIR.glob("*.md")):
-        content = transform_markdown(md.read_text(encoding="utf-8"))
+        content = transform_markdown(md.read_text(encoding="utf-8"), stem=md.stem)
         if md.name == "00-preface.md":
             target = ROOT / "docs" / "preface.md"
         elif md.name.startswith("appendix-"):

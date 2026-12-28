@@ -110,31 +110,11 @@ veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可�
 
 先给铁律：**策略执行点必须在沙箱网络命名空间之外**。沙箱内的 iptables/nftables 需要 `NET_ADMIN` 才改得动，而一旦代码逃逸或拿到该能力，墙内之墙形同虚设——这与第 18 章"监控探针不能放在沙箱内部"是同一个论证。可用的挂载点从早到晚排成一列：
 
-```mermaid
-flowchart TD
-  ETH0["eth0<br/>（沙箱 ns<br/>内端）"]
-  subgraph HOST["宿主机网络<br/>命名空间"]
-    ETH0 ---|"内核内直接入队<br/>不经任何'线'"| VE["veth 主机端"]
-    VE --> BR["Linux Bridge<br/>/ OVS"]
-    BR --> NF["nftables /<br/>iptables<br/>默认拒绝 +<br/>端口白名单"]
-    VE -.->|"XDP：最早点<br/>仅能丢弃"| X["XDP_DROP<br/>DDoS/恶意 IP"]
-    VE -->|"TC clsact<br/>eBPF + L3/L4"| TC["tc eBPF<br/>Cilium bpf_lxc"]
-  end
-```
+<Fig name="ch15-network-egress-zero-trust-00-13b4385b01e0" />
 
 （接上图）报文进入 Host 命名空间并经 veth 与网桥后，由 nftables 默认拒绝策略决定放行到 DNS 解析器、出口代理，或直接丢弃。
 
-```mermaid
-flowchart TD
-  subgraph HOST["宿主机网络<br/>命名空间"]
-    NF["nftables /<br/>iptables<br/>默认拒绝 +<br/>端口白名单"]
-    NF -->|"仅放行 :53"| DNS["DNS 白名单<br/>解析器"]
-    NF -->|"仅放行 8080/443"| PX["出口代理<br/>/ MITM"]
-    NF -->|其余 DROP<br/>含<br/>169.254.169.254| KILL["丢弃"]
-    PX --> WAN["外部 API"]
-    DNS --> WAN
-  end
-```
+<Fig name="ch15-network-egress-zero-trust-01-91ca5aba7a9f" />
 
 - **XDP** 在驱动的 NAPI 轮询点运行，早于 `sk_buff` 分配：`XDP_DROP` 连 skb 都不创建，是小包洪泛场景的天花板，适合"已知恶意源/目的的直接早丢"。但 XDP 只存在于**入方向**，拿不到完整连接跟踪，也做不了 NAT——**出站策略不能靠 XDP**。
 - **TC eBPF**：在 veth 两端挂 `clsact` qdisc，入/出方向都能执行 BPF 程序（`tc filter add dev veth0 egress bpf da obj policy.o sec to_network`），可读连接跟踪、可改包头、可 `bpf_redirect` 直接转发。Cilium 的数据面正是 tc：`bpf_lxc.o` 挂在每个 Pod 的 veth 上，把标签（label）编译成数字身份，用 BPF map 做 O(1) 的策略查找与有状态放行——相比 iptables 随规则数线性扫描，万级规则也不退化。这就是"沙箱出站白名单"在 Kubernetes 里的正统形态（NetworkPolicy 的 L3/L4 由 tc eBPF 执行）。
@@ -250,24 +230,7 @@ run_sandbox(task_script, env={
 
 正确架构把两件事彻底拆开：**沙箱携带"身份的引用"，代理携带"权限的本体"**。流程如下：
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant C as 沙箱内代码
-    participant D as DNS 白名单解析器
-    participant P as 出口代理（沙箱外，独立身份）
-    participant V as 密钥库 / STS
-    participant A as api.openai.com
-    C->>D: 解析 api.openai.com
-    D-->>C: 合成/真实 IP（非白名单域名 → NXDOMAIN）
-    C->>P: HTTPS 请求（透明劫持，绕不过）<br/>Authorization: Bearer sk-placeholder-xxx
-    P->>P: 校验：SNI==Host ∈ 白名单？<br/>路径 ∈ {/v1/chat/completions}？<br/>沙箱身份与用途匹配？
-    P->>V: 按"该沙箱 + 该用途"申请短期令牌
-    V-->>P: 真密钥/STS 令牌（TTL 分钟级，带配额）
-    P->>A: 替换 Authorization 头后转发
-    A-->>P: 模型响应
-    P-->>C: 响应原样返回<br/>（沙箱内任何代码从未见过真密钥）
-```
+<Fig name="ch15-network-egress-zero-trust-02-c9d54c9fe379" />
 
 要点逐条对应：
 

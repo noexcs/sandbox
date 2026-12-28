@@ -69,27 +69,7 @@ deno run --allow-read --deny-read=/etc/shadow tool.ts
 
 机制上，权限检查**不在 JS 层**：`Deno.readFile` 这类调用跨 JS/Rust 边界进入嵌入层的 op，嵌入层先对照权限描述符（permission descriptor，形如 `{ name: "read", path: "/etc/hosts" }`）裁决，才执行真正的系统调用——JS 侧没有任何 `process`/`require` 可以「自己去检查」，自然也无从伪造。演进轨迹是清晰的权限范式转移（第 1 章主线二）：1.x 靠 CLI 显式 flag、粗粒度到细粒度参数；2.x 把 `Deno.permissions` 程序化 API（`query`/`request`/`revoke`/`check`）转正，权限描述符成为运行期可查询、可主动放弃的一等对象——库可以「自报所需、按需索要」，这正是 POLA 与防困惑的代理人（Confused Deputy）的实现形状。但要看清这层权限挡的是**越权意图**，挡不住**内核漏洞与进程内内存破坏**：Deno 进程仍运行在宿主机上，生产环境托管不可信代码，外层仍要 namespace/seccomp 或 gVisor 包一层（第 4、7 章）。
 
-```mermaid
-flowchart TB
-    subgraph HOST["宿主机<br/>（第 3/4 章<br/>原语兜底）"]
-        subgraph SANDBOX["运行时沙箱进程<br/>（启动后、加载<br/>isolate 前<br/>lockdown）"]
-            direction LR
-            L2["namespaces +<br/>seccomp(2)<br/>空 fs · 无网络<br/>仅 UNIX 套接字"]
-            I1["隔离堆 #1<br/>（租户 A）<br/>env.bindings<br/>= 能力句柄"]
-            I2["隔离堆 #2<br/>（租户 B）"]
-            I3["隔离堆 #3<br/>（可疑租户→<br/>可被动态迁出）"]
-            L2 --- I1
-            L2 --- I2
-            L2 --- I3
-        end
-        SUP["supervisor<br/>按密钥供码 ·<br/>永不见<br/>TLS 私钥"]
-        EGP["出站代理<br/>默认拒绝 ·<br/>防 SSRF"]
-        INP["入站代理<br/>TLS 终结 ·<br/>路由分派"]
-        SANDBOX -- "Cap'n Proto<br/>RPC<br/>（能力对象）" --> SUP
-        SANDBOX -- "HTTP/1.1<br/>over UDS" --> EGP
-        INP -- "事件投递" --> SANDBOX
-    end
-```
+<Fig name="ch12-v8-isolates-edge-sandbox-00-a1797e969d16" />
 
 一句话总结分层：**isolate 管「看不见」，权限与 bindings 管「做不到」，namespace/seccomp 管「做不到还硬做时死得难看」。**
 
@@ -114,19 +94,7 @@ Workers 的策略值得逐层抄下来，它是「级联减速（cascading slow-
 - **第 2 层：远程计时 + 检测 + 动态进程隔离（DyPris）。** 本机没表，客户端还能掐响应时间，用统计放大噪声——慢，但理论上没死。于是当攻击被迫以小时、天为单位蠕动时，它反而暴露在行为特征里：Spectre 载荷会制造异常高的分支预测失败率，这类特征能被 CPU 性能计数器以极低成本采到。Workers 与 Spectre 联合发现者所在的 TU Graz 合作上线了动态进程隔离：性能计数器发现「长得像攻击」的 Worker（顺带也包括一切高 CPU 事件的重租户，隔离它们的边际成本本来就低），把它的 isolate 搬进专属进程——从此刻起，OS 级的 Spectre 缓解重新对它生效。误报无害：正常应用只是多付一点进程开销。
 - **第 3 层：天级重排。** 每日重启整个运行时，让堆上所有对象——包括任何值得偷的密钥的位置——重新洗牌；周期性跨机器、跨 cordon 重排租户，把「与高价值邻居同住」的时间窗切成片段。攻击慢到以天计之后，这些廉价的日常动作本身就成了防御。
 
-```mermaid
-sequenceDiagram
-    participant A as 恶意租户 isolate
-    participant R as 运行时（同进程）
-    participant O as 观测/调度层
-    A->>A: 投机读取邻居内存, 缓存留痕
-    A->>A: 本机掐表计时 → Date.now() 冻结在 I/O 时刻, 无单调时钟, 无线程
-    A->>R: （退而求其次）请求出站, 试图从响应延迟提取比特
-    O->>O: 远程计时统计放大: 每比特需海量次试验, 攻击拖入小时级
-    O->>O: 性能计数器异常（分支预测失败率）→ 命中 DyPrIs 规则
-    O->>R: 该 isolate 迁出共享进程 → 专属进程 + 进程级沙箱
-    O->>O: 天级: 运行时重启/跨机重排, 密钥位置洗牌
-```
+<Fig name="ch12-v8-isolates-edge-sandbox-01-cc682bf714d6" />
 
 2021 年 Cloudflare 依据对远程计时攻击的评估把 DyPrIs 推上生产；2026 年学术界提出「远程计时即服务」（Remote-Timer-as-a-Service，arXiv:2608.17043）重新测量了攻击者可借助第三方服务降低远程计时噪声的程度，Cloudflare 随即发布复盘文章检视现有防线的成色——攻防两边都在更新，没有「已修复」。对照第 11 章的浏览器：Chrome 无法没收高精度时钟（Web 兼容性包袱），只能走站点隔离 + 计时量化（clamp 到百微秒级）+ 引擎内屏障的另一条路；Workers 能把计时器从 API 面上整个拿掉，因为它是绿地平台。**能定义 API 面，就是进程内沙箱最大的结构性红利。**
 

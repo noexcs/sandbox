@@ -199,43 +199,11 @@ sudo auditctl -b 8192        # backlog 上限；打满时内核在 dmesg 里丢�
 - 数据面说没有出站，代理日志却有 2 MB 上传：存在网络路径旁路（额外网络命名空间，或走了 `vsock`）。
 - 差异里有 3 个文件被改，控制面没有任何写类工具调用：工具白名单形同虚设。
 
-```mermaid
-flowchart TD
-  subgraph G["沙箱内部<br/>（不可信域）"]
-    P["沙箱进程 /<br/>工具执行体"]
-    IN["沙箱内探针<br/>LD_PRELOAD /<br/>Sidecar"]
-  end
-  subgraph H["宿主机<br/>+ 控制面<br/>（信任域）"]
-    K["内核 eBPF/LSM<br/>fork/exec/<br/>open/connect"]
-    PR["出站代理日志<br/>SNI/URL/字节数<br/>拒绝原因"]
-    CT["控制面 API<br/>日志<br/>sandbox.start<br/>exec/工具调用"]
-    CO["采集器：<br/>赋时戳/脱敏<br/>编号 seq"]
-  end
-  P -->|"自报事件<br/>可省略可伪造"| IN
-  IN -.->|"仅作提示<br/>不入证据链"| CO
-  P ==>|"特权边界<br/>沙箱无权卸载"| K
-  P ==>|"网络路径<br/>在沙箱之外"| PR
-  CT --> CO
-  K --> CO
-  PR --> CO
-```
+<Fig name="ch18-observability-audit-proof-00-3253cf2e30ee" />
 
 （接上图）采集器汇合三类事件后，一边写入哈希链，一边送入规则引擎驱动熔断与销毁。
 
-```mermaid
-flowchart TD
-  subgraph G["沙箱内部<br/>（不可信域）"]
-    P["沙箱进程 /<br/>工具执行体"]
-  end
-  subgraph H["宿主机<br/>+ 控制面<br/>（信任域）"]
-    CO["采集器：<br/>赋时戳/脱敏<br/>编号 seq"]
-    DE["规则引擎<br/>+ 熔断状态机"]
-    CH["哈希链<br/>+ Merkle 封印"]
-  end
-  CO --> DE
-  CO --> CH
-  DE -->|"限速 ·<br/>冻结 ·<br/>销毁"| P
-```
+<Fig name="ch18-observability-audit-proof-01-cce94fabdc85" />
 
 ### 18.1.5 时钟与顺序：谁的时间戳才算数
 
@@ -317,26 +285,11 @@ Agent 与传统恶意软件的区别：它不是来攻击你的，它是**在合
 
 ### 18.2.3 响应分级与熔断状态机
 
-```mermaid
-stateDiagram-v2
-  [*] --> Running: 启动时写入 cgroup id 与 image/policy digest
-  Running --> Running: L0 记录 / L1 告警，任务不中断
-  Running --> Throttled: 偏离基线一个数量级
-  Throttled --> Running: 指标回落并度过冷却窗
-  Throttled --> Frozen: 高置信规则命中，累计分越限
-  Running --> Frozen: 最高置信规则命中，IMDS / 提权 / 敏感读加外联
-```
+<Fig name="ch18-observability-audit-proof-02-e87167cb9d82" />
 
 （接上图）进入冻结态后，人工误报判定可解冻续跑，否则转入取证或按超时默认降级销毁。
 
-```mermaid
-stateDiagram-v2
-  Frozen --> Running: 人工判定误报，解冻续跑
-  Frozen --> Forensics: 采集现场，进程树 / 内存 / fd 表 / 上层目录
-  Frozen --> Destroyed: 裁决超时，默认 15 分钟自动降级
-  Forensics --> Destroyed: 证据入链并封印
-  Destroyed --> [*]: 回收可写上层，收据签发
-```
+<Fig name="ch18-observability-audit-proof-03-1507e304394f" />
 
 分级动作与实现：
 
@@ -479,22 +432,7 @@ hash[n] = SHA256( bytes(hash[n-1]) || canonical_json(event[n]) )
 
 字段各自回答一个不可回避的问题：`image_digest`/`kernel`/`runtime`——跑的是什么、在哪跑；`policy_digest`——当时允许什么（防止事后主张"策略其实是那样"）；`audit_chain_head` + `audit_chain_len`——过程记录是否完整（`collector_drops` 让"没有告警"有量化含义）；`output_digests`——产出了什么；`attestation_ref`——谁担保，`nonce` 防止重放旧证明。结构与 in-toto/SLSA 的 provenance 同构：主体 + 断言 + 签名封装。
 
-```mermaid
-sequenceDiagram
-  participant C as 采集器（宿主机）
-  participant L as 哈希链存储（仅追加）
-  participant M as 封印服务（Merkle 树）
-  participant T as 透明日志 / TEE 签名
-  participant V as 验证方
-  C->>L: append(event, collector_ts, seq)，hash = H(prev ‖ event)
-  C->>M: 每 N 条提交当前链头
-  M->>T: 提交树根 + image/policy digest + nonce
-  T-->>M: 签名树头 + 包含证明
-  M->>V: 执行收据（含 output_digests 与 attestation_ref）
-  V->>T: 用 nonce 重新请求证明，校验签名与度量值
-  V->>L: 请求目标记录的包含证明，逐条重算摘要
-  V->>V: 比对输出摘要 → 通过则接受该次执行的事实陈述
-```
+<Fig name="ch18-observability-audit-proof-04-252d891ec632" />
 
 也必须写清收据**不能**证明什么：不证明行为语义正确（公式写错，收据照样成立）；不证明模型没被注入操纵（它只证明工具执行看到的内容）；当签名密钥与日志存储同机同权限时，它甚至不证明日志未被篡改——这正是下一节案例的落点。
 

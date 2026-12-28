@@ -126,32 +126,7 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 - **拼接信任链**：驱动把 GPU 度量报告的哈希 extend 进 TD 的 RTMR（TDX 平台）或绑定进 SNP 报告的 `REPORT_DATA`，于是**一份 CPU 侧的签名报告同时代言了 GPU**：验证方看到的不只是固件与内核度量匹配，还包括那张卡的度量匹配且通过了 SPDM 认证。
 - **验证方补一手**：GPU 报告的参考度量（golden measurements）来自 NVIDIA 的 **RIM（Reference Integrity Manifest）服务**，证书链与吊销状态交给 NRAS（NVIDIA Remote Attestation Service）或本地 Verifier 库。注意「RIM」在 Arm（Realm Initial Measurement）与 NVIDIA（Reference Integrity Manifest）两处含义完全不同，读文档容易踩。
 
-```mermaid
-flowchart TD
-    subgraph CVM["客户机私有内存<br/>（TEE 边界内）"]
-        K["模型权重<br/>（明文）"]
-        DRV["GPU 驱动<br/>+ SPDM<br/>会话密钥"]
-        RTMR["RTMR /<br/>度量寄存器"]
-    end
-    subgraph SHARED["宿主机可见<br/>共享内存"]
-        BB["加密跳板缓冲区<br/>密文 +<br/>virtqueue 环"]
-    end
-    subgraph GPU["H100（GPU<br/>安全边界内）"]
-        SEC["GPU 安全逻辑<br/>度量 +<br/>设备证书"]
-        VRAM["HBM 显存<br/>（明文）"]
-    end
-    HOST["宿主机 root /<br/>VMM<br/>（假定攻击者）"]
-    VER["验证方 +<br/>策略引擎<br/>RIM/证书链/TCB"]
-
-    K -->|驱动加密后再<br/>出边界| BB
-    BB -->|DMA+PCIeIDE| SEC
-    SEC -->|「入卡解密」| VRAM
-    DRV -.->|SPDM双向认证| SEC
-    SEC -.->|设备度量报告| RTMR
-    RTMR -.->|签名报告+证据| VER
-    VER -.->|验证通过才释<br/>放密钥| DRV
-    HOST -.->|「看得见密文/DMA<br/>看不到明文权重」| BB
-```
+<Fig name="ch10-tee-confidential-computing-00-02ffb3ebbc80" />
 
 必须同时记住这套方案的**坦承边界**：显存自身不加密（封装内探针不在范围内）；多卡 NVLink 域内是明文，机密域等于一个 NVLink 分区；宿主机始终看得见传输的**大小与时序**（元数据侧信道）。NVIDIA 官方博客在并发 1–16 的推理测试里报告 CC-on 保留了 CC-off 输出吞吐的 96.1–98.2%——数字真实，但条件是「大 batch、计算密集」；换成交互式低并发、频繁小对象 H2D/D2H 的 Agent 负载，第三方复现的开销能到两位数百分比。选型时不要抄百分比，要抄它的条件。
 
@@ -192,30 +167,7 @@ flowchart TD
 2. **度量等于参考值（reference value）**：报告度量与「你本来打算部署的那个镜像」的度量逐字段相等。参考值要么自己离线算（10.4 节 Lab 干的就是这件事），要么从**透明日志（Rekor 一类的 append-only 日志）**取构建期写入的值——后者公开可审计，避免「换镜像的同时换了参考值」。
 3. **策略达标**：TCB 版本不低于要求（微码/模块打过补丁没有）、属性位正确（比如有没有被允许调试）、报告新鲜（`REPORT_DATA`/nonce 绑定本次会话，防重放）、且**GPU 证据在同一份 token 的声明里**。策略引擎按 RATS（Remote ATtestation procedureS）模型输出**结果 token**（CoCo 里是可承载业务声明的 EAR token，规则用 Rego 写）。
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant OP as 部署方 / 镜像构建
-    participant TL as 透明日志（Rekor）
-    participant CL as 客户机内证明方（attester: AA）
-    participant HW as CPU TEE / GPU
-    participant KBS as Key Broker Service + 策略引擎（Rego）
-    participant REG as 镜像仓库
-
-    OP->>TL: 构建时写入参考度量（镜像/固件/cmdline）
-    CL->>HW: 索取报告，runtime data 绑定 nonce
-    HW->>HW: 固件/模块用片内私钥签名<br/>（SEV 报告 / TD Quote / CCA token）
-    Note over HW: GPU 场景：GPU 度量已 extend 进 RTMR
-    HW-->>CL: 签名证据（evidence）+ 证书链
-    CL->>CL: 把镜像度量 extend 进运行期度量槽
-    CL->>KBS: POST /kbs/v0/auth（nonce）→ /kbs/v0/attest（evidence + runtime data）
-    KBS->>TL: 拉取参考值
-    KBS->>KBS: ①验签与证书链 ②度量比对 ③TCB/新鲜性/策略（Rego）
-    KBS-->>CL: 通过 → 签发 EAR token；不通过 → 拒绝（默认拒绝）
-    CL->>REG: 凭 token 换取仓库凭据 / 拉取并解密镜像层
-    REG-->>CL: 密文镜像（宿主机全程只见密文）
-    CL->>CL: 客户机内解密、验签（cosign），交付给 kata-agent
-```
+<Fig name="ch10-tee-confidential-computing-01-203680b0cf70" />
 
 注意第 13–15 步的顺序：**先证明，再给凭据**。这与第 15 章的占位符令牌是同一范式——把「长期有效的秘密」换成「一次一验后按需下发的小秘密」，正是主线二（环境权限 → 最小授权）在机密计算里的落点。宿主机全程只搬运密文与证据：既读不到密钥，也无法伪造证据（伪造需要片内私钥）。
 

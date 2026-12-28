@@ -86,35 +86,7 @@ struct seccomp_data {
 
 整条链路画出来是这样（拦截发生在系统调用分派之前，所以被 `ERRNO`/`KILL` 的调用连内核实现函数都不会碰到）：
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant U as 沙箱线程（用户态）
-    participant E as 系统调用入口 do_syscall_64
-    participant S as seccomp 层 __secure_computing
-    participant F as cBPF 过滤器链
-    participant K as 系统调用本体
-    participant M as 监控进程 listener fd
-    U->>E: syscall 指令（rax=调用号，rdi..r9=参数）
-    E->>E: 检查线程标志 TIF_SECCOMP
-    E->>S: 命中，构造 seccomp_data{nr, arch, ip, args[6]}
-    S->>F: 送入最新过滤器（新装先跑）
-    F-->>S: 返回 SECCOMP_RET_*（非 ALLOW 即终止链）
-    alt ALLOW / LOG
-        S->>K: 进入系统调用实现
-        K-->>U: 返回真实结果
-    else ERRNO
-        S-->>U: 直接返回 -errno，内核本体未执行
-    else TRAP
-        S-->>U: 投递 SIGSYS，由用户态信号处理器代做
-    else KILL_PROCESS
-        S-->>U: SIGKILL，进程不存在于下一微秒
-    else USER_NOTIF
-        S->>M: 线程挂起，通知经 listener fd 排队
-        M->>S: SECCOMP_IOCTL_NOTIF_SEND 应答
-        S-->>U: 按应答返回 val/errno
-    end
-```
+<Fig name="ch04-seccomp-landlock-lsm-00-b6d2de7d085a" />
 
 下面是一段完整可运行的加载程序，覆盖本节的三个教学点：`seccomp(2)` 新路径、`seccomp_data` 的绝对读取、以及作为第一优先级的架构检查。
 
@@ -430,17 +402,7 @@ int main(void)
 
 两层各守一道门，合起来才完整：
 
-```mermaid
-flowchart TD
-    A["沙箱进程<br/>发起 syscall"] --> B{"seccomp拦截点<br/>（系统调用入<br/>口）<br/>可见：<br/>nr/arch/args<br/>原始寄存器"}
-    B -->|"ERRNO / KILL"| X["调用未进内核：<br/>-EPERM 或<br/>进程终止"]
-    B -->|"USER_NOTIF"| M["用户态监控进程<br/>（须防 TOCTOU<br/>检查即代办 +<br/>fd 注入）"]
-    B -->|"ALLOW / LOG"| C["进入系统调用<br/>实现路径"]
-    C --> D{"LSM 钩子<br/>（语义决策点<br/>）<br/>Landlock检查<br/>：<br/>解析后的inode<br/>/本地端口<br/>AppArmor/<br/>SELinux/KRSI<br/>检查：<br/>标签与系统策<br/>略"}
-    D -->|"拒绝"| Y["-EACCES/-EPERM<br/>io_uring 折叠<br/>openat/connect<br/>同走此门"]
-    D -->|"允许"| E["VFS /<br/>网络栈 / 驱动<br/>真实资源访问"]
-    M -.->|pidfd_getfd/<br/>NOTIF_ADDFD<br/>注入能力句柄<br/>（fd）| A
-```
+<Fig name="ch04-seccomp-landlock-lsm-01-a61bf0b7c0df" />
 
 | 维度 | seccomp-bpf | Landlock |
 | --- | --- | --- |

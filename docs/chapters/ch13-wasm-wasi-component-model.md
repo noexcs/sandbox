@@ -37,18 +37,7 @@ Wasm 的安全保证不是「我们加了很多检查」，而是**指令集设�
 
 关键收益有两层。**安全层**：即便某条访存指令在某个优化路径上省略了显式边界检查（Wasmtime 的边界检查消除优化确实会在能证明安全时省略），越界访问也只是落进护栏页触发 trap，不存在「写穿到相邻结构体 / 返回地址」这回事——这是纵深防御。**性能层**：把「越界了怎么办」这件事交给 MMU 和页表，热路径上的显式 `cmp/jae` 分支可以在可证明时省掉，访存开销接近原生。护栏页因此常被称作「零开销边界检查」——不是真的没成本，而是成本从「每条访存的分支」转移到了「实例创建时的一次地址空间布局 + trap 冷路径的信号处理」。
 
-```mermaid
-flowchart TD
-  subgraph RES["预留 4 GiB<br/>区间 (mmap<br/>PROT_NONE)"]
-    LM["线性内存<br/>实际长度<br/>mprotect RW<br/>按页增长"]
-    GP["护栏页<br/>(PROT_NONE)"]
-    LM --> GP
-  end
-  BASE["base +<br/>(u32 偏移)"] --> LM
-  BASE -. "越界偏移落进<br/>护栏页" .-> GP
-  GP -- "SIGSEGV" --> H["引擎信号处理器<br/>查 PC 范围表<br/>→ Wasm Trap"]
-  H --> SAFE["安全 unwinding<br/>回宿主机<br/>不触碰区间<br/>外内存"]
-```
+<Fig name="ch13-wasm-wasi-component-model-00-88bbd21938d9" />
 
 需要点破的失效模式：护栏页的成立依赖「偏移是 32 位、区间预留 ≥ 4 GiB」这一前提。Wasm 64 位内存提案（Memory64）下偏移可达 64 位，无法再靠一段预留兜底，编译器必须退回**逐次显式边界检查**——这条保证不是无条件免费，版本演进要盯住。
 
@@ -183,20 +172,7 @@ world sandbox-plugin {
 
 于是审计一个插件「到底能干什么」退化成了**读它的导入段**这种静态、可 diff、可进 CI 的动作——这是「可证明性」主线（第 1 章、第 18 章）在插件层的落地：不需要动态观察，二进制本身就自证了它的授权上界。
 
-```mermaid
-sequenceDiagram
-  participant Host as 宿主机编排器
-  participant ToolA as 工具组件A (web-search)
-  participant ToolB as 工具组件B (shell-exec)
-  Note over Host,ToolB: 部署期：读导入段 → 精确接线
-  Host->>ToolA: 接线 wasi:http/outgoing-handler(仅 https://api.search.com)
-  Host->>ToolA: 不接线 filesystem / sockets
-  Host->>ToolB: 接线 wasi:filesystem(只读, 预打开 /data)
-  Host->>ToolB: 不接线 http/outgoing-handler
-  Note over ToolA: A 能出站 HTTPS 但碰不到文件
-  Note over ToolB: B 能读 /data 但发不出任何网络请求
-  Note over Host: 即便 A 被提示注入劫持，<br/>它结构上就拿不到 shell 组件的文件/执行能力
-```
+<Fig name="ch13-wasm-wasi-component-model-01-5a708b1ea213" />
 
 ### 13.3.4 用组件封装 MCP 工具：在工具粒度终结困惑的代理人
 

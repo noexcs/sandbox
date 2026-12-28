@@ -178,32 +178,7 @@ $ ps -eo pid,ppid,args | grep -E 'containerd|sleep 3600'
 
 每个容器一个 shim，且 shim 的父进程是 PID 1（被 init 收养）。这是 shim-v2 模型的设计要点：**`dockerd`/`containerd` 重启不影响运行中的容器**——容器的 stdio FIFO、退出码收集、OOM 事件都由 shim 代管。同时 shim 是 `runc` 的父进程，而 `runc` 本身在 `create`/`start` 完成后就退出，不留驻。
 
-```mermaid
-sequenceDiagram
-    autonumber
-    participant CL as "客户端<br/>（dockerCLI/<br/>kubelet）"
-    participant CD as "dockerd/<br/>containerd"
-    participant SH as "containerd-<br/>shim-runc-v2"
-    participant RC as "runccreate/<br/>start"
-    participant IN as "runc init<br/>（未来的容器<br/>PID1）"
-    participant KE as "宿主机内核"
-    CL->>CD: CreateContainer(request)
-    CD->>SH: exec shim（bundle=config.json + rootfs），shim 被 PID 1 收养
-    SH->>RC: fork/exec runc create
-    RC->>KE: 创建容器 cgroup（v2 目录、写 limits）
-    RC->>IN: clone(2) 带 CLONE_NEW*（nsexec.c 的三段式 fork）
-    RC->>KE: 把 init 的 pid 写入 cgroup.procs
-    Note over RC,IN: 存在一个短窗口：init 已在新命名空间中执行，但尚未加入 cgroup
-    IN->>KE: pivot_root(2)、挂载 /proc、maskedPaths、readonlyPaths
-    IN->>KE: seccomp(2) 安装过滤器 → capset(2) → setresuid(2) → sethostname(2)
-    IN-->>RC: 通过 sync socket 报告「就绪」，阻塞等待
-    CL->>CD: StartContainer
-    CD->>SH: task start
-    SH->>RC: runc start
-    RC->>IN: 关闭 sync socket
-    IN->>KE: execve(2) 用户程序（容器 PID 1 诞生）
-    SH-->>CD: TaskCreate / TaskExit 事件、容器 stdio
-```
+<Fig name="ch06-oci-container-hardening-00-9c8247728094" />
 
 这条链路里有三个反复被安全评审忽略的细节。
 
@@ -574,24 +549,7 @@ podman run --rm \
 
 ### 机制：一个 fd 如何变成宿主机文件系统
 
-```mermaid
-flowchart TD
-    A["runc 泄漏<br/>宿主机<br/>/sys/fs/cgroup<br/>fd"] --> B["fd 随 fork<br/>进 init<br/>O_CLOEXEC<br/>不生效"]
-    B --> C["容器可解析<br/>/proc/self/<br/>fd/N<br/>magic link"]
-    C --> D1["攻击 1：<br/>cwd 设为<br/>/proc/self/<br/>fd/7"]
-    C --> D2["攻击 2：<br/>exec --cwd<br/>换成符号链接"]
-    C --> D3["攻击 3：args =<br/>/proc/self/<br/>fd/7/../../../<br/>bin/bash"]
-    D1 --> E["chdir 后<br/>cwd 落在<br/>宿主机 mount<br/>ns"]
-    D2 --> E
-    E --> F["宿主机<br/>文件系统可见<br/>→ 逃逸"]
-    D3 --> G["execve 宿主机<br/>二进制覆写<br/>/proc/pid/exe<br/>CVE-2019-5736"]
-    G --> F
-    F -.被拦截.-> X1["修复 1：<br/>chdir 后<br/>Getwd() 不返回<br/>ENOENT"]
-    F -.被拦截.-> X2["修复 2：<br/>execve 前<br/>UnsafeCloseFrom"]
-    F -.被拦截.-> X3["修复 3：补掉<br/>/sys/fs/cgroup<br/>泄漏"]
-    F -.被拦截.-> X4["修复 4：<br/>非 stdio fd<br/>统一 O_CLOEXEC"]
-    X1 ~~~ X2 ~~~ X3 ~~~ X4
-```
+<Fig name="ch06-oci-container-hardening-01-fc8daabe2085" />
 
 四个环节缺一不可：
 

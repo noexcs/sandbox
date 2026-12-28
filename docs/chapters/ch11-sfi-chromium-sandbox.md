@@ -74,44 +74,7 @@ MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键�
 
 ### 11.2.1 进程模型：一个 Broker，N 个 Target
 
-```mermaid
-flowchart TB
-  subgraph B["Browser 进程<br/>（Broker，<br/>特权）"]
-    POL["策略判定<br/>权限/同源/<br/>下载/路径"]
-    UI["窗口与标签页<br/>扩展宿主机"]
-    BRK["mojo Broker<br/>句柄与共享<br/>内存分发"]
-    POL ~~~ BRK ~~~ UI
-  end
-  subgraph Z["zygote<br/>（Linux）"]
-    ZY["预加载库快照<br/>fork 出 Target<br/>每进程省数 MB"]
-  end
-  subgraph R1["Renderer #1<br/>（site A）"]
-    V8A["V8 + Blink"]
-    SBX["Target 沙箱<br/>seccomp BPF /<br/>Seatbelt<br/>受限令牌"]
-    V8A ~~~ SBX
-  end
-  subgraph R2["Renderer #2<br/>（site B）"]
-    V8B["V8 + Blink"]
-  end
-  subgraph O["其它低特权<br/>Target"]
-    GPU["GPU 进程"]
-    NETS["Network<br/>Service"]
-    UTY["Utility：<br/>音频/解码/字体"]
-    GPU ~~~ NETS ~~~ UTY
-  end
-  KERNEL["操作系统内核"]
-  INTERNET["互联网"]
-  R1 <-->|"Mojo 消息"| B
-  R2 <-->|"Mojo 消息"| B
-  O <-->|"Mojo 消息"| B
-  Z -.->|"fork 后装过滤"| R1
-  Z -.->|"fork 后装过滤"| R2
-  POL -->|"仅转发白名单"| NETS
-  NETS --> INTERNET
-  SBX -->|"白名单内的调用"| KERNEL
-  R1 -.->|"白名单外 → TRAP"| KERNEL
-  R1 ~~~ R2 ~~~ O
-```
+<Fig name="ch11-sfi-chromium-sandbox-00-e322c44d87d0" />
 
 图 11-1 的组织方式就是沙箱设计文档（`sandbox/docs/design/sandbox.md`）反复强调的一句话：**特权不能全下放，也不能散在各处**——收敛成一个 Broker 进程，让它成为窗口系统、磁盘、网络与权限对话框的唯一入口；所有"要不要允许"的判断写在 Broker 侧，而不是让 Target 自己决定。这个位置也决定了它是攻击面最集中之处，因此后两小节（站点隔离与 Mojo 校验）都在做同一件事：**减少 Broker 必须自己判断的东西**。
 
@@ -168,14 +131,7 @@ interface URLLoaderFactory {
 
 **地址空间布局。** 64 位桌面上一次性预留 **1 TiB（`kSandboxSize = 2^40`）连续虚拟地址空间**，前后各 32 GiB 的 `PROT_NONE` 护栏页（Guard Page，把护栏页思想放大到地址空间尺度）；Android 因用户态只有 39 bit 地址空间而缩小规模。（不少二手资料写的"16 GiB 预留"是早期提案阶段的数字，以 `include/v8-internal.h` 里的常量为准。）
 
-```mermaid
-flowchart TD
-  G1["护栏区 32 GiB<br/>PROT_NONE<br/>未映射"] --> CAGE["指针压缩笼<br/>4 GiB<br/>Tagged 堆对象<br/>基址 r14 / x28"]
-  CAGE --> BS["backing store<br/>ArrayBuffer /<br/>ExternalString<br/>40 位沙箱指针"]
-  BS --> G2["护栏区 32 GiB<br/>PROT_NONE<br/>未映射"]
-  TPT["沙箱外<br/>TrustedCage<br/>TrustedSpace<br/>代码/字节码"]
-  CAGE -.->|只能存32bit句<br/>柄| TPT
-```
+<Fig name="ch11-sfi-chromium-sandbox-01-6e16aff7f66f" />
 
 图 11-2 里这道墙的安全性来自三条算术性质，而不是运行时分支：
 
@@ -213,33 +169,9 @@ flowchart TD
 
 生产隔离模式（图 11-3）就是把上面四条各自关掉。
 
-```mermaid
-flowchart TD
-  CTRL["Agent 控制端<br/>模型 +<br/>工具编排"]
-  subgraph VM["一次性 MicroVM<br/>/ 容器"]
-    CDP["CDP :9222<br/>仅沙箱内可达"]
-  end
-  CTRL -->|"认证反向通道<br/>令牌 + mTLS"| CDP
-```
+<Fig name="ch11-sfi-chromium-sandbox-02-8022d974e38b" />
 
-```mermaid
-flowchart TD
-  subgraph VM["一次性 MicroVM<br/>/ 容器"]
-    subgraph BR["Chromium<br/>（三道墙）"]
-      BB["Browser 进程<br/>（Broker）"]
-      RR["Renderer ×N<br/>seccomp BPF /<br/>Seatbelt"]
-    end
-    PX["出站代理<br/>域名 allowlist<br/>私网拒绝"]
-    TMP["一次性<br/>user-data-dir"]
-    BB --> RR
-    TMP -.-> BR
-    RR -->|"HTTP(S)"| PX
-  end
-  NET["公网"]
-  BAD["IMDS /<br/>内网服务"]
-  PX -->|"白名单内"| NET
-  PX -.->|"默认拒绝"| BAD
-```
+<Fig name="ch11-sfi-chromium-sandbox-03-9a5341fb8e47" />
 
 要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**（CI 里靠 `--no-sandbox` 拆内层是最常见的错误，11.4 实测它关掉了什么）；CDP 只绑 `127.0.0.1`、控制端同处沙箱内，绝不做 `-p 9222:9222` 之类端口转发；出站（Egress）默认拒绝 + 域名白名单，凭证由占位符令牌代填（第 15 章）；超时即销毁实例（第 18 章的熔断开关（Kill Switch））。
 

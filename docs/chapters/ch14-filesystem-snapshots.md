@@ -53,35 +53,11 @@ MicroVM 沙箱要在客户机（Guest）里读写宿主机（Host）准备的目
 
 **virtio-fs** 是为「本地 VM 共享目录」专门设计的：它把 FUSE 报文直接跑在 VirtIO 虚拟队列（virtqueue）上，跳过 TCP 与内核 FUSE 挂载点的多余拷贝，大幅削减每次请求的固定开销。更关键的是它有一个可选的 **直接访问（Direct Access, DAX）窗口**：一段宿主机 Host 与客户机共享的内存窗口（在 Guest 内暴露为 DAX 字符设备，形如 `/dev/dax0.0`，注意不是块设备 `/dev/vda`），Guest 内核可把文件页直接映射到进程地址空间、由 Guest 页表指向宿主机物理页，读密集文件（如只读 rootfs 里的动态库）几乎零 I/O 开销。FUSE 窗口负责所有元数据与写请求走 virtqueue，DAX 窗口负责热数据零拷贝映射——两个窗口配合是 virtio-fs 性能的核心。
 
-```mermaid
-flowchart TD
-  subgraph Guest["Guest 虚拟机"]
-    P["应用<br/>read()/write()"]
-    GK["Guest<br/>virtiofs 内核"]
-    PDAX["/dev/dax0.0<br/>DAX<br/>设备页映射"]
-  end
-  P --> GK
-  GK -.->|"热数据直接映射"| PDAX
-```
+<Fig name="ch14-filesystem-snapshots-00-cb0889a87083" />
 
 （接上图）Guest 侧的请求经 virtqueue 交给 Host 侧 VMM 后，走普通文件系统路径与 DAX 共享内存路径。
 
-```mermaid
-flowchart TD
-  subgraph Guest["Guest 虚拟机"]
-    GK["Guest<br/>virtiofs 内核"]
-    PDAX["/dev/dax0.0<br/>DAX<br/>设备页映射"]
-  end
-  subgraph Host["Host 宿主机"]
-    VMM["VMM<br/>(virtiofsd /<br/>DAX window)"]
-    HFUSE["宿主机 FUSE /<br/>底层文件系统"]
-    SHM["共享内存窗口<br/>(DAX)"]
-  end
-  GK -->|"FUSE 报文<br/>经 virtqueue"| VMM
-  VMM --> HFUSE
-  PDAX -.-> SHM
-  SHM -.-> HFUSE
-```
+<Fig name="ch14-filesystem-snapshots-01-5667c2c9240b" />
 
 **FUSE-in-FUSE 陷阱**。virtiofsd 本身常以 FUSE 服务端形式挂在宿主机上，而宿主机下层可能又是另一个 FUSE（比如把镜像挂成 FUSE）。FUSE 默认禁止一个 FUSE 挂载点作为另一个 FUSE 挂载的底层，会报「too many levels of symbolic links」或 `ELOOP`。工程上要么下层用非 FUSE 文件系统，要么显式开 `-o allow_other` 并把嵌套层对齐到不同挂载命名空间——但后者打开了新的权限面，见下。
 
@@ -129,20 +105,7 @@ PY
 
 containerd 把「怎么准备容器的根文件系统」抽象成一个接口叫 snapshotter，实现者提供 `Prepare`/`View`/`Mounts` 等方法，返回一组要挂到容器 rootfs 的 mount。**这个抽象正是按需加载能插进来的缝隙**：一个按需 snapshotter 的 `Mounts` 不返回 OverlayFS，而返回一个 FUSE 挂载点或 virtio-fs/EROFS 后端，指向「数据还在远端、按需拉取」的视图。你不需要改 containerd 一行代码，只在 `config.toml` 注册一个代理插件（proxy plugin）。
 
-```mermaid
-sequenceDiagram
-  participant CRI as containerd CRI
-  participant SS as stargz snapshotter
-  participant REG as Registry
-  participant K as 容器进程
-  CRI->>SS: Prepare() 立即返回挂载点（不等下载）
-  CRI->>K: 启动容器（rootfs 就绪）
-  K->>SS: open("/usr/bin/python")
-  SS->>REG: 只拉取该文件对应的 chunk
-  REG-->>SS: chunk 数据
-  SS-->>K: 返回内容（首字节延迟）
-  SS->>REG: 按 TOC 预取后续常访问文件（预热）
-```
+<Fig name="ch14-filesystem-snapshots-02-1736b3be7ab9" />
 
 **eStargz** 改的是镜像格式本身：标准 `tar.gz` 只能顺序流式解，无法随机访问单个文件。eStargz 在 gzipped tar 里内嵌一份 TOC（Table Of Contents）索引，记录每个文件内容在压缩流中的偏移，配合一个解压Seekable gzip（如 `stargz-snapshotter` 的 lazystargz）就能**按文件随机读**，实现懒拉取；TOC 的「fs-verity / 预取信息」还让它能在启动时预测性预热常用文件。它兼容 OCI 分发，可在 push 后由 `ctd-stargz-tool` 从既有镜像离线转换（配合优先级拉取 priority pulling，把高频文件的元数据排到镜像前部）。
 
@@ -188,17 +151,7 @@ ctr run --snapshotter stargz --rm \
 
 **fork 语义的关键性质是「写时共享」**：从同一检查点分叉出 100 个并行候选方案，物理磁盘上并没有 100 份数据——只有被各自写入的那部分才分裂。这就是为什么 `克隆成本 = O(元数据)` 而非 `O(数据量)`：Agent 可以廉价地「广撒网试多种改法」再挑最好的合并，这正是探索式编程（agentic tree search）对存储层的核心诉求。但写时共享不是免费的午餐：分叉越多、各自写入越散乱，共享块的引用计数管理越碎，dm-thin 的元数据压力和 ZFS 的碎片率都随分叉数上升。因此一棵检查点树需要**保留策略**：合并或淘汰的分支要真正销毁（dm-thin `delete`、`zfs destroy`、OverlayFS 删 tar），否则死节点仍钉住数据块，池子只增不减。树越深、被引用的历史越多，「回滚」越便宜而「回收」越贵，这是任何 CoW 系统的固有张力。
 
-```mermaid
-stateDiagram-v2
-  [*] --> CP0: 沙箱启动
-  CP0 --> CP1: 安装依赖
-  CP1 --> CP2: 改 parser.py
-  CP1 --> ALT: 从 CP1 分叉（fork）
-  CP2 --> CP3: 运行测试
-  CP3 --> CP1: 回滚（rollback 到 CP1）
-  ALT --> CP2b: 尝试另一改法
-  CP1 --> [*]: 检查点保留为不可变节点
-```
+<Fig name="ch14-filesystem-snapshots-03-1370899b2e43" />
 
 ### 14.3.2 配额与 I/O 干扰：让邻居互不打扰
 

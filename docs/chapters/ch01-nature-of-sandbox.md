@@ -88,18 +88,7 @@ Rice 定理（1953）：**任何关于程序所计算函数（而非程序文本
 
 ⑤ 不在「共享宿主机内核多少」这条轴上，而是换了一种边界构造方式：密度与启动最优，兼容性最差。
 
-```mermaid
-flowchart TD
-  A["① OS 进程原语<br/>namespaces +<br/>cgroups +<br/>seccomp + LSM"]
-  B["② 容器<br/>OCI 规范下的<br/>原语编排<br/>runc / crun"]
-  C["③ 用户态内核<br/>Sentry 重写<br/>语义<br/>gVisor"]
-  D["④ MicroVM<br/>硬件页表 + VMM<br/>Firecracker<br/>/ Kata"]
-  E["⑤ 语言运行时<br/>线性内存 +<br/>护栏页 / Wasm<br/>V8 Isolate"]
-  A --> B --> C --> D
-  D -->|换一种边界构<br/>造方式| E
-  X["沿主轴向右：<br/>共享内核递减<br/>逃逸利用↑<br/>开销↑ 兼容↓"]
-  E -.- X
-```
+<Fig name="ch01-nature-of-sandbox-00-4cb2d6c0d9d5" />
 
 ### 1.2.3 四维权衡模型
 
@@ -183,18 +172,7 @@ Linux 的现状是两者混合且混得别扭：UID/GID 是 ACL 式的；POSIX C
 
 证明（Proof, Provable Execution）回答另一类问题：事后能否令人信服地说出「刚才发生了什么、是谁决定的、这份陈述可信吗」。四个层次：**可记录**——存在来自沙箱外部的轨迹，即宿主机侧 eBPF/LSM 钩子看到的系统调用、出口代理看到的每条请求、控制面记录的每次工具调用（第 18 章主责）；**可回放**——同样输入能否确定性重现（Replay），Wasm 的 Fuel 与纪元中断（Epoch Interruption）、cgroup 配额、快照/恢复（Snapshot/Restore）都在把执行推向确定性（第 9、13 章）；**可验证**——轨迹能否在不信任被记录者的前提下由第三方校验，即哈希链（Hash Chain）、执行收据（Execution Receipt）（第 18 章）与远程证明（Remote Attestation）（第 10 章）；**可形式化**——边界性质本身能否被机器检验，即 seL4、CHERI 与形式化验证（Formal Verification）（第 21 章）。
 
-```mermaid
-flowchart TD
-  S["一次不可信<br/>代码执行"] --> C{"遏制：<br/>越出边界了吗"}
-  S --> P{"证明：<br/>过程可核验吗"}
-  C -->|"否"| C1["边界完好：<br/>TCB 未破"]
-  C -->|"是"| C2["沙箱逃逸：<br/>见第 20 章"]
-  P -->|"否"| P1["证据缺失：<br/>无法归因<br/>无法合规"]
-  P -->|"是"| P2["审计轨迹 +<br/>可回放<br/>执行收据"]
-  C1 --> G["可运营的多租户<br/>执行平台"]
-  P2 --> G
-  C2 ~~~ P1
-```
+<Fig name="ch01-nature-of-sandbox-01-ac25a17a8eb3" />
 
 ### 为什么强隔离仍不满足审计与归因
 
@@ -234,35 +212,7 @@ flowchart TD
 
 同一个 `POST /v1/run`，载荷是 1.0 节那段插件，预算 128 MiB、10 秒。把它分别投递到五层隔离，看每次系统调用「落在谁身上」：
 
-```mermaid
-flowchart TD
-  REQ["POST /v1/run<br/>untrusted.py<br/>拒绝出网 ·<br/>128 MiB"]
-  REQ --> L1
-  subgraph L1["① OS 原语：<br/>bwrap / nsjail"]
-    X1["execve 后<br/>seccomp 在<br/>宿主机 syscall<br/>入口求值"] --> X2["connect 不在<br/>白名单<br/>返回 EPERM"] --> X3["open 由宿主机<br/>执行；解析器<br/>与文件系统<br/>与宿主机同一份"]
-  end
-  subgraph L2["② 容器：<br/>OCI + runc"]
-    Y1["runc 用 clone3<br/>建立命名空间<br/>挂镜像并收窄<br/>能力"] --> Y2["connect 看 CNI<br/>与网络策略<br/>默认仍可达<br/>IMDS"] --> Y3["内核同一份<br/>逃逸只需一个<br/>syscall 漏洞"]
-  end
-  subgraph L3["③ 用户态内核<br/>gVisor runsc"]
-    Z1["Sentry 接管<br/>调用<br/>自实现 procfs<br/>与网络栈"] --> Z2["netstack 判定<br/>connect<br/>宿主机内核<br/>看不到 TCP"] --> Z3["仅少量真实 I/O<br/>落到 Gofer 与<br/>宿主机内核"]
-  end
-  subgraph L4["④ MicroVM：<br/>Firecracker"]
-    W1["Guest 内核<br/>connect<br/>写入 virtqueue"] --> W2["VMM 判定 MMIO<br/>与网络策略<br/>egress 由外部<br/>代理定"] --> W3["逃逸需先出<br/>Guest<br/>再出 VMM<br/>两段独立漏洞"]
-  end
-  subgraph L5["⑤ 语言运行时<br/>Wasmtime"]
-    V1["需预编为 wasm<br/>无法原样运行<br/>CPython"] --> V2["wasi:sockets<br/>未导入<br/>链接期即无出口"] --> V3["越界触发护栏页<br/>SIGSEGV<br/>只伤及自身<br/>线性内存"]
-  end
-  X3 --> OUT["同一份恶意行为<br/>在五层被拦在<br/>不同位置"]
-  Y3 --> OUT
-  Z3 --> OUT
-  W3 --> OUT
-  V3 --> OUT
-  X3 ~~~ Y1
-  Y3 ~~~ Z1
-  Z3 ~~~ W1
-  W3 ~~~ V1
-```
+<Fig name="ch01-nature-of-sandbox-02-4f84e5b19467" />
 
 四个要点：①② 的判定与负载执行发生在同一份内核代码里，判定者与被判定者距离最近，这就是它们边界弱的原因；③ 把自己插进中间，代价是兼容性；④ 把判定搬到硬件地址翻译之后，于是需要两段漏洞；⑤ 把拦截前移到链接期，最便宜的拒绝是不给它表达能力。
 
