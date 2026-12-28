@@ -1,0 +1,42 @@
+# 样张：五大家族鸟瞰（v2 铁律版式：down 竖排 / 短标签 / 3 色 / 660 版心）
+direction: down
+
+req: POST /v1/run\n（untrusted.py） {
+  shape: rectangle
+}
+
+upper: 系统调用与挂载判定 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  grid-columns: 3
+  fam1: ① OS 原语\nbwrap / nsjail
+  fam2: ② 容器\nOCI + runc
+  fam3: ③ 用户态内核\ngVisor
+}
+
+lower: 硬件与语言边界 {
+  style.stroke: "#2563EB"
+  style.stroke-dash: 4
+  style.stroke-width: 2
+  grid-columns: 2
+  fam4: ④ MicroVM\nFirecracker
+  fam5: ⑤ 语言运行时\nWasmtime
+}
+
+upper -> lower: { style.stroke-width: 0; style.stroke: transparent }
+
+evil: 同一份恶意行为\n在五层被拦在不同位置 {
+  style.stroke: "#DC2626"
+  style.stroke-width: 2
+  style.font-color: "#DC2626"
+}
+
+req -> upper.fam1
+req -> upper.fam3
+
+upper.fam1 -> evil
+upper.fam2 -> evil
+upper.fam3 -> evil
+lower.fam4 -> evil
+lower.fam5 -> evil

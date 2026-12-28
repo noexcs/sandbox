@@ -68,18 +68,48 @@ def transform_markdown(text: str, stem: str = "") -> str:
         out.append(line)
     text = "".join(out)
 
-    # 4. mermaid 围栏 → <Fig> 组件（手绘 drawio 渲染出的静态 SVG，运行时内联注入）
+    # 4. mermaid 围栏 → D2 双主题卡片（diagrams/d2 已绘制者），否则回退旧 <Fig>
     import hashlib
+    import os
+    base_url = os.environ.get("DOCS_BASE", "/").rstrip("/")
     counter = {"i": 0}
 
-    def _fig_repl(m):
-        src = m.group(1).strip()
+    def _name_for(src: str) -> str:
         h = hashlib.sha256(src.encode()).hexdigest()[:12]
         name = f"{stem}-{counter['i']:02d}-{h}"
         counter["i"] += 1
-        return f'<Fig name="{name}" />'
+        return name
 
-    text = re.sub(r"```mermaid\n(.*?)```", _fig_repl, text, flags=re.DOTALL)
+    def _emit(name: str, caption: str) -> str:
+        if (ROOT / "diagrams" / "d2" / f"{name}.d2").exists():
+            alt = caption or "架构示意图"
+            cap = f"\n  <figcaption>{caption}</figcaption>" if caption else ""
+            return (
+                f'\n<figure class="diagram-card">\n'
+                f'  <img class="light-only zoomable" src="{base_url}/diagrams/{name}.light.svg" alt="{alt}" loading="lazy" />\n'
+                f'  <img class="dark-only zoomable" src="{base_url}/diagrams/{name}.dark.svg" alt="{alt}" loading="lazy" />'
+                f"{cap}\n"
+                f"</figure>\n"
+            )
+        cap = f'\n\n<p class="diagram-caption">{caption}</p>' if caption else ""
+        return f'<Fig name="{name}" />{cap}'
+
+    def _card_repl(m):
+        return _emit(_name_for(m.group(1).strip()), m.group(2).strip())
+
+    text = re.sub(
+        r"```mermaid\n(.*?)```\n\n<p class=\"diagram-caption\">(.*?)</p>",
+        _card_repl,
+        text,
+        flags=re.DOTALL,
+    )
+
+    text = re.sub(
+        r"```mermaid\n(.*?)```",
+        lambda m: _emit(_name_for(m.group(1).strip()), ""),
+        text,
+        flags=re.DOTALL,
+    )
     return text
 
 

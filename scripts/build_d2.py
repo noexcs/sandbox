@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""
+v2 指南流水线：编译 diagrams/d2/*.d2 为亮(Theme 0)/暗(Theme 200)双主题静态 SVG。
+命名与 docs/public/figs 同源：<stem>-<idx>-<hash12>.{light,dark}.svg
+增量缓存：源文件 mtime 新于两产物才重编译。
+"""
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SRC_DIR = ROOT / "diagrams" / "d2"
+OUT_DIR = ROOT / "docs" / "public" / "diagrams"
+
+THEMES = [("0", "light"), ("200", "dark")]
+
+
+def compile_one(src: Path) -> bool:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    outs = [OUT_DIR / f"{src.stem}.{kind}.svg" for _, kind in THEMES]
+    if all(o.exists() and o.stat().st_mtime >= src.stat().st_mtime for o in outs):
+        return True
+    ok = True
+    for theme_id, out in zip([t for t, _ in THEMES], outs):
+        res = subprocess.run(
+            ["d2", "--layout=elk", f"--theme={theme_id}", "--pad=24", str(src), str(out)],
+            capture_output=True, text=True,
+        )
+        if res.returncode != 0:
+            print(f"[ERROR] {src.name} theme={theme_id}:\n{res.stderr}", file=sys.stderr)
+            ok = False
+    return ok
+
+
+def main() -> int:
+    files = sorted(SRC_DIR.glob("*.d2")) if SRC_DIR.exists() else []
+    if not files:
+        print("[WARN] diagrams/d2 为空")
+        return 0
+    failed = [f.name for f in files if not compile_one(f)]
+    print(f"[D2] 编译 {len(files)} 图，失败 {len(failed)}")
+    if failed:
+        print("\n".join(failed), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

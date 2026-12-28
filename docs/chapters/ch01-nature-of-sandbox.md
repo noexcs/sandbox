@@ -212,7 +212,12 @@ Linux 的现状是两者混合且混得别扭：UID/GID 是 ACL 式的；POSIX C
 
 同一个 `POST /v1/run`，载荷是 1.0 节那段插件，预算 128 MiB、10 秒。把它分别投递到五层隔离，看每次系统调用「落在谁身上」：
 
-<Fig name="ch01-nature-of-sandbox-02-4f84e5b19467" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-02-4f84e5b19467.light.svg" alt="架构示意图" loading="lazy" />
+  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-02-4f84e5b19467.dark.svg" alt="架构示意图" loading="lazy" />
+</figure>
+
 
 四个要点：①② 的判定与负载执行发生在同一份内核代码里，判定者与被判定者距离最近，这就是它们边界弱的原因；③ 把自己插进中间，代价是兼容性；④ 把判定搬到硬件地址翻译之后，于是需要两段漏洞；⑤ 把拦截前移到链接期，最便宜的拒绝是不给它表达能力。
 
