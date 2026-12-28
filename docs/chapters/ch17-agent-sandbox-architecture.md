@@ -98,8 +98,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.light.svg" alt="架构示意图" width="464" height="537" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.dark.svg" alt="架构示意图" width="464" height="537" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00.light.svg" alt="架构示意图" width="464" height="537" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00.dark.svg" alt="架构示意图" width="464" height="537" />
 </figure>
 
 
@@ -123,8 +123,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.light.svg" alt="架构示意图" width="268" height="604" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.dark.svg" alt="架构示意图" width="268" height="604" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01.light.svg" alt="架构示意图" width="268" height="604" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01.dark.svg" alt="架构示意图" width="268" height="604" />
 </figure>
 
 
@@ -132,14 +132,19 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.light.svg" alt="架构示意图" width="532" height="600" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.dark.svg" alt="架构示意图" width="532" height="600" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02.light.svg" alt="架构示意图" width="532" height="600" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02.dark.svg" alt="架构示意图" width="532" height="600" />
 </figure>
 
 
 （接上图）需要完整 Linux ABI 时，按租户敌意度选择容器、MicroVM 或 gVisor，并据此决定是否预留设备透传能力。
 
-<Fig name="ch17-agent-sandbox-architecture-03-bea754e016f9" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03.light.svg" alt="架构示意图" width="413" height="1206" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03.dark.svg" alt="架构示意图" width="413" height="1206" />
+</figure>
+
 
 两个易用错的出口。`Q0` 不是技术可行性问题，而是**复制环境的成本能否接受**：本地开发机上，工作区、工具链、真机模拟器都在宿主机，搬进 VM 的代价常超过隔离收益（17.5 展开）。`Q2 → ISO` 有隐含前提：同租户内隔离，V8 Isolate 扛不住「任意 JS + Spectre 类侧信道」的双重威胁（第 12 章）。
 
@@ -164,8 +169,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.light.svg" alt="架构示意图" width="292" height="523" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.dark.svg" alt="架构示意图" width="292" height="523" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04.light.svg" alt="架构示意图" width="292" height="523" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04.dark.svg" alt="架构示意图" width="292" height="523" />
 </figure>
 
 
@@ -173,8 +178,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.light.svg" alt="架构示意图" width="292" height="523" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.dark.svg" alt="架构示意图" width="292" height="523" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05.light.svg" alt="架构示意图" width="292" height="523" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05.dark.svg" alt="架构示意图" width="292" height="523" />
 </figure>
 
 
@@ -182,8 +187,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.light.svg" alt="架构示意图" width="417" height="341" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.dark.svg" alt="架构示意图" width="417" height="341" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06.light.svg" alt="架构示意图" width="417" height="341" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06.dark.svg" alt="架构示意图" width="417" height="341" />
 </figure>
 
 

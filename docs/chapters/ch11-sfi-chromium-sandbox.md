@@ -76,8 +76,8 @@ MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.light.svg" alt="架构示意图" width="501" height="906" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.dark.svg" alt="架构示意图" width="501" height="906" />
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00.light.svg" alt="架构示意图" width="501" height="906" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00.dark.svg" alt="架构示意图" width="501" height="906" />
 </figure>
 
 
@@ -136,7 +136,12 @@ interface URLLoaderFactory {
 
 **地址空间布局。** 64 位桌面上一次性预留 **1 TiB（`kSandboxSize = 2^40`）连续虚拟地址空间**，前后各 64 GiB 的 `PROT_NONE` 护栏区（Guard Region，把护栏页思想放大到地址空间尺度）。护栏大小随版本变过：2026-03 前为前后各 32 GiB，此后为吸收"沙箱内指针 + 最大有界长度"的最坏越界改为 `kSandboxGuardRegionSize = 32 GiB + (kMaxSafeBufferSizeForSandbox + 1) = 64 GiB`，x64 桌面默认还追加尾部护栏 224 GiB（`kAdditionalTrailingGuardRegionSize`，尾部合计 288 GiB）；Android、ARM64 ChromeOS 等用户态地址空间只有 39 bit 的平台不追加尾部护栏，改由 TypedArray 访问掩码兜底。（不少二手资料写的"16 GiB 预留"是早期提案阶段的数字，以 `include/v8-internal.h` 里的常量为准。图 11-2 中的"32 GiB"为该次扩容前的旧值。）
 
-<Fig name="ch11-sfi-chromium-sandbox-01-3895138a79df" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01.light.svg" alt="架构示意图" width="309" height="582" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01.dark.svg" alt="架构示意图" width="309" height="582" />
+</figure>
+
 
 图 11-2 里这道墙的安全性来自三条算术性质，而不是运行时分支：
 
@@ -176,15 +181,15 @@ interface URLLoaderFactory {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.light.svg" alt="架构示意图" width="279" height="431" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.dark.svg" alt="架构示意图" width="279" height="431" />
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02.light.svg" alt="架构示意图" width="279" height="431" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02.dark.svg" alt="架构示意图" width="279" height="431" />
 </figure>
 
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.light.svg" alt="架构示意图" width="673" height="745" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.dark.svg" alt="架构示意图" width="673" height="745" />
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03.light.svg" alt="架构示意图" width="673" height="745" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03.dark.svg" alt="架构示意图" width="673" height="745" />
 </figure>
 
 

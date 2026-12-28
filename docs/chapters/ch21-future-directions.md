@@ -18,8 +18,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-00-b509285c9ac0.light.svg" alt="架构示意图" width="526" height="652" />
-  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-00-b509285c9ac0.dark.svg" alt="架构示意图" width="526" height="652" />
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-00.light.svg" alt="架构示意图" width="526" height="652" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-00.dark.svg" alt="架构示意图" width="526" height="652" />
 </figure>
 
 
@@ -38,8 +38,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-01-c3281ddfad8e.light.svg" alt="架构示意图" width="203" height="313" />
-  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-01-c3281ddfad8e.dark.svg" alt="架构示意图" width="203" height="313" />
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-01.light.svg" alt="架构示意图" width="203" height="313" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-01.dark.svg" alt="架构示意图" width="203" height="313" />
 </figure>
 
 
@@ -47,8 +47,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-02-f56eb274ef0b.light.svg" alt="架构示意图" width="344" height="491" />
-  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-02-f56eb274ef0b.dark.svg" alt="架构示意图" width="344" height="491" />
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-02.light.svg" alt="架构示意图" width="344" height="491" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-02.dark.svg" alt="架构示意图" width="344" height="491" />
 </figure>
 
 
@@ -56,8 +56,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-03-41b1dba96993.light.svg" alt="架构示意图" width="245" height="436" />
-  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-03-41b1dba96993.dark.svg" alt="架构示意图" width="245" height="436" />
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-03.light.svg" alt="架构示意图" width="245" height="436" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-03.dark.svg" alt="架构示意图" width="245" height="436" />
 </figure>
 
 
@@ -119,8 +119,8 @@ CheriBSD 上的二进制有三种 ABI 档位，理解它们就理解了 CHERI �
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-04-e7f8e28c38f8.light.svg" alt="架构示意图" width="411" height="333" />
-  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-04-e7f8e28c38f8.dark.svg" alt="架构示意图" width="411" height="333" />
+  <img class="light-only zoomable" src="/diagrams/ch21-future-directions-04.light.svg" alt="架构示意图" width="411" height="333" />
+  <img class="dark-only zoomable" src="/diagrams/ch21-future-directions-04.dark.svg" alt="架构示意图" width="411" height="333" />
 </figure>
 
 

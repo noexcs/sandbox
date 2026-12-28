@@ -180,8 +180,8 @@ $ ps -eo pid,ppid,args | grep -E 'containerd|sleep 3600'
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch06-oci-container-hardening-00-9c8247728094.light.svg" alt="架构示意图" width="481" height="1017" />
-  <img class="dark-only zoomable" src="/diagrams/ch06-oci-container-hardening-00-9c8247728094.dark.svg" alt="架构示意图" width="481" height="1017" />
+  <img class="light-only zoomable" src="/diagrams/ch06-oci-container-hardening-00.light.svg" alt="架构示意图" width="481" height="1017" />
+  <img class="dark-only zoomable" src="/diagrams/ch06-oci-container-hardening-00.dark.svg" alt="架构示意图" width="481" height="1017" />
 </figure>
 
 
@@ -562,8 +562,8 @@ podman run --rm \
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch06-oci-container-hardening-01-fc8daabe2085.light.svg" alt="架构示意图" width="551" height="879" />
-  <img class="dark-only zoomable" src="/diagrams/ch06-oci-container-hardening-01-fc8daabe2085.dark.svg" alt="架构示意图" width="551" height="879" />
+  <img class="light-only zoomable" src="/diagrams/ch06-oci-container-hardening-01.light.svg" alt="架构示意图" width="551" height="879" />
+  <img class="dark-only zoomable" src="/diagrams/ch06-oci-container-hardening-01.dark.svg" alt="架构示意图" width="551" height="879" />
 </figure>
 
 

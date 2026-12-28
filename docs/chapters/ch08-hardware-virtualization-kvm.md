@@ -49,8 +49,8 @@ AMD-V 的对应物：VMCB + 两张拦截位图（MSRPM、IOPM）+ ASID（给 TLB
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-00-aaad63752e93.light.svg" alt="架构示意图" width="195" height="707" />
-  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-00-aaad63752e93.dark.svg" alt="架构示意图" width="195" height="707" />
+  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-00.light.svg" alt="架构示意图" width="195" height="707" />
+  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-00.dark.svg" alt="架构示意图" width="195" height="707" />
 </figure>
 
 
@@ -107,8 +107,8 @@ loop {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-01-2cdc37ef44ce.light.svg" alt="架构示意图" width="391" height="307" />
-  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-01-2cdc37ef44ce.dark.svg" alt="架构示意图" width="391" height="307" />
+  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-01.light.svg" alt="架构示意图" width="391" height="307" />
+  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-01.dark.svg" alt="架构示意图" width="391" height="307" />
 </figure>
 
 
@@ -142,8 +142,8 @@ QEMU 是 2003 年起历经二十余年、数百万行级别的 C 代码，支持
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-02-f1c0c74bac4e.light.svg" alt="架构示意图" width="667" height="623" />
-  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-02-f1c0c74bac4e.dark.svg" alt="架构示意图" width="667" height="623" />
+  <img class="light-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-02.light.svg" alt="架构示意图" width="667" height="623" />
+  <img class="dark-only zoomable" src="/diagrams/ch08-hardware-virtualization-kvm-02.dark.svg" alt="架构示意图" width="667" height="623" />
 </figure>
 
 

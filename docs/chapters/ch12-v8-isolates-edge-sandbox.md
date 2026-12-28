@@ -71,8 +71,8 @@ deno run --allow-read --deny-read=/etc/shadow tool.ts
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-00-a1797e969d16.light.svg" alt="架构示意图" width="550" height="1109" />
-  <img class="dark-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-00-a1797e969d16.dark.svg" alt="架构示意图" width="550" height="1109" />
+  <img class="light-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-00.light.svg" alt="架构示意图" width="550" height="1109" />
+  <img class="dark-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-00.dark.svg" alt="架构示意图" width="550" height="1109" />
 </figure>
 
 
@@ -101,8 +101,8 @@ Workers 的策略值得逐层抄下来，它是「级联减速（cascading slow-
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-01-cc682bf714d6.light.svg" alt="架构示意图" width="649" height="333" />
-  <img class="dark-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-01-cc682bf714d6.dark.svg" alt="架构示意图" width="649" height="333" />
+  <img class="light-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-01.light.svg" alt="架构示意图" width="649" height="333" />
+  <img class="dark-only zoomable" src="/diagrams/ch12-v8-isolates-edge-sandbox-01.dark.svg" alt="架构示意图" width="649" height="333" />
 </figure>
 
 

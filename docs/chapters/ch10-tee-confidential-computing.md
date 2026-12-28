@@ -128,8 +128,8 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch10-tee-confidential-computing-00-02ffb3ebbc80.light.svg" alt="架构示意图" width="486" height="1246" />
-  <img class="dark-only zoomable" src="/diagrams/ch10-tee-confidential-computing-00-02ffb3ebbc80.dark.svg" alt="架构示意图" width="486" height="1246" />
+  <img class="light-only zoomable" src="/diagrams/ch10-tee-confidential-computing-00.light.svg" alt="架构示意图" width="486" height="1246" />
+  <img class="dark-only zoomable" src="/diagrams/ch10-tee-confidential-computing-00.dark.svg" alt="架构示意图" width="486" height="1246" />
 </figure>
 
 
@@ -174,8 +174,8 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch10-tee-confidential-computing-01-203680b0cf70.light.svg" alt="架构示意图" width="548" height="653" />
-  <img class="dark-only zoomable" src="/diagrams/ch10-tee-confidential-computing-01-203680b0cf70.dark.svg" alt="架构示意图" width="548" height="653" />
+  <img class="light-only zoomable" src="/diagrams/ch10-tee-confidential-computing-01.light.svg" alt="架构示意图" width="548" height="653" />
+  <img class="dark-only zoomable" src="/diagrams/ch10-tee-confidential-computing-01.dark.svg" alt="架构示意图" width="548" height="653" />
 </figure>
 
 

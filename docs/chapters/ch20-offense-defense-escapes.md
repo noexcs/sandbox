@@ -26,8 +26,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-00-49e1790e9b05.light.svg" alt="架构示意图" width="460" height="788" />
-  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-00-49e1790e9b05.dark.svg" alt="架构示意图" width="460" height="788" />
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-00.light.svg" alt="架构示意图" width="460" height="788" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-00.dark.svg" alt="架构示意图" width="460" height="788" />
 </figure>
 
 
@@ -35,8 +35,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-01-519f5b62c5bb.light.svg" alt="架构示意图" width="451" height="633" />
-  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-01-519f5b62c5bb.dark.svg" alt="架构示意图" width="451" height="633" />
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-01.light.svg" alt="架构示意图" width="451" height="633" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-01.dark.svg" alt="架构示意图" width="451" height="633" />
 </figure>
 
 
@@ -107,8 +107,8 @@ Firecracker 公开公告极少（截至 2026-10-21 仅两则），这使 11 月�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-02-5815d7acbb82.light.svg" alt="架构示意图" width="224" height="523" />
-  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-02-5815d7acbb82.dark.svg" alt="架构示意图" width="224" height="523" />
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-02.light.svg" alt="架构示意图" width="224" height="523" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-02.dark.svg" alt="架构示意图" width="224" height="523" />
 </figure>
 
 
@@ -116,8 +116,8 @@ Firecracker 公开公告极少（截至 2026-10-21 仅两则），这使 11 月�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-03-64047ea05754.light.svg" alt="架构示意图" width="582" height="313" />
-  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-03-64047ea05754.dark.svg" alt="架构示意图" width="582" height="313" />
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-03.light.svg" alt="架构示意图" width="582" height="313" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-03.dark.svg" alt="架构示意图" width="582" height="313" />
 </figure>
 
 
@@ -191,8 +191,8 @@ Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-04-fcb4d7ae3506.light.svg" alt="架构示意图" width="180" height="423" />
-  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-04-fcb4d7ae3506.dark.svg" alt="架构示意图" width="180" height="423" />
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-04.light.svg" alt="架构示意图" width="180" height="423" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-04.dark.svg" alt="架构示意图" width="180" height="423" />
 </figure>
 
 
@@ -200,8 +200,8 @@ Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-05-455f66eaf746.light.svg" alt="架构示意图" width="229" height="336" />
-  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-05-455f66eaf746.dark.svg" alt="架构示意图" width="229" height="336" />
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-05.light.svg" alt="架构示意图" width="229" height="336" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-05.dark.svg" alt="架构示意图" width="229" height="336" />
 </figure>
 
 
@@ -209,8 +209,8 @@ Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-06-06674691687d.light.svg" alt="架构示意图" width="179" height="226" />
-  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-06-06674691687d.dark.svg" alt="架构示意图" width="179" height="226" />
+  <img class="light-only zoomable" src="/diagrams/ch20-offense-defense-escapes-06.light.svg" alt="架构示意图" width="179" height="226" />
+  <img class="dark-only zoomable" src="/diagrams/ch20-offense-defense-escapes-06.dark.svg" alt="架构示意图" width="179" height="226" />
 </figure>
 
 

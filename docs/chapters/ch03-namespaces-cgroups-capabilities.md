@@ -89,8 +89,8 @@ struct nsproxy {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-00-59fcccfaff1a.light.svg" alt="架构示意图" width="321" height="1041" />
-  <img class="dark-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-00-59fcccfaff1a.dark.svg" alt="架构示意图" width="321" height="1041" />
+  <img class="light-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-00.light.svg" alt="架构示意图" width="321" height="1041" />
+  <img class="dark-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-00.dark.svg" alt="架构示意图" width="321" height="1041" />
 </figure>
 
 
@@ -354,8 +354,8 @@ P'(bounding)    =  P(bounding)        # execve 不改变 Bounding，只能经 pr
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-01-a7ac52f3d9bb.light.svg" alt="架构示意图" width="475" height="576" />
-  <img class="dark-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-01-a7ac52f3d9bb.dark.svg" alt="架构示意图" width="475" height="576" />
+  <img class="light-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-01.light.svg" alt="架构示意图" width="475" height="576" />
+  <img class="dark-only zoomable" src="/diagrams/ch03-namespaces-cgroups-capabilities-01.dark.svg" alt="架构示意图" width="475" height="576" />
 </figure>
 
 

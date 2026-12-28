@@ -162,8 +162,8 @@ Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-00-2f7022e444e3.light.svg" alt="架构示意图" width="518" height="1093" />
-  <img class="dark-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-00-2f7022e444e3.dark.svg" alt="架构示意图" width="518" height="1093" />
+  <img class="light-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-00.light.svg" alt="架构示意图" width="518" height="1093" />
+  <img class="dark-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-00.dark.svg" alt="架构示意图" width="518" height="1093" />
 </figure>
 
 
@@ -355,8 +355,8 @@ pub trait Backend {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-01-870136fb7ad3.light.svg" alt="架构示意图" width="586" height="745" />
-  <img class="dark-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-01-870136fb7ad3.dark.svg" alt="架构示意图" width="586" height="745" />
+  <img class="light-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-01.light.svg" alt="架构示意图" width="586" height="745" />
+  <img class="dark-only zoomable" src="/diagrams/ch05-cross-platform-local-sandbox-01.dark.svg" alt="架构示意图" width="586" height="745" />
 </figure>
 
 

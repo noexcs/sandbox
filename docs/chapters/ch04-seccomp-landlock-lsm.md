@@ -88,8 +88,8 @@ struct seccomp_data {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-00-b6d2de7d085a.light.svg" alt="架构示意图" width="619" height="821" />
-  <img class="dark-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-00-b6d2de7d085a.dark.svg" alt="架构示意图" width="619" height="821" />
+  <img class="light-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-00.light.svg" alt="架构示意图" width="619" height="821" />
+  <img class="dark-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-00.dark.svg" alt="架构示意图" width="619" height="821" />
 </figure>
 
 
@@ -409,8 +409,8 @@ int main(void)
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-01-a61bf0b7c0df.light.svg" alt="架构示意图" width="408" height="899" />
-  <img class="dark-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-01-a61bf0b7c0df.dark.svg" alt="架构示意图" width="408" height="899" />
+  <img class="light-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-01.light.svg" alt="架构示意图" width="408" height="899" />
+  <img class="dark-only zoomable" src="/diagrams/ch04-seccomp-landlock-lsm-01.dark.svg" alt="架构示意图" width="408" height="899" />
 </figure>
 
 

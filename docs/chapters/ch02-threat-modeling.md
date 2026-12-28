@@ -70,8 +70,8 @@ Agent 时代新增的风险多数不在「逃逸」那栏，而在「仿冒 / �
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-00-0cd04d1bd809.light.svg" alt="架构示意图" width="210" height="595" />
-  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-00-0cd04d1bd809.dark.svg" alt="架构示意图" width="210" height="595" />
+  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-00.light.svg" alt="架构示意图" width="210" height="595" />
+  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-00.dark.svg" alt="架构示意图" width="210" height="595" />
 </figure>
 
 
@@ -194,7 +194,12 @@ mkdir -p /tmp/d && cd /tmp/d && for i in $(seq 1 2000000); do : > "$i"; done  # 
 
 纵深防御不是「多堆几层」——堆砌只会让接缝增多、故障模式互踩。有效组合的四条判据：**正交性**（相邻层不能依赖同一原语失效，`seccomp` 与 Landlock 正交，两个 seccomp 配置不正交）；**异构性**（不同作者、语言、信任假设，使一个 0-day 无法同时打通两层）；**接缝最小化**（加一层若引入新解析器，收益可能为负）；**失败方向一致**（策略加载失败、代理没起来、快照损坏都必须落到「拒绝执行」——最难做对，也最易被性能优化破坏）。
 
-<Fig name="ch02-threat-modeling-01-87e9b1e9fc7d" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-01.light.svg" alt="架构示意图" width="195" height="1087" />
+  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-01.dark.svg" alt="架构示意图" width="195" height="1087" />
+</figure>
+
 
 读法是把这条链当**逃逸成本预算表**：要造成跨租户影响，攻击者必须**串联**攻破内容判断、出站策略、Guest 内核、VMM 设备模型、jailer、seccomp 白名单，最后在宿主机内核上再找一个 0-day。每一环单独看都可能失败，但同时失败的概率乘积才是真实安全性——「假设任一单层会被攻破」不是悲观主义，是算术。
 

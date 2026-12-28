@@ -73,8 +73,8 @@ def transform_markdown(text: str, stem: str = "") -> str:
     counter = {"i": 0}
 
     def _name_for(src: str) -> str:
-        h = hashlib.sha256(src.encode()).hexdigest()[:12]
-        name = f"{stem}-{counter['i']:02d}-{h}"
+        # 命名只绑章节+出现序号：修订正文文字不再牵动图链接（旧 hash 命名会让改稿断链）
+        name = f"{stem}-{counter['i']:02d}"
         counter["i"] += 1
         return name
 

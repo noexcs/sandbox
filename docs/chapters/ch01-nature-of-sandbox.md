@@ -92,8 +92,8 @@ Rice 定理（1953）：**任何关于程序所计算函数（而非程序文本
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-00-4cb2d6c0d9d5.light.svg" alt="架构示意图" width="195" height="805" />
-  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-00-4cb2d6c0d9d5.dark.svg" alt="架构示意图" width="195" height="805" />
+  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-00.light.svg" alt="架构示意图" width="195" height="805" />
+  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-00.dark.svg" alt="架构示意图" width="195" height="805" />
 </figure>
 
 
@@ -181,8 +181,8 @@ Linux 的现状是两者混合且混得别扭：UID/GID 是 ACL 式的；POSIX C
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-01-ac25a17a8eb3.light.svg" alt="架构示意图" width="494" height="621" />
-  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-01-ac25a17a8eb3.dark.svg" alt="架构示意图" width="494" height="621" />
+  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-01.light.svg" alt="架构示意图" width="494" height="621" />
+  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-01.dark.svg" alt="架构示意图" width="494" height="621" />
 </figure>
 
 
@@ -226,8 +226,8 @@ Linux 的现状是两者混合且混得别扭：UID/GID 是 ACL 式的；POSIX C
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-02-4f84e5b19467.light.svg" alt="架构示意图" width="607" height="562" />
-  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-02-4f84e5b19467.dark.svg" alt="架构示意图" width="607" height="562" />
+  <img class="light-only zoomable" src="/diagrams/ch01-nature-of-sandbox-02.light.svg" alt="架构示意图" width="607" height="562" />
+  <img class="dark-only zoomable" src="/diagrams/ch01-nature-of-sandbox-02.dark.svg" alt="架构示意图" width="607" height="562" />
 </figure>
 
 

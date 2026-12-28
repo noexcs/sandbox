@@ -39,8 +39,8 @@ Wasm 的安全保证不是「我们加了很多检查」，而是**指令集设�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-00-88bbd21938d9.light.svg" alt="架构示意图" width="334" height="899" />
-  <img class="dark-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-00-88bbd21938d9.dark.svg" alt="架构示意图" width="334" height="899" />
+  <img class="light-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-00.light.svg" alt="架构示意图" width="334" height="899" />
+  <img class="dark-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-00.dark.svg" alt="架构示意图" width="334" height="899" />
 </figure>
 
 
@@ -179,8 +179,8 @@ world sandbox-plugin {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-01-5a708b1ea213.light.svg" alt="架构示意图" width="493" height="569" />
-  <img class="dark-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-01-5a708b1ea213.dark.svg" alt="架构示意图" width="493" height="569" />
+  <img class="light-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-01.light.svg" alt="架构示意图" width="493" height="569" />
+  <img class="dark-only zoomable" src="/diagrams/ch13-wasm-wasi-component-model-01.dark.svg" alt="架构示意图" width="493" height="569" />
 </figure>
 
 

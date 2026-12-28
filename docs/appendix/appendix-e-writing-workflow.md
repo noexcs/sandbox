@@ -16,8 +16,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/appendix-e-writing-workflow-00-d8f9f8acab90.light.svg" alt="架构示意图" width="479" height="964" />
-  <img class="dark-only zoomable" src="/diagrams/appendix-e-writing-workflow-00-d8f9f8acab90.dark.svg" alt="架构示意图" width="479" height="964" />
+  <img class="light-only zoomable" src="/diagrams/appendix-e-writing-workflow-00.light.svg" alt="架构示意图" width="479" height="964" />
+  <img class="dark-only zoomable" src="/diagrams/appendix-e-writing-workflow-00.dark.svg" alt="架构示意图" width="479" height="964" />
 </figure>
 
 

@@ -51,8 +51,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-00-3d6e8e8fd2b8.light.svg" alt="架构示意图" width="681" height="800" />
-  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-00-3d6e8e8fd2b8.dark.svg" alt="架构示意图" width="681" height="800" />
+  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-00.light.svg" alt="架构示意图" width="681" height="800" />
+  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-00.dark.svg" alt="架构示意图" width="681" height="800" />
 </figure>
 
 
@@ -242,8 +242,8 @@ KSM 自 Linux 2.6.32 进入主线，工作方式是：应用用 `madvise(2)` 打
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-01-c782877ce2dd.light.svg" alt="架构示意图" width="195" height="720" />
-  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-01-c782877ce2dd.dark.svg" alt="架构示意图" width="195" height="720" />
+  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-01.light.svg" alt="架构示意图" width="195" height="720" />
+  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-01.dark.svg" alt="架构示意图" width="195" height="720" />
 </figure>
 
 
@@ -251,8 +251,8 @@ KSM 自 Linux 2.6.32 进入主线，工作方式是：应用用 `madvise(2)` 打
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-02-0d35aa835e31.light.svg" alt="架构示意图" width="270" height="533" />
-  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-02-0d35aa835e31.dark.svg" alt="架构示意图" width="270" height="533" />
+  <img class="light-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-02.light.svg" alt="架构示意图" width="270" height="533" />
+  <img class="dark-only zoomable" src="/diagrams/ch16-density-scheduling-k8s-02.dark.svg" alt="架构示意图" width="270" height="533" />
 </figure>
 
 

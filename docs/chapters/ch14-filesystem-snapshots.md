@@ -55,8 +55,8 @@ MicroVM 沙箱要在客户机（Guest）里读写宿主机（Host）准备的目
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-00-cb0889a87083.light.svg" alt="架构示意图" width="294" height="523" />
-  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-00-cb0889a87083.dark.svg" alt="架构示意图" width="294" height="523" />
+  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-00.light.svg" alt="架构示意图" width="294" height="523" />
+  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-00.dark.svg" alt="架构示意图" width="294" height="523" />
 </figure>
 
 
@@ -64,8 +64,8 @@ MicroVM 沙箱要在客户机（Guest）里读写宿主机（Host）准备的目
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-01-5667c2c9240b.light.svg" alt="架构示意图" width="489" height="666" />
-  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-01-5667c2c9240b.dark.svg" alt="架构示意图" width="489" height="666" />
+  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-01.light.svg" alt="架构示意图" width="489" height="666" />
+  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-01.dark.svg" alt="架构示意图" width="489" height="666" />
 </figure>
 
 
@@ -117,8 +117,8 @@ containerd 把「怎么准备容器的根文件系统」抽象成一个接口叫
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-02-1736b3be7ab9.light.svg" alt="架构示意图" width="502" height="731" />
-  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-02-1736b3be7ab9.dark.svg" alt="架构示意图" width="502" height="731" />
+  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-02.light.svg" alt="架构示意图" width="502" height="731" />
+  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-02.dark.svg" alt="架构示意图" width="502" height="731" />
 </figure>
 
 
@@ -168,8 +168,8 @@ ctr run --snapshotter stargz --rm \
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-03-1370899b2e43.light.svg" alt="架构示意图" width="435" height="714" />
-  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-03-1370899b2e43.dark.svg" alt="架构示意图" width="435" height="714" />
+  <img class="light-only zoomable" src="/diagrams/ch14-filesystem-snapshots-03.light.svg" alt="架构示意图" width="435" height="714" />
+  <img class="dark-only zoomable" src="/diagrams/ch14-filesystem-snapshots-03.dark.svg" alt="架构示意图" width="435" height="714" />
 </figure>
 
 

@@ -67,7 +67,12 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 - **netgofer（实验特性，可选）**：网络栈（netstack）始终在 Sentry 进程内运行；实验性开关 `--netgofer`（取值 `off|proxy|proxy-loopback`，默认 `off`）会拉起一个边车网络代理进程，Sentry 的出网流量改经 Unix socket 交给它代发——移出进程的是「向宿主机网络开口」这条通道本身，而不是 netstack。
 - 宿主机内核始终在场，但只与上述进程以极小的调用面交互，且每个进程各自裹着严格的 seccomp 过滤器（seccomp 机制本身见第 4 章）。
 
-<Fig name="ch07-gvisor-userspace-kernel-00-2fe05024b7e1" />
+
+<figure class="diagram-card">
+  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00.light.svg" alt="架构示意图" width="432" height="1055" />
+  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00.dark.svg" alt="架构示意图" width="432" height="1055" />
+</figure>
+
 
 注意图中两条「出境」通道都刻意保持了最小语义：文件路径解析永远发生在 Gofer 一侧，宿主机内核看不到沙箱的目录名；网络上宿主机内核只会看到某条 veth 上「出现了帧」，它的 TCP/IP 栈、netfilter、conntrack 对沙箱内部的连接一无所知——不是被过滤了，而是这些连接从来就不存在于宿主机的概念里。
 
@@ -99,8 +104,8 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.light.svg" alt="架构示意图" width="475" height="357" />
-  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.dark.svg" alt="架构示意图" width="475" height="357" />
+  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01.light.svg" alt="架构示意图" width="475" height="357" />
+  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01.dark.svg" alt="架构示意图" width="475" height="357" />
 </figure>
 
 
