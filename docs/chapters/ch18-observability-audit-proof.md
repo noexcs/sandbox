@@ -201,8 +201,8 @@ sudo auditctl -b 8192        # backlog 上限；打满时内核在 dmesg 里丢�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-00-3253cf2e30ee.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-00-3253cf2e30ee.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-00-3253cf2e30ee.light.svg" alt="架构示意图" width="604" height="933" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-00-3253cf2e30ee.dark.svg" alt="架构示意图" width="604" height="933" />
 </figure>
 
 
@@ -210,8 +210,8 @@ sudo auditctl -b 8192        # backlog 上限；打满时内核在 dmesg 里丢�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-01-cce94fabdc85.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-01-cce94fabdc85.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-01-cce94fabdc85.light.svg" alt="架构示意图" width="387" height="656" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-01-cce94fabdc85.dark.svg" alt="架构示意图" width="387" height="656" />
 </figure>
 
 
@@ -297,8 +297,8 @@ Agent 与传统恶意软件的区别：它不是来攻击你的，它是**在合
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-02-e87167cb9d82.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-02-e87167cb9d82.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-02-e87167cb9d82.light.svg" alt="架构示意图" width="358" height="752" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-02-e87167cb9d82.dark.svg" alt="架构示意图" width="358" height="752" />
 </figure>
 
 
@@ -306,8 +306,8 @@ Agent 与传统恶意软件的区别：它不是来攻击你的，它是**在合
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-03-1507e304394f.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-03-1507e304394f.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-03-1507e304394f.light.svg" alt="架构示意图" width="333" height="742" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-03-1507e304394f.dark.svg" alt="架构示意图" width="333" height="742" />
 </figure>
 
 
@@ -454,8 +454,8 @@ hash[n] = SHA256( bytes(hash[n-1]) || canonical_json(event[n]) )
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-04-252d891ec632.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-04-252d891ec632.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch18-observability-audit-proof-04-252d891ec632.light.svg" alt="架构示意图" width="593" height="760" />
+  <img class="dark-only zoomable" src="/diagrams/ch18-observability-audit-proof-04-252d891ec632.dark.svg" alt="架构示意图" width="593" height="760" />
 </figure>
 
 

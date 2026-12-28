@@ -4,6 +4,7 @@ v2 指南流水线：编译 diagrams/d2/*.d2 为亮(Theme 0)/暗(Theme 200)双�
 命名与 docs/public/figs 同源：<stem>-<idx>-<hash12>.{light,dark}.svg
 增量缓存：源文件 mtime 新于两产物才重编译。
 """
+import re
 import subprocess
 import sys
 import tempfile
@@ -36,9 +37,18 @@ def compile_one(src: Path) -> bool:
             if res.returncode != 0:
                 print(f"[ERROR] {src.name} theme={theme_id}:\n{res.stderr}", file=sys.stderr)
                 ok = False
+            else:
+                transparentize_background(out)
     finally:
         tmp.unlink(missing_ok=True)
     return ok
+
+
+def transparentize_background(svg: Path) -> None:
+    """D2 背景 rect 转透明：亮/暗模式统一由卡片底色承载，消除套框色差。"""
+    text = svg.read_text(encoding="utf-8")
+    text = re.sub(r'(<rect[^>]*?)fill="#[0-9A-Fa-f]{6}"( class=" fill-N7")', r'\1fill="transparent"\2', text, count=1)
+    svg.write_text(text, encoding="utf-8")
 
 
 def main() -> int:

@@ -157,8 +157,8 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-00-129598585c57.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-00-129598585c57.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-00-129598585c57.light.svg" alt="架构示意图" width="306" height="479" />
+  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-00-129598585c57.dark.svg" alt="架构示意图" width="306" height="479" />
 </figure>
 
 
@@ -166,15 +166,15 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-01-a9b018c46e5a.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-01-a9b018c46e5a.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-01-a9b018c46e5a.light.svg" alt="架构示意图" width="319" height="479" />
+  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-01-a9b018c46e5a.dark.svg" alt="架构示意图" width="319" height="479" />
 </figure>
 
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-02-7baa301e855e.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-02-7baa301e855e.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-02-7baa301e855e.light.svg" alt="架构示意图" width="353" height="378" />
+  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-02-7baa301e855e.dark.svg" alt="架构示意图" width="353" height="378" />
 </figure>
 
 
@@ -344,8 +344,8 @@ fn close_range(first: u32, last: u32) -> Result<(), std::io::Error> {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-03-10709bcc16e6.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-03-10709bcc16e6.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-03-10709bcc16e6.light.svg" alt="架构示意图" width="712" height="726" />
+  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-03-10709bcc16e6.dark.svg" alt="架构示意图" width="712" height="726" />
 </figure>
 
 
@@ -722,8 +722,8 @@ pub fn choose(policy: &Policy, drivers: &[Box<dyn SandboxDriver>]) -> Result<Box
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-04-ef57e6310b44.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-04-ef57e6310b44.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-04-ef57e6310b44.light.svg" alt="架构示意图" width="154" height="742" />
+  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-04-ef57e6310b44.dark.svg" alt="架构示意图" width="154" height="742" />
 </figure>
 
 
@@ -731,8 +731,8 @@ pub fn choose(policy: &Policy, drivers: &[Box<dyn SandboxDriver>]) -> Result<Box
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-05-c9d195788973.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-05-c9d195788973.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-05-c9d195788973.light.svg" alt="架构示意图" width="221" height="494" />
+  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-05-c9d195788973.dark.svg" alt="架构示意图" width="221" height="494" />
 </figure>
 
 
@@ -740,8 +740,8 @@ pub fn choose(policy: &Policy, drivers: &[Box<dyn SandboxDriver>]) -> Result<Box
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-06-1d34d0e7dba2.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-06-1d34d0e7dba2.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch19-mini-sandbox-06-1d34d0e7dba2.light.svg" alt="架构示意图" width="244" height="407" />
+  <img class="dark-only zoomable" src="/diagrams/ch19-mini-sandbox-06-1d34d0e7dba2.dark.svg" alt="架构示意图" width="244" height="407" />
 </figure>
 
 

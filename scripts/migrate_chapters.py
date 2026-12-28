@@ -78,14 +78,28 @@ def transform_markdown(text: str, stem: str = "") -> str:
         counter["i"] += 1
         return name
 
+    def _svg_dims(name: str) -> tuple[str, str]:
+        """读生成 SVG 的固有宽高，写进 <img> 防止主题切换/加载时布局跳动。"""
+        import re as _re
+        try:
+            head = (ROOT / "docs" / "public" / "diagrams" / f"{name}.light.svg").read_text(encoding="utf-8")[:2000]
+            m = _re.search(r'<svg class="d2-[^"]*"[^>]*width="([\d.]+)" height="([\d.]+)"', head)
+            if m:
+                return m.group(1), m.group(2)
+        except OSError:
+            pass
+        return "660", "440"
+
     def _emit(name: str, caption: str) -> str:
         if (ROOT / "diagrams" / "d2" / f"{name}.d2").exists():
             alt = caption or "架构示意图"
             cap = f"\n  <figcaption>{caption}</figcaption>" if caption else ""
+            w, h = _svg_dims(name)
+            dims = f'width="{w}" height="{h}"'
             return (
                 f'\n<figure class="diagram-card">\n'
-                f'  <img class="light-only zoomable" src="/diagrams/{name}.light.svg" alt="{alt}" loading="lazy" />\n'
-                f'  <img class="dark-only zoomable" src="/diagrams/{name}.dark.svg" alt="{alt}" loading="lazy" />'
+                f'  <img class="light-only zoomable" src="/diagrams/{name}.light.svg" alt="{alt}" {dims} />\n'
+                f'  <img class="dark-only zoomable" src="/diagrams/{name}.dark.svg" alt="{alt}" {dims} />'
                 f"{cap}\n"
                 f"</figure>\n"
             )

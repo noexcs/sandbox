@@ -70,8 +70,8 @@ Agent 时代新增的风险多数不在「逃逸」那栏，而在「仿冒 / �
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-00-0cd04d1bd809.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-00-0cd04d1bd809.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-00-0cd04d1bd809.light.svg" alt="架构示意图" width="210" height="595" />
+  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-00-0cd04d1bd809.dark.svg" alt="架构示意图" width="210" height="595" />
 </figure>
 
 
@@ -196,8 +196,8 @@ mkdir -p /tmp/d && cd /tmp/d && for i in $(seq 1 2000000); do : > "$i"; done  # 
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-01-a90df7e0cbb1.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-01-a90df7e0cbb1.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch02-threat-modeling-01-a90df7e0cbb1.light.svg" alt="架构示意图" width="195" height="1087" />
+  <img class="dark-only zoomable" src="/diagrams/ch02-threat-modeling-01-a90df7e0cbb1.dark.svg" alt="架构示意图" width="195" height="1087" />
 </figure>
 
 

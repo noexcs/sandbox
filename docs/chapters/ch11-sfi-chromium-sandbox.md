@@ -76,8 +76,8 @@ MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.light.svg" alt="架构示意图" width="501" height="906" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-00-e322c44d87d0.dark.svg" alt="架构示意图" width="501" height="906" />
 </figure>
 
 
@@ -138,8 +138,8 @@ interface URLLoaderFactory {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.light.svg" alt="架构示意图" width="309" height="582" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-01-6e16aff7f66f.dark.svg" alt="架构示意图" width="309" height="582" />
 </figure>
 
 
@@ -181,15 +181,15 @@ interface URLLoaderFactory {
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.light.svg" alt="架构示意图" width="279" height="431" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-02-8022d974e38b.dark.svg" alt="架构示意图" width="279" height="431" />
 </figure>
 
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.light.svg" alt="架构示意图" width="673" height="745" />
+  <img class="dark-only zoomable" src="/diagrams/ch11-sfi-chromium-sandbox-03-9a5341fb8e47.dark.svg" alt="架构示意图" width="673" height="745" />
 </figure>
 
 

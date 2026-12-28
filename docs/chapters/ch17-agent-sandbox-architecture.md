@@ -98,8 +98,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.light.svg" alt="架构示意图" width="464" height="537" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-00-dff633fe5396.dark.svg" alt="架构示意图" width="464" height="537" />
 </figure>
 
 
@@ -123,8 +123,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.light.svg" alt="架构示意图" width="268" height="604" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-01-9a8dd56e143b.dark.svg" alt="架构示意图" width="268" height="604" />
 </figure>
 
 
@@ -132,8 +132,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.light.svg" alt="架构示意图" width="532" height="600" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-02-d90dd34bd287.dark.svg" alt="架构示意图" width="532" height="600" />
 </figure>
 
 
@@ -141,8 +141,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.light.svg" alt="架构示意图" width="413" height="1206" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-03-2bda38991535.dark.svg" alt="架构示意图" width="413" height="1206" />
 </figure>
 
 
@@ -169,8 +169,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.light.svg" alt="架构示意图" width="292" height="523" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-04-cae8cdcc4faa.dark.svg" alt="架构示意图" width="292" height="523" />
 </figure>
 
 
@@ -178,8 +178,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.light.svg" alt="架构示意图" width="292" height="523" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-05-c57c14ab1d75.dark.svg" alt="架构示意图" width="292" height="523" />
 </figure>
 
 
@@ -187,8 +187,8 @@
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.light.svg" alt="架构示意图" width="417" height="341" />
+  <img class="dark-only zoomable" src="/diagrams/ch17-agent-sandbox-architecture-06-3ced3da6782d.dark.svg" alt="架构示意图" width="417" height="341" />
 </figure>
 
 

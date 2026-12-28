@@ -69,8 +69,8 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00-d800e5410c3a.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00-d800e5410c3a.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00-d800e5410c3a.light.svg" alt="架构示意图" width="432" height="1055" />
+  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-00-d800e5410c3a.dark.svg" alt="架构示意图" width="432" height="1055" />
 </figure>
 
 
@@ -104,8 +104,8 @@ gVisor 的一次部署由分工明确的进程组成。`runsc` 是 OCI（Open Co
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.light.svg" alt="架构示意图" width="475" height="357" />
+  <img class="dark-only zoomable" src="/diagrams/ch07-gvisor-userspace-kernel-01-f83c3a72d4c1.dark.svg" alt="架构示意图" width="475" height="357" />
 </figure>
 
 

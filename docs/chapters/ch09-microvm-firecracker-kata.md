@@ -67,8 +67,8 @@ seccomp 过滤器则由 Firecracker 进程自己在启动时按线程角色加�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-00-446df052db71.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-00-446df052db71.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-00-446df052db71.light.svg" alt="架构示意图" width="394" height="996" />
+  <img class="dark-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-00-446df052db71.dark.svg" alt="架构示意图" width="394" height="996" />
 </figure>
 
 
@@ -107,8 +107,8 @@ Kata 的运行时是一个 containerd shim v2（「shimv2」）兼容二进制 `
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-01-4983a31953d8.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-01-4983a31953d8.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-01-4983a31953d8.light.svg" alt="架构示意图" width="658" height="803" />
+  <img class="dark-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-01-4983a31953d8.dark.svg" alt="架构示意图" width="658" height="803" />
 </figure>
 
 
@@ -153,8 +153,8 @@ File 后端把缺页交给内核，页服务只能来自本地文件。要自定
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-02-daeae8f4be98.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-02-daeae8f4be98.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-02-daeae8f4be98.light.svg" alt="架构示意图" width="310" height="1341" />
+  <img class="dark-only zoomable" src="/diagrams/ch09-microvm-firecracker-kata-02-daeae8f4be98.dark.svg" alt="架构示意图" width="310" height="1341" />
 </figure>
 
 

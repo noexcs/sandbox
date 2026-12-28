@@ -112,8 +112,8 @@ veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-00-13b4385b01e0.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-00-13b4385b01e0.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-00-13b4385b01e0.light.svg" alt="架构示意图" width="605" height="648" />
+  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-00-13b4385b01e0.dark.svg" alt="架构示意图" width="605" height="648" />
 </figure>
 
 
@@ -121,8 +121,8 @@ veth、bridge、TAP 全都要求 `CAP_NET_ADMIN`。Rootless 容器理论上可�
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-01-91ca5aba7a9f.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-01-91ca5aba7a9f.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-01-91ca5aba7a9f.light.svg" alt="架构示意图" width="567" height="543" />
+  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-01-91ca5aba7a9f.dark.svg" alt="架构示意图" width="567" height="543" />
 </figure>
 
 
@@ -242,8 +242,8 @@ run_sandbox(task_script, env={
 
 
 <figure class="diagram-card">
-  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-02-c9d54c9fe379.light.svg" alt="架构示意图" loading="lazy" />
-  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-02-c9d54c9fe379.dark.svg" alt="架构示意图" loading="lazy" />
+  <img class="light-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-02-c9d54c9fe379.light.svg" alt="架构示意图" width="610" height="1293" />
+  <img class="dark-only zoomable" src="/diagrams/ch15-network-egress-zero-trust-02-c9d54c9fe379.dark.svg" alt="架构示意图" width="610" height="1293" />
 </figure>
 
 

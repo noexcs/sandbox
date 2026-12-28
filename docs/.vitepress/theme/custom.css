@@ -131,8 +131,8 @@
   -webkit-overflow-scrolling: touch;
   border-collapse: collapse;
   margin: 1.5rem 0;
-  font-size: 0.92rem;
-  line-height: 1.65;
+  font-size: 0.88rem;
+  line-height: 1.6;
   border-top: 1.5px solid var(--vp-c-text-1);
   border-bottom: 1.5px solid var(--vp-c-text-1);
 }
@@ -212,8 +212,11 @@
 
 .vp-doc figure.diagram-card img {
   display: block;
-  margin: 0 auto;
+  width: auto;
   max-width: 100%;
+  /* 瘦高图限高，细节靠 medium-zoom 点击放大 */
+  max-height: min(68vh, 620px);
+  margin: 0 auto;
   height: auto;
   cursor: zoom-in;
 }
@@ -231,6 +234,13 @@ html.dark .vp-doc figure.diagram-card img.light-only {
   font-size: 0.86rem;
   color: var(--vp-c-text-3);
   line-height: 1.5;
+}
+
+/* 右侧目录中文长标题换行显示，不用省略号截断 */
+.VPDocAsideOutline .outline-link {
+  white-space: normal;
+  line-height: 1.4;
+  padding: 3px 0;
 }
 
 .medium-zoom-overlay {
