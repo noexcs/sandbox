@@ -119,12 +119,20 @@ flowchart TD
     BR --> NF["nftables /<br/>iptables<br/>默认拒绝 +<br/>端口白名单"]
     VE -.->|"XDP：最早点<br/>仅能丢弃"| X["XDP_DROP<br/>DDoS/恶意 IP"]
     VE -->|"TC clsact<br/>eBPF + L3/L4"| TC["tc eBPF<br/>Cilium bpf_lxc"]
+  end
+```
+
+（接上图）报文进入 Host 命名空间并经 veth 与网桥后，由 nftables 默认拒绝策略决定放行到 DNS 解析器、出口代理，或直接丢弃。
+
+```mermaid
+flowchart TD
+  subgraph HOST["宿主机网络<br/>命名空间"]
+    NF["nftables /<br/>iptables<br/>默认拒绝 +<br/>端口白名单"]
     NF -->|"仅放行 :53"| DNS["DNS 白名单<br/>解析器"]
     NF -->|"仅放行 8080/443"| PX["出口代理<br/>/ MITM"]
     NF -->|其余 DROP<br/>含<br/>169.254.169.254| KILL["丢弃"]
     PX --> WAN["外部 API"]
     DNS --> WAN
-    DNS ~~~ PX ~~~ KILL ~~~ X ~~~ TC
   end
 ```
 

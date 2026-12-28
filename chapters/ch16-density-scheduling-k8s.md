@@ -262,12 +262,20 @@ stateDiagram-v2
     state "Running 运行中" as R
     state "Idle 空闲确认" as I
     state "Snapshotting<br/>冻结中" as S
-    state "Dormant休眠中<br/>，<br/>只剩快照与路<br/>由记录" as D
-    state "Restoring恢复<br/>中" as P
-    state "Reaped 彻底回收" as X
+    state "Dormant 休眠中<br/>只剩快照与<br/>路由记录" as D
     R --> I: 空闲判定，CPU 与 IO 增量加会话活动
     I --> S: 暂停 vCPU，写脏页差分
     S --> D: 销毁 VMM，保留快照位置与租户路由记录
+```
+
+（接上图）休眠态收到命中请求后恢复运行，或在 TTL 与计费策略到期时彻底回收。
+
+```mermaid
+stateDiagram-v2
+    state "Dormant 休眠中<br/>只剩快照与<br/>路由记录" as D
+    state "Restoring<br/>恢复中" as P
+    state "Running 运行中" as R
+    state "Reaped 彻底回收" as X
     D --> P: 请求路由命中，查回快照所在宿主机或对象存储
     P --> R: envd 就绪，会话重建
     D --> X: TTL 到期或计费策略决定

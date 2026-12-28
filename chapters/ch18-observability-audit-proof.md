@@ -210,8 +210,6 @@ flowchart TD
     PR["出站代理日志<br/>SNI/URL/字节数<br/>拒绝原因"]
     CT["控制面 API<br/>日志<br/>sandbox.start<br/>exec/工具调用"]
     CO["采集器：<br/>赋时戳/脱敏<br/>编号 seq"]
-    DE["规则引擎<br/>+ 熔断状态机"]
-    CH["哈希链<br/>+ Merkle 封印"]
   end
   P -->|"自报事件<br/>可省略可伪造"| IN
   IN -.->|"仅作提示<br/>不入证据链"| CO
@@ -220,6 +218,20 @@ flowchart TD
   CT --> CO
   K --> CO
   PR --> CO
+```
+
+（接上图）采集器汇合三类事件后，一边写入哈希链，一边送入规则引擎驱动熔断与销毁。
+
+```mermaid
+flowchart TD
+  subgraph G["沙箱内部<br/>（不可信域）"]
+    P["沙箱进程 /<br/>工具执行体"]
+  end
+  subgraph H["宿主机<br/>+ 控制面<br/>（信任域）"]
+    CO["采集器：<br/>赋时戳/脱敏<br/>编号 seq"]
+    DE["规则引擎<br/>+ 熔断状态机"]
+    CH["哈希链<br/>+ Merkle 封印"]
+  end
   CO --> DE
   CO --> CH
   DE -->|"限速 ·<br/>冻结 ·<br/>销毁"| P
@@ -313,6 +325,12 @@ stateDiagram-v2
   Throttled --> Running: 指标回落并度过冷却窗
   Throttled --> Frozen: 高置信规则命中，累计分越限
   Running --> Frozen: 最高置信规则命中，IMDS / 提权 / 敏感读加外联
+```
+
+（接上图）进入冻结态后，人工误报判定可解冻续跑，否则转入取证或按超时默认降级销毁。
+
+```mermaid
+stateDiagram-v2
   Frozen --> Running: 人工判定误报，解冻续跑
   Frozen --> Forensics: 采集现场，进程树 / 内存 / fd 表 / 上层目录
   Frozen --> Destroyed: 裁决超时，默认 15 分钟自动降级

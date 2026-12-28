@@ -174,7 +174,8 @@
   show table.cell.where(y: 0): set text(font: sans-font, weight: "bold", size: 9pt, fill: brand-navy)
   show table: set text(size: 8.8pt)
 
-  // 表格 figure 允许跨页（table.header 自动重复表头）；纯图像 figure 短小不会分裂
+  // 表格 figure 允许跨页（table.header 自动重复表头）；图像 figure 整图不切——
+  // 高度门禁 check_diagram_heights.py 保证所有图 ≤540pt，装不下时整体移到下页
   show figure: set block(breakable: true)
   show figure.caption: set text(font: sans-font, size: 8.8pt, fill: brand-slate)
 

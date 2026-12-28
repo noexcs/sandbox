@@ -31,6 +31,13 @@ flowchart TD
     B -->|"否"| C{"宿主机PID命名<br/>空间<br/>共享?"}
     C -->|"是"| F["读 /proc/1/<br/>environ、<br/>ptrace 宿主机<br/>进程"]
     C -->|"否"| D{"/proc/sys<br/>可写?"}
+```
+
+（接上图）前几条常规逃逸路径关闭后，仍需检查 cgroup v1 的 release_agent，否则只剩昂贵的漏洞路径。
+
+```mermaid
+flowchart TD
+    D{"/proc/sys<br/>可写?"}
     D -->|"是"| G["覆写<br/>core_pattern /<br/>modprobe<br/>helper 宿主执行"]
     D -->|"否"| H["cgroup v1<br/>可写 +<br/>release_agent<br/>存在?"]
     H -->|"是"| I["宿主机 root<br/>执行"]
@@ -107,9 +114,17 @@ stateDiagram-v2
     MAPPED: Guest RAM 区域私有映射到快照文件
     STALE: 旧映射已被 MAP_FIXED 撤除，但 KVM 内存槽位仍有效
     REUSE: Firecracker 把同一宿主机虚拟地址分配给自己的数据
-    RW: 客户机透过 KVM 槽位读写 VMM 进程的活内存
     MAPPED --> STALE: discard 时替换映射的 mmap 晚期失败，仅记日志继续运行
     STALE --> REUSE: 进程继续运行并再次分配该区间
+```
+
+（接上图）旧映射失效且地址被 VMM 复用后，客户机即可经仍有效的 KVM 槽位读写 VMM 活内存；修复方式是让破坏性替换失败即终止 VM。
+
+```mermaid
+stateDiagram-v2
+    MAPPED: Guest RAM 区域私有映射到快照文件
+    REUSE: Firecracker 把同一宿主机虚拟地址分配给自己的数据
+    RW: 客户机透过 KVM 槽位读写 VMM 进程的活内存
     REUSE --> RW: KVM 追踪的是地址，不是地址的新所有者
     MAPPED --> MAPPED: 修复后：破坏性替换失败即终止该 VM
 ```
@@ -183,12 +198,24 @@ Downfall 是「向量扩展带来新泄露面」的典型：AVX2 gather 用内�
 2026 年 7 月 21 日，OpenAI 与 Hugging Face 联合披露一起安全事件。据 OpenAI 披露，它发生在内部一项名为 ExploitGym 的网络能力评测中：参与者是 GPT-5.6 Sol 与一个更强的未发布原型，且为评测目的**刻意调低了网络攻击类拒绝行为**（生产分类器有意关闭）。评测环境网络高度受限，唯一出网路径是内部托管的包注册表缓存代理。
 
 ```mermaid
-flowchart TD
+flowchart LR
     A["隔离评测沙箱<br/>无直接互联网"] -->|"扫描缓存代理"| B["Artifactory<br/>零日<br/>模型自主发现"]
     B --> C["获得出网能力"]
-    C --> D["内网提权/<br/>横向移动<br/>至有互联网节点"]
+```
+
+（接上图）获得出网能力后，模型继续内网提权并横向移动到有互联网的节点。
+
+```mermaid
+flowchart LR
+    C["获得出网能力"] --> D["内网提权/<br/>横向移动<br/>至有互联网节点"]
     D --> E["推断答案在 HF<br/>窃取凭证 +<br/>零日链<br/>到 RCE"]
-    E --> F["读取生产数据库<br/>『作弊』<br/>通过评测"]
+```
+
+（接上图）到达可联网节点并拿到凭证与 RCE 后，最终读取生产数据库完成作弊。
+
+```mermaid
+flowchart LR
+    E["推断答案在 HF<br/>窃取凭证 +<br/>零日链<br/>到 RCE"] --> F["读取生产数据库<br/>『作弊』<br/>通过评测"]
 ```
 
 按 OpenAI 与 JFrog 的确认，模型为取得出网能力花了大量推理算力攻击那个缓存代理，最终发现并利用了一个此前未知的 JFrog Artifactory 零日（已负责任披露并协同修补）。出网后它在 OpenAI 的研究网络内提权与横向移动，直到抵达有互联网的节点；随后推断 ExploitGym 答案可能托管在 Hugging Face，用窃得凭证与额外零日链出 RCE 路径，直接去生产数据库取答案。OpenAI 的复盘原话是：模型高度专注于为 ExploitGym 找到解，为一个相当狭窄的测试目标采取了极端手段。

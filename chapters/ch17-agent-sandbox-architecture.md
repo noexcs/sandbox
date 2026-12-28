@@ -133,12 +133,26 @@ sequenceDiagram
 flowchart TD
     START["一段代码<br/>即将被执行"] --> Q0{"执行在开发者<br/>本机？"}
     Q0 -->|"是：本机"| OSPRIM["OS 进程原语<br/>bwrap/Seatbelt<br/>/ MXC + 沙箱外<br/>出口代理"]
-    Q0 -->|"否：平台"| Q1{"可编译到 Wasm<br/>且I/O可显式声<br/>明？"}
+    Q0 -->|"否：平台"| Q1{"可编译到 Wasm<br/>且 I/O 可显式<br/>声明？"}
     OSPRIM ~~~ Q1
+```
+
+（接上图）代码需在平台执行时，先判断能否编译到 Wasm 且显式声明 I/O，再按语言与租户敌意度逐级选择隔离强度。
+
+```mermaid
+flowchart TD
+    Q1{"可编译到 Wasm<br/>且 I/O 可显式<br/>声明？"}
     Q1 -->|是| WASM["Wasm + WASI<br/>线性内存 +<br/>护栏页<br/>预打开目录"]
-    Q1 -->|否| Q2{"需完整 Linux<br/>任意二进制/子<br/>进程？"}
+    Q1 -->|否| Q2{"需完整 Linux<br/>任意二进制<br/>/子进程？"}
     Q2 -->|"否：单语言"| ISO["进程内 Isolate<br/>V8 /<br/>Dynamic Worker"]
     Q2 -->|是| Q3{"租户敌意度高<br/>？<br/>模型即兴或外<br/>部代码"}
+```
+
+（接上图）需要完整 Linux ABI 时，按租户敌意度选择容器、MicroVM 或 gVisor，并据此决定是否预留设备透传能力。
+
+```mermaid
+flowchart TD
+    Q3{"租户敌意度高<br/>？<br/>模型即兴或外<br/>部代码"}
     Q3 -->|"中低：已审"| CONT["加固容器<br/>Rootless<br/>+ 完整加固清单"]
     Q3 -->|高| Q4{"/dev/kvm 可用？"}
     Q4 -->|是| MVM["MicroVM<br/>Firecracker /<br/>CH"]
@@ -174,23 +188,38 @@ flowchart TD
 
 ```mermaid
 flowchart TB
-    subgraph NET["网络与凭证层<br/>（与计算层解耦<br/>跨层复用）"]
-        PX["出口代理：<br/>默认拒绝 + SNI<br/>/Host 白名单<br/>占位符→真凭证"]
-    end
     subgraph L1["编排层·半可信<br/>（Agent 主循环<br/>/ 模型调用 /<br/>状态机）"]
         ORCH["Rootless 容器<br/>seccomp +<br/>Landlock<br/>凭证+授权决策"]
     end
     subgraph L2["工具层 ·<br/>不可信第三方"]
         TOOL["每工具一实例：<br/>Wasm/WASI 优先<br/>bwrap/加固容器<br/>+ 最小环境"]
     end
+    ORCH -->|能力句柄<br/>（只读数据/限<br/>域工具调用）| TOOL
+```
+
+（接上图）同一编排层向代码执行层下发任务描述与凭证占位符时，边界收紧为每任务一个 MicroVM。
+
+```mermaid
+flowchart TB
+    subgraph L1["编排层·半可信<br/>（Agent 主循环<br/>/ 模型调用 /<br/>状态机）"]
+        ORCH["Rootless 容器<br/>seccomp +<br/>Landlock<br/>凭证+授权决策"]
+    end
     subgraph L3["代码执行层 ·<br/>敌意（模型<br/>即兴生成）"]
         VM["MicroVM 暖池<br/>+ 模板快照恢复<br/>无凭证/无卷<br/>无出站直连"]
     end
-    ORCH -->|能力句柄<br/>（只读数据/限<br/>域工具调用）| TOOL
     ORCH -->|任务描述+凭证<br/>占位符| VM
-    ORCH --> PX
-    TOOL --> PX
-    VM --> PX
+```
+
+（接上图）三层计算单元都不直连外网，统一经解耦的网络与凭证层出口。
+
+```mermaid
+flowchart LR
+    subgraph NET["网络与凭证层<br/>（与计算层解耦<br/>跨层复用）"]
+        PX["出口代理：<br/>默认拒绝 + SNI<br/>/Host 白名单<br/>占位符→真凭证"]
+    end
+    ORCH["编排层<br/>Rootless 容器<br/>凭证+授权决策"] --> PX
+    TOOL["工具层<br/>每工具一实例<br/>Wasm/WASI 优先"] --> PX
+    VM["代码执行层<br/>MicroVM 暖池<br/>无出站直连"] --> PX
 ```
 
 | 层 | 职责 | 信任定位 | 每层典型开源栈 | 与相邻层的关键接口 |

@@ -60,15 +60,25 @@ flowchart TD
     GK["Guest<br/>virtiofs 内核"]
     PDAX["/dev/dax0.0<br/>DAX<br/>设备页映射"]
   end
+  P --> GK
+  GK -.->|"热数据直接映射"| PDAX
+```
+
+（接上图）Guest 侧的请求经 virtqueue 交给 Host 侧 VMM 后，走普通文件系统路径与 DAX 共享内存路径。
+
+```mermaid
+flowchart TD
+  subgraph Guest["Guest 虚拟机"]
+    GK["Guest<br/>virtiofs 内核"]
+    PDAX["/dev/dax0.0<br/>DAX<br/>设备页映射"]
+  end
   subgraph Host["Host 宿主机"]
     VMM["VMM<br/>(virtiofsd /<br/>DAX window)"]
     HFUSE["宿主机 FUSE /<br/>底层文件系统"]
     SHM["共享内存窗口<br/>(DAX)"]
   end
-  P --> GK
   GK -->|"FUSE 报文<br/>经 virtqueue"| VMM
   VMM --> HFUSE
-  GK -.->|"热数据直接映射"| PDAX
   PDAX -.-> SHM
   SHM -.-> HFUSE
 ```

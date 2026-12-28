@@ -160,11 +160,17 @@ flowchart TD
   P["policy.yaml<br/>声明式策略"] --> V["策略校验器<br/>路径/重叠/上限"]
   V --> M1["模块一<br/>进程隔离器<br/>clone3+<br/>pivot_root"]
   V --> M2["模块二<br/>Landlock+<br/>seccomp"]
-  V --> M3["模块三<br/>凭据代理"]
-  V --> M4["模块四<br/>审计+回收"]
   M1 --> SBX["沙箱内<br/>不可信代码"]
   M2 --> SBX
-  SBX -->|"egress"| M3
+```
+
+（接上图）沙箱内代码运行后，出站流量走凭据代理，/proc 与 cgroup 访问交审计与回收模块落盘。
+
+```mermaid
+flowchart TD
+  V["策略校验器"] --> M3["模块三<br/>凭据代理"]
+  V --> M4["模块四<br/>审计+回收"]
+  SBX["沙箱内<br/>不可信代码"] -->|"egress"| M3
   SBX -->|"/proc / cgroup"| M4
   M4 --> AU["audit.jsonl<br/>执行收据"]
 ```
@@ -737,17 +743,29 @@ stateDiagram-v2
   Created --> Running: start()
   Running --> Paused: pause()
   Paused --> Running: resume
+```
+
+（接上图）运行或暂停中的实例可以被快照，快照恢复后回到 Created 状态等待再次启动。
+
+```mermaid
+stateDiagram-v2
   Running --> Snapshot: snapshot()
   Paused --> Snapshot: snapshot()
   Snapshot --> Created: restore()
-  Running --> Destroyed: destroy()/超时熔断
-  Paused --> Destroyed: destroy()
-  Destroyed --> [*]
   note right of Snapshot
     process: CRIU(可选)
     firecracker: PUT /snapshot/create
     wasmtime: Unsupported
   end note
+```
+
+（接上图）实例在运行或暂停时可直接销毁，超时熔断同样触发销毁并走终止转移。
+
+```mermaid
+stateDiagram-v2
+  Running --> Destroyed: destroy()/超时熔断
+  Paused --> Destroyed: destroy()
+  Destroyed --> [*]
 ```
 
 快照这条线要额外提防一个安全陷阱，呼应第 9 章：**快照不是纯性能特性，它把内存原样冻结再原样解冻**。Firecracker 的 `PUT /snapshot/create` 把整块 Guest 内存写进 `mem_file_path`，里面可能有刚解密的数据、会话密钥、Landlock 也挡不住的已打开 fd 状态——恢复出来的 VM 会重新拥有这一切。所以 `minisb` 把快照文件视为机密：落在 jailer chroot 内、`0600`、属主受控，且默认不进 Git、不进普通对象存储。Wasmtime 在 `capabilities()` 里直接报 `memory_snapshot: false`，一部分原因也是它的线性内存语义与"冻结整块内存"根本不是一回事，硬凑只会制造"以为能快照、其实语义不对"的错觉——这正是要拒绝静默降级的又一例。**混合调度的实际样子**是这样的：一次 Agent 运行里，"给模型算一段 Python 取结果"是任意 ELF + 多租户，走 Firecracker；"解析一段用户已上传的 Wasm 插件"走 Wasmtime，冷启动微秒级、天然无网络；"跑一个团队自己维护的可信 lint 工具"走进程级，省去 VM 开销。三者共用同一份 `policy.yaml` 字段集，调度器只做能力匹配，不替负载发明新语义。

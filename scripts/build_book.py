@@ -128,9 +128,18 @@ def preprocess_markdown(md_path: Path) -> Path:
             code = "\n".join(code.splitlines()[1:]).strip()
         svg_path = render_mermaid_svg(code, str(md_path.name))
         rel = "/assets/diagrams/" + svg_path.name
+        # 版心约束：宽 ≤92%×456pt，高 ≤500pt（含题注余量）——超高清图自动等比缩小，
+        # 配合 block(breakable: false) 保证任何图整图不被跨页切断（源级拆分由高度门禁另行把关）
+        vb = re.search(r'viewBox="[\d.\-]+ [\d.\-]+ ([\d.]+) ([\d.]+)"', svg_path.read_text()[:3000])
+        w_pt = 456 * 0.92
+        if vb:
+            vw, vh = float(vb.group(1)), float(vb.group(2))
+            w_pt = min(w_pt, 500 * vw / vh if vh > 0 else w_pt)
+        w_arg = f"width: {w_pt:.0f}pt"
+        img = f'image("{rel}", {w_arg})'
         if caption:
-            return f'\n```{{=typst}}\n#figure(image("{rel}", width: 92%), caption: [{caption}])\n```\n'
-        return f'\n```{{=typst}}\n#align(center, image("{rel}", width: 92%))\n```\n'
+            return f'\n```{{=typst}}\n#block(breakable: false)[#figure({img}, caption: [{caption}])]\n```\n'
+        return f'\n```{{=typst}}\n#block(breakable: false)[#align(center, {img})]\n```\n'
 
     text = MERMAID_RE.sub(_replace_mermaid, text)
 
