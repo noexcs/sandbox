@@ -134,7 +134,7 @@ SBPL 是 S 表达式的 S 语言。逐行看一个可用的最小 profile（本�
 - **过滤器（filter）** 是路径/目标的匹配器：`literal`（精确）、`subpath`（目录前缀）、`prefix`（字符串前缀）、`regex #"…"`（正则）、`device`、`remote tcp "host:port"`（网络远端，主机名只接受 `*` 或 `localhost`，实测写 `127.0.0.1` 直接报 `host must be * or localhost in network address`），组合器为 `require-all`/`require-any`/`require-not`。
 - **`allow default` / `deny default`** 设定的是「本 profile 没匹配到时的默认动作」，二者只能选一，混用没有意义。
 
-**这里有一个必须实测才知道的坑。** 本章脚本在 macOS 26（Apple Silicon）上逐条验证时发现：`(allow default)` 骨架下，`(deny file-read* (subpath "/Users/dev/.ssh"))` 这种「默认放行 + 子路径 deny」**根本不生效**——私钥照样能读；把过滤器换成 `regex` 才拒得下来；给 `subpath` 那条加上 `(with report)` 修饰也能拒（但同一修饰加到 `file-write*` 上会被解析器拒绝：`report modifier does not apply to deny action`）；而把多个过滤器写成 `(require-any …)`/`(require-all …)` 包裹形式时，deny 同样不执行。可行的写法收敛成一条纪律：**一条规则只挂一个顶层过滤器；屏蔽路径用 `regex`；要「只允许几处可写」就写 `(deny file-write-create (require-not (subpath W)))` 这种单过滤器形式。** 为什么这样？合理推断（`[INFERENCE]`）是内核侧对每个操作维护一张「是否需要在 sandboxd 慢路径逐条比对」的位图，某些过滤器形态被编译期折叠进了快路径，规则虽然被接受但没有参与判定——Apple 不发文档，这只能靠断言集锁住。
+**这里有一个必须实测才知道的坑，而它的真身比「某种过滤器写法不生效」朴素得多：路径规范化。** 本章脚本在 macOS（Apple Silicon，`/usr/bin/sandbox-exec`）上逐条重跑发现，`allow default` 骨架下 `subpath`、`literal`、`regex`、`require-any` 这些过滤器**都能**正常触发 deny——只要对象是符号链接解析之后的规范路径：`(deny file-read* (subpath "/private/etc/hosts"))`、`(literal "/private/etc/hosts")`、`(regex #"^/private/etc/hosts$")`、`(require-any (subpath "/private/etc/hosts") (subpath "/etc/hosts"))` 实测全部返回 `Operation not permitted`。真正「不生效」的是未规范化的路径：`/etc` 是指向 `/private/etc` 的符号链接，`(subpath "/etc/hosts")`（写成 `literal`/`regex` 也一样）匹配不上 MAC 实际比对的对象，`cat /etc/hosts` 照样成功。也就是说，本节开头反复强调的「MAC 比较的是符号链接解析之后的路径」才是这里唯一的变量，过滤器形态根本无关。顺带纠正两个讹传：`(deny … (with report) …)` 对任何 deny 一律解析失败（`report modifier does not apply to deny action`），不存在「加到 `subpath` 能拒、加到 `file-write*` 才报错」的区别；`require-any`/`require-all` 包裹的 deny 也照常执行。**可行的纪律因此只有一条：生成 profile 前先把每个路径 `pwd -P` 解析成规范绝对路径（本章脚本的 `real_partial` 正是为此），此后过滤器形态按语义自由选——屏蔽一棵子树用 `subpath`，只挡一个文件用 `literal`，`(deny file-write-create (require-not (subpath W)))` 这类组合也完全可用。**
 
 这条实测结论本身就是本章的一个论点：**profile 是代码，没有文档的代码要靠测试来锁。**
 
@@ -290,7 +290,7 @@ Job Object 的能力清单要按语义读：`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
 
 受限令牌是「把你的身份变窄」，AppContainer 是「把对象默认关在门外」——这才是 Windows 上唯一能表达「不给就别想读」的形态。机制：`CreateAppContainerProfile()`/`DeriveAppContainerSidFromAppContainerName()` 为每个容器派生一个 AppContainer SID（`S-1-15-2-<机器哈希>-<用户哈希>-<名字哈希>`），对象的 DACL 里要显式出现 `ALL APPLICATION PACKAGES`（`S-1-15-2-1`）或该容器的具体 SID 才谈得上访问；细粒度权限用**能力 SID**（capability SID）表达，`DeriveCapabilitySidsFromName()` 把 `internetClient`、`picturesLibrary`、`runFullTrust` 这类名字展开成 `S-1-15-2-*` 下的 SID。内核还会对低箱（Low Box）令牌施加额外的对象namespace隔离与句柄限制。**最有用的一个副作用**：网络检查只在低箱令牌上生效，且没有 `INTERNET_CLIENT` 能力就没有出站——Chromium 的做法正是把现有受限令牌加上低箱属性、一个能力都不给，纯粹为了拿掉网络。
 
-LPAC（Less Privileged AppContainer，Windows 10 RS2+）再收一档：对象必须显式带 `ALL RESTRICTED APPLICATION PACKAGES`（`S-1-15-3-1`）或该容器专属 SID 才可访问，系统文件已被打过这条 ACE，但**你自己的可执行文件与数据文件必须自己用 `icacls` 打权限**，否则进程连 `chrome.exe` 都加载不了；`registryRead`、`lpacCom`、`lpacWebPlatform`、`lpacClipboard` 这类受限能力名要单独授予；容器还可以派生一个进程专属 SID，用来只保护「这一次沙箱自己的文件」。这条路线的强度与成本都实打实：它是默认拒绝，但策略正确性依赖磁盘上真实存在的 ACL，装完就散。
+LPAC（Less Privileged AppContainer，Windows 10 RS2+）再收一档：对象必须显式带 `ALL RESTRICTED APPLICATION PACKAGES`（`S-1-15-2-2`）或该容器专属 SID 才可访问，系统文件已被打过这条 ACE，但**你自己的可执行文件与数据文件必须自己用 `icacls` 打权限**，否则进程连 `chrome.exe` 都加载不了；`registryRead`、`lpacCom`、`lpacWebPlatform`、`lpacClipboard` 这类受限能力名要单独授予；容器还可以派生一个进程专属 SID，用来只保护「这一次沙箱自己的文件」。这条路线的强度与成本都实打实：它是默认拒绝，但策略正确性依赖磁盘上真实存在的 ACL，装完就散。
 
 | 机制 | 能限路径读 | 能限路径写 | 能限网络 | 能限资源/进程树 | 需要管理员 | 粒度 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -524,8 +524,9 @@ sb_regex() {
   # 骨架：默认放行。白名单骨架在 macOS 上要放行 process-exec/file-map-*/大量
   # mach-lookup 才能跑住工具链，故本地 Agent 实践普遍用「默认放行 + 精确 deny」。
   printf '(version 1)\n(allow default)\n\n'
-  # 纪律：一条规则只挂一个顶层过滤器。实测写成 require-any/require-all
-  # 包裹形式的 deny 不会执行（见 5.2.1）。
+  # 关键：SENSITIVE 已由 real_partial 解析成规范绝对路径——MAC 拿符号链接解析
+  # 后的路径比对，/etc、/tmp 这类非规范路径会静默匹配不上（见 5.2.1）。规范
+  # 路径下 subpath/regex/require-any 都能正常触发 deny，这里统一用 regex 屏蔽子树。
   for p in "${SENSITIVE[@]}"; do
     r="$(sb_regex "$p")"
     printf '(deny file-read*  (regex #"%s"))\n' "$r"
@@ -650,7 +651,7 @@ Apple 在 10.15.4 的安全内容里对该条目的原文描述是：组件 **Ac
 
 - 本地沙箱的三条硬约束（无 root、必须联网拉依赖、家目录凭据不可读）决定了它不可能是服务端那套的缩小版：可用的必须全是非特权路径上的机制。
 - Linux 的答案是**用户命名空间换掉了 SUID**：bwrap 在里面自己 `pivot_root`、用 `--tmpfs` 盖路径、用 `--new-session` 脱终端、用 `--die-with-parent` 做熔断；它不管 syscall 与资源，那是 seccomp 与 cgroups 的职责。nsjail（配置化一次性沙箱）、Firejail（桌面应用 profile）、Sandlock（Landlock + seccomp + supervisor 的声明式策略）是三种不同的封装哲学。
-- macOS 只有 Seatbelt：SBPL 无官方文档、无资源限额原语、`allow default` 骨架下 deny 规则需要特定过滤器形态才真正生效（实测）；底层是 TrustedBSD MAC 在 vnode/IPC 钩子上按**名字**判定；App Sandbox/entitlements 服务打包应用、TCC 是与沙箱正交的权限闸、Endpoint Security 负责审计与阻断、Virtualization.framework 才是强隔离兜底。
+- macOS 只有 Seatbelt：SBPL 无官方文档、无资源限额原语、`allow default` 骨架下 deny 规则要命中符号链接解析后的规范路径才生效（实测：规范路径下 subpath/regex/require-any 皆可，非规范路径如 `/etc`、`/tmp` 会静默匹配不上）；底层是 TrustedBSD MAC 在 vnode/IPC 钩子上按**名字**判定；App Sandbox/entitlements 服务打包应用、TCC 是与沙箱正交的权限闸、Endpoint Security 负责审计与阻断、Virtualization.framework 才是强隔离兜底。
 - Windows 是一层层叠：受限令牌让写变难、完整性级别管写方向（管不了读）、Job Object 是唯一干净的进程树原语（`KILL_ON_JOB_CLOSE`）、AppContainer/LPAC 才提供默认拒绝与 capability 化的网络开关、Windows Sandbox 用动态基础镜像换一次性桌面。
 - 抽象层的意义是把不可通约变成显式类型：`deny_read` 在 Linux 是 `ENOENT`、在 macOS 是 `EPERM`、在 Windows 可能根本表达不了；限额在 macOS 是结构性空洞；因此 `Fallback::FailClosed` 必须是默认值。
 - 两个真实案例指向同一件事：**Agent 能写的构建入口就是它的执行入口**（XCSSET），而**策略引擎本身会有缺陷**（CVE-2020-9772），所以断言集与人工确认不是可选步骤，而是沙箱的一部分——遏制（Containment）之外还要有可证明性（Proof）的下限。

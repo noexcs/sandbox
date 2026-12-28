@@ -92,7 +92,7 @@ $ docker run --rm --pid=host --privileged alpine sh -c 'cat /proc/uptime'
 
 这条规则解释了为什么 `--cap-add SYS_ADMIN` 事实上等于给容器开了 Docker-in-Docker 的口子：`mount`、`setns`、`open_tree`、`move_mount` 全通。没有 `CAP_SYS_ADMIN` 时 `clone(2)` 走另一条规则，用 `SCMP_CMP_MASKED_EQ` 检查第 0 个参数的掩码 `0x7E020000`（`CLONE_NEWNS|CLONE_NEWCGROUP|CLONE_NEWUTS|CLONE_NEWIPC|CLONE_NEWUSER|CLONE_NEWPID|CLONE_NEWNET`）：这些位必须全为 0，也就是说**默认容器不能自己造命名空间**（s390 参数顺序不同，故另有一条 `index:1` 规则）。`clone3(2)` 在无 `CAP_SYS_ADMIN` 时返回 `ENOSYS`（`errnoRet: 38`）而非 `EPERM`，是刻意让 glibc 以为「内核不认识这个调用」而回退到 `clone(2)`。
 
-同一份 profile 里还有两处值得记住：`pidfd_getfd`、`kcmp` 等需要 `CAP_SYS_PTRACE`；而 `ptrace` 与 `process_vm_readv/writev` 本身在默认 profile 里是**放行**的——跨进程内存读取的实际闸门不在 seccomp，而在 Yama `ptrace_scope` 与 AppArmor（seccomp 白名单不是容器进程间隔离的负责人，这是常见误读）；`chroot(2)` 只需 `CAP_SYS_CHROOT`，而它在默认能力位清单里，因此容器进程可以自行 `chroot`（`pivot_root(2)` 则压根不在白名单里）。
+同一份 profile 里还有两处值得记住：`kcmp`、`pidfd_getfd`、`process_madvise`、`process_vm_readv`、`process_vm_writev`、`ptrace` 被打包在**同一条** `includes.caps = ["CAP_SYS_PTRACE"]` 规则里，和前面 `CAP_SYS_ADMIN` 那组一样按能力位门控。Docker 默认能力集（`0xa80425fb`）不含 `CAP_SYS_PTRACE`，所以默认容器里这整组调用——包括 `ptrace` 与 `process_vm_readv/writev`——会被 seccomp 直接以 `EPERM` 拒绝，而不是「seccomp 放行、只剩上层把关」；只有显式 `--cap-add SYS_PTRACE` 把它们放进白名单之后，跨进程内存读取的后续闸门才轮到 Yama `ptrace_scope` 与 AppArmor（「seccomp 白名单不管容器进程间隔离」是常见误读——默认 profile 恰恰已经把 ptrace 这一族挡在了 seccomp 层）；`chroot(2)` 只需 `CAP_SYS_CHROOT`，而它在默认能力位清单里，因此容器进程可以自行 `chroot`（`pivot_root(2)` 则压根不在白名单里）。
 
 **（2）`/proc` 的信息面。** runc 默认把一批路径用 `/dev/null` 或空 tmpfs 盖住（`maskedPaths`），另一批改成只读（`readonlyPaths`）。实测：
 

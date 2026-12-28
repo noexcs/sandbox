@@ -568,6 +568,14 @@ with open("/etc/hostname") as f:
 #define SECCOMP_RET_KILL_PROCESS 0x80000000U
 #endif
 
+#if defined(__x86_64__)
+#define EXPECTED_ARCH AUDIT_ARCH_X86_64
+#elif defined(__aarch64__)
+#define EXPECTED_ARCH AUDIT_ARCH_AARCH64
+#else
+#error "示例仅演示 x86_64/aarch64，其他架构请替换 AUDIT_ARCH_* 常量"
+#endif
+
 static void die(const char *m) { perror(m); exit(EXIT_FAILURE); }
 
 static void add_dir(int ruleset, const char *path, __u64 allow)
@@ -611,7 +619,7 @@ static void seccomp_denylist(void)
      * 其余封禁项各自 compare+RET；默认 ALLOW（Lab 选择，理由见正文） */
     struct sock_filter f[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 0, 1),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, EXPECTED_ARCH, 1, 0),  /* jt=1 匹配则跳过 KILL；jf=0 不匹配落到 KILL */
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
 

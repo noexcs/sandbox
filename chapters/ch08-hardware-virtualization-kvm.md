@@ -261,10 +261,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // SAFETY: 单槽位、无重叠,userspace_addr 指向刚 mmap 的内存
     unsafe { vm.set_user_memory_region(region)? };
 
-    // 组装 512 字节引导扇区:消息 + 代码 + 零填充 + 0x55AA 引导签名
+    // 组装 512 字节引导扇区:消息 + 0x00 串尾 + 代码 + 零填充 + 0x55AA 引导签名
+    // 扫描循环靠 0x00 终止,MSG 以 \n 结尾,须补一个 0 作串尾;代码紧随其后
     let mut sector = vec![0u8; 512];
     sector[..MSG.len()].copy_from_slice(MSG);
-    sector[MSG.len()..MSG.len() + CODE.len()].copy_from_slice(CODE);
+    sector[MSG.len()] = 0x00;
+    let code_off = MSG.len() + 1;
+    sector[code_off..code_off + CODE.len()].copy_from_slice(CODE);
     sector[510] = 0x55;
     sector[511] = 0xAA;
     // SAFETY: 写入目标在 [hva, hva+MEM_SIZE) 内
@@ -278,14 +281,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut vcpu = vm.create_vcpu(0)?;
 
-    // 直接构造 16 位实模式入口,跳过 BIOS:CS.base=0x7C00, RIP=0
+    // 直接构造 16 位实模式入口,跳过 BIOS:CS.base=0x7C00;实模式取指地址 = CS.base + RIP,
+    // 入口必须指向代码起点(消息 + 0x00 之后),而非偏移 0 处的消息字符串
     let mut sregs = vcpu.get_sregs()?;
     sregs.cr0 = 0x10; // 实模式;ET 位(bit 4)在 VMX 硬件校验中固定为 1
     sregs.cs.selector = 0;
     sregs.cs.base = SECT_GPA;
     vcpu.set_sregs(&sregs)?;
     let mut regs = vcpu.get_regs()?;
-    regs.rip = 0;
+    regs.rip = code_off as u64; // 代码在扇区内的偏移(本例 39)
     regs.rflags = 2; // bit 1 恒置位
     vcpu.set_regs(&regs)?;
 

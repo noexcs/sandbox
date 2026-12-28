@@ -241,7 +241,7 @@ flowchart TD
   PX -.->|"默认拒绝"| BAD
 ```
 
-要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**（CI 里靠 `--no-sandbox` 拆内层是最常见的错误，11.4 实测它关掉了什么）；CDP 只绑 `127.0.0.1`、控制端同处沙箱内，绝不做 `-p 9222:9222` 之类端口转发；出站（Egress）默认拒绝 + 域名白名单，凭证由占位符令牌代填（第 15 章）；超时即销毁实例（第 18 章的熔断开关（Kill Switch））。
+要点逐条：临时 `--user-data-dir`（`mktemp -d`，任务结束连实例一起销毁）；外层容器/MicroVM 与内层浏览器沙箱**是两道独立的墙，不可互替**（CI 里靠 `--no-sandbox` 拆内层是最常见的错误，11.4 实测它关掉了什么）；驱动库的默认参数不等于安全默认——Playwright 的 `chromiumSandbox` 默认为 `false`，`launch()` 会自动注入 `--no-sandbox`，必须显式传 `chromiumSandbox=True` 才有内层沙箱，其他驱动库也一律先查其默认参数是否注入 `--no-sandbox`，启动后读 renderer 的 `/proc/<pid>/status` 确认 `Seccomp_filters != 0` 才算数；CDP 只绑 `127.0.0.1`、控制端同处沙箱内，绝不做 `-p 9222:9222` 之类端口转发；出站（Egress）默认拒绝 + 域名白名单，凭证由占位符令牌代填（第 15 章）；超时即销毁实例（第 18 章的熔断开关（Kill Switch））。
 
 | Agent 风险 | 机制根源 | 首选缓解 | 兜底缓解 |
 | --- | --- | --- | --- |
@@ -293,7 +293,10 @@ def hardened_args(profile: str) -> list[str]:
         # DNS 层收窄：除白名单外一律解析失败（最粗的一层出站控制，代理层仍需存在）
         "--host-resolver-rules=MAP * ~NOTFOUND"
         + "".join(f", EXCLUDE {host}" for host in ALLOW),
-        # 刻意不传：--no-sandbox / --disable-setuid-sandbox / --allow-file-access-from-files
+        # 不传：--disable-setuid-sandbox / --allow-file-access-from-files。
+        # 注意"不传 --no-sandbox"并不等于沙箱在：Playwright 的 launch() 只要
+        # chromiumSandbox 不为 True（默认值正是 False）就会自动注入 --no-sandbox，
+        # 必须由调用方显式传 chromiumSandbox=True（见 session()）。
     ]
 
 
@@ -315,11 +318,14 @@ def renderer_status() -> list[tuple[int, str]]:
     return rows
 
 
-def session(extra: list[str], label: str) -> None:
+def session(extra: list[str], label: str, sandbox: bool = True) -> None:
     profile = tempfile.mkdtemp(prefix=f"agent-{label}-")
     try:
         with sync_playwright() as p:
+            # chromiumSandbox=True 才会启用 Chromium 内层沙箱；Playwright 该选项
+            # 默认 False，不显式传就等于自动注入 --no-sandbox
             browser = p.chromium.launch(headless=True,
+                                        chromiumSandbox=sandbox,
                                         args=hardened_args(profile) + extra)
             page = browser.new_page()
             try:
@@ -328,7 +334,7 @@ def session(extra: list[str], label: str) -> None:
             except Exception as exc:            # 无网络环境下不影响后面的检查
                 print(f"[{label}] 导航未完成（可离线忽略）：{type(exc).__name__}")
             for pid, info in renderer_status()[:2]:
-                print(f"[{label}] sandbox={'off' if extra else 'on '}  "
+                print(f"[{label}] sandbox={'on ' if sandbox else 'off'}  "
                       f"renderer pid={pid}  {info}")
             browser.close()                     # 会话到此为止，不留后台进程
     finally:
@@ -340,7 +346,8 @@ def blocked_by_dns() -> None:
     profile = tempfile.mkdtemp(prefix="agent-dns-")
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, args=hardened_args(profile))
+            browser = p.chromium.launch(headless=True, chromiumSandbox=True,
+                                        args=hardened_args(profile))
             page = browser.new_page()
             try:
                 page.goto("https://example.com", timeout=15000)
@@ -355,12 +362,12 @@ def blocked_by_dns() -> None:
 if __name__ == "__main__":
     if sys.platform != "linux":
         print("注意：Seccomp/NoNewPrivs 字段仅 Linux 有；macOS/Windows 见 11.2.1")
-    session([], "on")
-    session(["--no-sandbox"], "off")   # 只为观察差异；生产环境禁止这样启动
+    session([], "on")                                  # 显式 chromiumSandbox=True
+    session(["--no-sandbox"], "off", sandbox=False)    # 只为观察差异；生产环境禁止这样启动
     blocked_by_dns()
 ```
 
-读结果的正确方式：`Seccomp_filters` 是内核为该进程挂上的 BPF 过滤器链长度，`--no-sandbox` 之后它是 `0`——意味着那个 renderer 里的任意代码可以直接向内核提交**任何**系统调用，11.2.1 里第 2、3、4 步全部消失（`NoNewPrivs` 也回到 `0`，即 `PR_SET_NO_NEW_PRIVS` 没被设置，提权路径重新打开）。某些发行版上启用时该值为 `2`（zygote 与目标进程各装一层），关键是它不为 `0`。顺带一提：Playwright 默认通过调试管道（`--remote-debugging-pipe`）而非 TCP 端口驱动 Chromium，这本身就避免了 9222 暴露；只有你显式传 `--remote-debugging-port` 时才需要担心 11.3 的第 1 条风险。
+读结果的正确方式：`Seccomp_filters` 是内核为该进程挂上的 BPF 过滤器链长度，`--no-sandbox` 之后它是 `0`——意味着那个 renderer 里的任意代码可以直接向内核提交**任何**系统调用，11.2.1 里第 2、3、4 步全部消失（`NoNewPrivs` 也回到 `0`，即 `PR_SET_NO_NEW_PRIVS` 没被设置，提权路径重新打开）。某些发行版上启用时该值为 `2`（zygote 与目标进程各装一层），关键是它不为 `0`。还有一个更容易踩的坑：Playwright 的 `chromiumSandbox` 选项默认为 `false`，`launch()` 会自动注入 `--no-sandbox`——不显式传 `chromiumSandbox=True`，本应 "on" 的会话同样测得 `Seccomp_filters:0`，你测到的"沙箱差异"根本不存在；本 Lab 两处 `launch()` 都已显式开启。顺带一提：Playwright 默认通过调试管道（`--remote-debugging-pipe`）而非 TCP 端口驱动 Chromium，这本身就避免了 9222 暴露；只有你显式传 `--remote-debugging-port` 时才需要担心 11.3 的第 1 条风险。
 
 ### Lab 2：观察站点隔离——跨源 iframe 真的在不同进程
 

@@ -198,9 +198,9 @@ $ node lab1_vm_escape.js
 
 机制逐条对质：`[1]` 说明上下文确实换掉了全局——沙箱里 `process` 不存在；`[2]` 说明换个门把手就够了——`vm.runInNewContext` 的 sandbox 默认是**宿主机 realm 创建的 `{}`**，contextify 只是加了一面镜子，全局属性查找会经由这个对象的原型链走到**宿主机 realm** 的 `Object.prototype`，于是 `constructor.constructor(...)` 拿到的 `Function` 在宿主机 realm 编译执行，作用域链上 `process` 赫然在目；`[3]` 换 `Object.create(null)` 原型链就断了——注意这只堵住了**这一条**链；`[4]` 把任何宿主机函数（示例里只是一个 `console.log`）放进沙箱，realm 边界瞬间重新透明——函数对象自带其出生 realm 的一切。历史上还有更省事的门：旧版 Node 直接把 C++ 内建模块入口 `process.binding()` 挂在对象图上（现已弃用，实验所在的 v26 仍可调用，见 Node 弃用清单 DEP0111）。结论与文档一致：`vm` 给你的是**执行上下文管理**，不是沙箱；逃逸链不需要内存破坏，一条属性查找就够——这比 12.5 的引擎漏洞廉价一万倍。
 
-### 12.4.2 重写：worker_threads + 显式消息边界 + 能力白名单
+### 12.4.2 比 vm 高一级：worker_threads + 显式消息边界 + 出站白名单（但它不是能力沙箱）
 
-正确姿势的第一步是承认「不给共享堆，只给消息」；第二步是承认「权限判断放在沙箱外的宿主机，而不是求沙箱自律」。
+比 `vm` 高一级的姿势是「不给共享堆，只给消息」，并把出站裁决收到沙箱外的宿主机——但下面 `[C]` 会立刻打脸：这仍只是**减少攻击面**，给不了**最小权限**。
 
 ```js
 // lab2_worker_host.js —— 宿主机:worker_threads + 显式消息边界 + 出站白名单
@@ -208,19 +208,20 @@ $ node lab1_vm_escape.js
 const path = require('node:path');
 const { Worker } = require('node:worker_threads');
 
+process.env.LAB_SECRET = 'db-password-123456';        // 宿主机侧机密:下面 [C] 看它能否泄漏
 const ALLOWED_HOSTS = new Set(['example.com']);       // 部署时注入的出站白名单
 
-function runUntrusted(code, requestHost) {
+function runUntrusted(code) {
   return new Promise((resolve, reject) => {
     const w = new Worker(path.join(__dirname, 'lab2_worker_sandbox.js'), {
-      // 堆上限:超限直接终止,防资源耗尽(单位 MB)
+      // 堆上限:只压 V8 堆,管不住 ArrayBuffer/原生资源,更不是权限边界
       resourceLimits: { maxOldGenerationSizeMb: 32 },
-      workerData: { code, requestHost },
+      workerData: { code },
       stdout: true, stderr: true,
     });
     const timer = setTimeout(() => { w.terminate(); reject(new Error('超时,已强制回收')); }, 2000);
     w.on('message', (msg) => {
-      if (msg.type === 'fetch') {                     // 沙箱唯一对外能力:经宿主机代理取数
+      if (msg.type === 'fetch') {                     // 仅约束“经 host 申请”的出站
         if (!ALLOWED_HOSTS.has(msg.host)) {
           w.postMessage({ type: 'fetch-result', error: `出站被拒:${msg.host} 不在白名单` });
         } else {
@@ -235,11 +236,19 @@ function runUntrusted(code, requestHost) {
 }
 
 (async () => {
-  // 被托管的“租户代码”:没有 require/fs/net,想出站只能向宿主机申请
+  // 被托管的“租户代码”。消息边界只挡得住“经 host 申请”这条路,
+  // 租户代码仍在 Worker 自己的全局作用域里跑——process 触手可及。
   const evil = `const r = await host.fetch('internal-admin.corp'); return r;`;
-  console.log('[A] 恶意域名:', JSON.stringify(await runUntrusted(evil, 'x')));
+  console.log('[A] 经 host 申请恶意域名:', JSON.stringify(await runUntrusted(evil)));
   const good = `const r = await host.fetch('example.com'); return r;`;
-  console.log('[B] 白名单域名:', JSON.stringify(await runUntrusted(good, 'x')));
+  console.log('[B] 经 host 申请白名单域名:', JSON.stringify(await runUntrusted(good)));
+
+  // [C] 租户不理会 host,直接伸手拿 Worker 全局里的 process:白名单形同虚设
+  const bypass = `return {
+    envSecret: process.env.LAB_SECRET,
+    fsReachable: !!process.getBuiltinModule('node:fs').existsSync('/etc/hosts'),
+  };`;
+  console.log('[C] 绕过 host 直取 process =', JSON.stringify(await runUntrusted(bypass)));
 })();
 ```
 
@@ -258,7 +267,9 @@ const host = {
 };
 
 (async () => {
-  // 租户代码包进严格模式异步函数:作用域里没有 require/process
+  // 租户代码包进严格模式异步函数。诚实:new Function 的函数体在 Worker 自己的
+  // 全局作用域求值,作用域链不会被 host 参数截断——Worker 全局里有 process,
+  // 于是租户能绕开 host,直接 process.getBuiltinModule('node:fs')。
   const fn = new Function('host', `"use strict"; return (async () => { ${workerData.code} })();`);
   try {
     parentPort.postMessage({ type: 'result', ok: true, result: await fn(host) });
@@ -270,11 +281,12 @@ const host = {
 
 ```bash
 $ node lab2_worker_host.js
-[A] 恶意域名: {"type":"result","ok":true,"result":{"type":"fetch-result","error":"出站被拒:internal-admin.corp 不在白名单"}}
-[B] 白名单域名: {"type":"result","ok":true,"result":{"type":"fetch-result","body":"【模拟】从 example.com 取回的数据"}}
+[A] 经 host 申请恶意域名: {"type":"result","ok":true,"result":{"type":"fetch-result","error":"出站被拒:internal-admin.corp 不在白名单"}}
+[B] 经 host 申请白名单域名: {"type":"result","ok":true,"result":{"type":"fetch-result","body":"【模拟】从 example.com 取回的数据"}}
+[C] 绕过 host 直取 process = {"type":"result","ok":true,"result":{"envSecret":"db-password-123456","fsReachable":true}}
 ```
 
-对照 12.1.3：`fetch` 能力就是 bindings 的微缩模型——句柄不透明、裁决在沙箱外、消息协议只有三种类型；`resourceLimits` 与超时对应平台的 CPU/内存硬限；租户代码拿不到任何宿主机 realm 的对象，12.4.1 的构造器链无从下手（结构化克隆会克隆**值**，不会把宿主机函数带进去）。但保持诚实：Worker 与宿主机同进程、同 uid、同 seccomp 域，libuv 与原生层的 bug 依旧共享地址空间——这就是为什么 Node 官方从未宣称 worker_threads 是安全边界，它只是让 vm 那种「一条属性链」的逃逸不再可能。
+对照 12.1.3，`[A]`/`[B]` 里消息边界确实挡住了 12.4.1 那条「属性链」：`fetch` 只是消息投递、出站裁决在沙箱外、`resourceLimits` 与超时对应平台的 CPU/内存硬限，结构化克隆只搬**值**、不把宿主机函数或对象递进去，所以租户拿不到**宿主机 realm** 的 `Object`/`Function`，那条构造器链无从搭起。但 `[C]` 立刻戳破了「能力沙箱」的幻觉——租户代码运行在 Worker 自己的全局作用域里，那里有自己的 `process`：`process.env` 是宿主机环境的副本（直接读到 `LAB_SECRET`），`process.getBuiltinModule('node:fs')` 返回的是真正的 `fs`，uid 与 seccomp 域和宿主机完全一致。白名单只挡得住「经 host 申请」的流量，租户一伸手就把它绕过去了。**这正是 Node 官方从不把 `worker_threads` 列为安全机制的原因：它消除的是 realm 级的属性链逃逸，给不了资源级的最小权限。** 要真正托管不可信代码，必须在它之外再叠 12.4.3 的 `--permission`——实测叠上后 `[C]` 里的 `fs` 调用会抛 `ERR_ACCESS_DENIED`（注意 `--permission` 也管不住 `process.env`，它没有 env 权限项），或者更彻底地直接上进程/OS 边界。libuv 与原生层的 bug 依旧共享地址空间这一层，从 `[C]` 起就无需假设引擎有漏洞：一条 `getBuiltinModule` 就够了。
 
 ### 12.4.3 再进一步：运行期默认拒绝
 

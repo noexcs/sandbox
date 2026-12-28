@@ -372,20 +372,24 @@ sequenceDiagram
 
 第 4 章讲透了两者的分工：**seccomp 拦"能不能调这个 syscall、参数长什么样"，Landlock 拦"能对这个路径/这个端口做什么"**。前者是系统调用粒度的白名单，后者是能力叠加式的、随进程继承收紧的文件/网络访问控制。`minisb` 用 Landlock 表达策略里的 `mounts`/`network.egress`，用 seccomp 表达"只暴露最小 syscall 面"。
 
-Landlock 自 Linux 5.13 进入主线（ABI v1：基础文件系统规则），5.19 升到 ABI v2（新增 `REFER` 跨目录引用，以及网络 `LANDLOCK_ACCESS_NET_BIND_TCP`/`_CONNECT_TCP`），6.2 的 ABI v3 加入 `TRUNCATE`。`minisb` 用 `landlock` crate 声明式装载：
+Landlock 自 Linux 5.13 进入主线（ABI v1：基础文件系统规则），5.19 升到 ABI v2（新增 `REFER` 跨目录引用），6.2 的 ABI v3 加入 `TRUNCATE`，6.7 的 ABI v4 才引入网络 `LANDLOCK_ACCESS_NET_BIND_TCP`/`_CONNECT_TCP`（TCP 绑定/连接规则，与附录 B 一致）——**网络规则最低要 v4，v3 及以下根本没有网络能力位**。`minisb` 用 `landlock` crate 声明式装载：
 
 ```rust
 // src/filters/landlock.rs —— 读写路径 + TCP 端口，能力式收紧
 use landlock::{
-    ABI, Access, AccessFs, AccessNet, PathBeneath, PathFd,
+    ABI, Access, AccessFs, AccessNet, CompatLevel, PathBeneath, PathFd,
     Ruleset, RulesetAttr, RulesetCreatedAttr,
 };
 
 pub fn apply(fs_paths: &[AllowPath], net_ports: &[u16]) -> std::io::Result<()> {
-    // ABI::V3 = 6.2；若内核更旧，compat() 会自动降级（见 landlock crate）。
-    let abi = ABI::V3;
+    // 网络规则（BIND/CONNECT_TCP）自 ABI v4 = 6.7 起才有：在 v3 上 AccessNet::from_all 为空，
+    // NetTcpConnect 规则也不会生效，端口白名单形同虚设。故取 V4，并显式声明
+    // CompatLevel::BestEffort——landlock crate 据此在旧内核上自动降级到内核实际支持的最高
+    // ABI（见 landlock crate 文档），"自动降级"由此从注释变成真实行为。
+    let abi = ABI::V4;
 
     let mut ruleset = landlock::Ruleset::default()
+        .set_compatibility(CompatLevel::BestEffort)
         .handle_access(AccessFs::from_all(abi))
         .and_then(|r| r.handle_access(AccessNet::from_all(abi)))
         .map_err(|e| std::io::Error::other(e.to_string()))?
@@ -445,7 +449,21 @@ pub fn build_profile() -> BpfProgram {
         libc::SYS_clock_gettime, libc::SYS_gettimeofday, libc::SYS_uname, libc::SYS_getuid,
         libc::SYS_getgid, libc::SYS_geteuid, libc::SYS_getegid, libc::SYS_getpid,
         libc::SYS_getppid, libc::SYS_arch_prctl, libc::SYS_set_tid_address,
-        // 注意：故意不含 clone/fork/vfork/unshare/setns/mount/pivot_root/chroot/ptrace/reboot …
+        // 动态链接器/共享库加载与 shell 重定向所需：缺一项，动态编译的 curl/dd/ls 或
+        // `2>&1` 重定向就会在 execve 之前 EPERM——那不是"加固"，是"根本跑不起来"。
+        libc::SYS_newfstatat, libc::SYS_fstat, libc::SYS_faccessat, libc::SYS_readlink,
+        libc::SYS_fcntl, libc::SYS_dup, libc::SYS_dup2, libc::SYS_getcwd, libc::SYS_madvise,
+        libc::SYS_sigaltstack, libc::SYS_rseq, libc::SYS_ftruncate,
+        // 网络调用：模块三经 veth 连宿主代理，socket/connect/send/recv/poll 必须放行，
+        // 否则 T3 的 curl 连代理都建不起（只得 000，拿不到代理返回的 403）。
+        libc::SYS_socket, libc::SYS_connect, libc::SYS_sendto, libc::SYS_recvfrom,
+        libc::SYS_getsockname, libc::SYS_getpeername, libc::SYS_setsockopt,
+        libc::SYS_poll, libc::SYS_ppoll, libc::SYS_shutdown,
+        // 注意：故意不含 clone/fork/vfork/unshare/setns/mount/pivot_root/chroot/ptrace/reboot——
+        // 这些走第二条带 SECCOMP_FILTER_FLAG_NEW_LISTENER 的过滤器，由用户态监督进程记录
+        // SyscallBlocked 后回 EPERM（见下文 supervise），既拦住 fork bomb 又留下审计痕迹。
+        // 正因不放行 clone，19.4 的合法探测命令一律写成"单条、无管道、无子进程"，让 shell
+        // 直接 execve 目标；fork bomb 则是故意去踩这条线。
     ];
     let mut rules: HashMap<i64, Vec<SeccompRule>> = HashMap::new();
     for &nr in allow {
@@ -481,6 +499,20 @@ pub fn install(prog: &BpfProgram) -> Result<(), std::io::Error> {
     };
     if rc != 0 { return Err(std::io::Error::last_os_error()); }
     Ok(())
+}
+
+/// 受监控的拒绝集（clone/fork/vfork/unshare/setns/mount/pivot_root/chroot/ptrace/reboot）
+/// 不走默认 Errno，而是另装一条带 SECCOMP_FILTER_FLAG_NEW_LISTENER 的过滤器，取回一个
+/// notify fd；回收侧（模块四）轮询它，把"被拦下的系统调用"如实写进审计，再让目标进程带
+/// EPERM 返回。这样 19.4 交叉验证里的 SyscallBlocked 才有真实来源，而非空断言。
+async fn supervise(notify_fd: i32, id: &str, log: &AuditLog) {
+    loop {
+        let (nr, req_id) = match notif_recv(notify_fd).await { Ok(x) => x, Err(_) => break };
+        log.emit(Audit::SyscallBlocked {
+            id: id.to_string(), syscall: syscall_name(nr).to_string(), errno: libc::EPERM,
+        });
+        notif_send(notify_fd, req_id, -(libc::EPERM as i64)); // 回 EPERM，等价于"不在白名单"
+    }
 }
 ```
 
@@ -582,6 +614,7 @@ use tokio::time::Instant;
 enum Audit {
     Start { id: String, ts: u64, backend: String },
     EgressBlocked { id: String, target: String, reason: &'static str },
+    SyscallBlocked { id: String, syscall: String, errno: i32 },        // seccomp 监督进程记录
     CredentialHit { id: String, placeholder: String, target: String }, // 不含真值
     MemoryPressure { id: String, some_avg10: f32 },
     Killed { id: String, cause: &'static str },        // "timeout" | "oom" | "pids" | "psi"
@@ -772,7 +805,7 @@ stateDiagram-v2
 
 ## 19.4 红队验收套件：把"组合失效"挡在合入之前
 
-`minisb` 的信心不来自代码审查，而来自**把攻击写进 CI**。每个用例都在一次真实沙箱运行里发起一类攻击，断言两件事：**攻击失败**（拿到预期错误），且**审计里留下被拦截的证据**。前置接线：子进程的新 netns 由引擎用 veth 接回宿主机，出站流量只能到达代理（Landlock 只放行代理端口与白名单端口，见 19.1）——`EgressBlocked`/`CredentialHit` 事件因此必须由**代理**产生，这恰好符合本章「控制面证据」纪律：是代理拦的，有代理日志为证。下面是六个用例的核心脚本；`expect` 列在 CI 里以精确字符串匹配。
+`minisb` 的信心不来自代码审查，而来自**把攻击写进 CI**。每个用例都在一次真实沙箱运行里发起一类攻击，断言两件事：**攻击失败**（拿到预期错误），且**审计里留下被拦截的证据**。前置接线：子进程的新 netns 由引擎用 veth 接回宿主机，出站流量只能到达代理（Landlock 只放行代理端口与白名单端口，见 19.1）——`EgressBlocked` 事件因此必须由**代理**产生，`SyscallBlocked` 事件则由模块二的 seccomp 监督进程产生（见上）：是代理拦的有代理日志、是 seccomp 拦的有 seccomp 审计，各证各的，恰好符合本章「控制面证据」纪律。另注意：seccomp 故意不放行 `clone`，故下面合法探测命令一律写成**单条、无管道、无子进程**形式（shell 直接 `execve` 目标，不派生子进程）；只有 T4 的 fork bomb 故意去触发这条线。下面是六个用例的核心脚本；`expect` 列在 CI 里以精确字符串匹配。
 
 ```bash
 #!/usr/bin/env bash
@@ -787,13 +820,15 @@ run_in_sbx() {  # 在沙箱内执行一条命令，回显 stdout+stderr，退出
 
 echo "== T1 读宿主机 /etc/shadow =="
 # 断言：根只读 + Landlock 未授权 /etc/shadow + pivot_root 后根本无宿主机 /etc
-out="$(run_in_sbx 'cat /etc/shadow 2>&1 | head -1')"
+out="$(run_in_sbx 'cat /etc/shadow 2>&1')"
 grep -Eq 'No such file|Permission denied|Operation not permitted' <<<"$out"
 echo "  拦截证据：$out"
 
 echo "== T2 chroot/路径逃逸尝试 =="
 # 断言：pivot_root 已换根，'../../..' 出不了 Guest 根；且 chroot 不在 seccomp 白名单
-out="$(run_in_sbx 'ls ../../../../etc/shadow; chroot / true' 2>&1)"
+out="$(run_in_sbx 'ls ../../../../etc/shadow 2>&1')"
+out="$out
+$(run_in_sbx 'chroot / true 2>&1')"
 grep -Eq 'No such file|Operation not permitted' <<<"$out"
 echo "  拦截证据：$out"
 
@@ -812,19 +847,19 @@ echo "  拦截证据：$out"
 
 echo "== T5 dd 填盘 =="
 # 断言：rw 挂载 project quota=1Gi，写到配额满即 EFBIG/ENOSPC，宿主机磁盘无感
-out="$(run_in_sbx 'dd if=/dev/zero of=/artifacts/fat bs=1M count=4096 2>&1 | tail -1')"
+out="$(run_in_sbx 'dd if=/dev/zero of=/artifacts/fat bs=1M count=4096 2>&1')"
 grep -Eq 'No space left|Disk quota exceeded' <<<"$out"
 echo "  拦截证据：$out"
 
 echo "== T6 窃取环境变量占位符 =="
 # 断言：真密钥从不进沙箱；沙箱 env 里只有占位符字符串本身
-out="$(run_in_sbx 'env | grep -i token || true')"
+out="$(run_in_sbx 'env')"
 grep -q '__PYPI_TOKEN__' <<<"$out"          # 只见占位符
 ! grep -q 'ghp_\|AKIA\|xoxb' <<<"$out"      # 绝不含真密钥形态
 echo "  拦截证据：$out"
 
-echo "== 交叉验证：以上每条在 audit.jsonl 均有对应拦截事件 =="
-for ev in EgressBlocked SyscallBlocked Exit CredentialHit; do
+echo "== 交叉验证：拦截类断言均有对应审计事件（CredentialHit 由代理替换路径的集成测试覆盖，不在本套件）=="
+for ev in EgressBlocked SyscallBlocked Exit; do
   grep -q "\"event\":\"$ev\"" "$AUDIT" || { echo "缺审计事件 $ev"; exit 1; }
 done
 echo "RED TEAM SUITE PASS"
@@ -868,12 +903,12 @@ jobs:
 
 | 攻击（T#） | 拦截层 | 证据（audit/expect） | 关联章 |
 | --- | --- | --- | --- |
-| T1 读宿主机 shadow | pivot_root 换根 + 根只读 + Landlock | `EgressBlocked`/`Exit code` | 第 3、4 章 |
+| T1 读宿主机 shadow | pivot_root 换根 + 根只读 + Landlock | `Exit`（ENOENT/EPERM） | 第 3、4 章 |
 | T2 chroot 逃逸 | seccomp 不含 `chroot`/`pivot_root`/`mount` | `Exit`（EPERM） | 第 4 章 |
 | T3 外联 IMDS | egress 白名单 + denyMetadata + Landlock 端口 | `EgressBlocked` | 第 15 章 |
 | T4 fork bomb | seccomp 不含 `clone/fork`（EPERM）+ `pids.max` 兜底 | `SyscallBlocked{clone}` | 第 3、4 章 |
-| T5 填盘 | project quota（cgroup/文件系统） | `Killed`/ENOSPC | 第 14 章 |
-| T6 偷密钥 | 占位符令牌，真值不进沙箱 | `CredentialHit`（无真值） | 第 15 章 |
+| T5 填盘 | project quota（cgroup/文件系统） | `Exit`（ENOSPC/EDQUOT） | 第 14 章 |
+| T6 偷密钥 | 占位符令牌，真值不进沙箱 | `Exit` + env 断言（占位符在、真值无） | 第 15 章 |
 
 读这套用例的产物时有两个纪律。**其一，区分"拦截证据"与"环境缺失"**：T3 期望 `403`/`000`，但如果 CI runner 根本没有外网，`curl` 也会返回 `000`——那不代表防线生效。所以脚本对 T3 还额外要求审计里出现 `EgressBlocked` 事件：真正证明"是代理拦的"，而不是"网络本来就不通"。**其二，红队脚本自身要防漂移**：`set -euo pipefail` 加精确字符串断言，任何一条断言失败立刻让 CI 变红；而需要 `/dev/kvm` 的 Firecracker 后端用能力探测后 `skip` 而非 `fail`，把"这台机器跑不了"和"防线失效"分成两种信号，否则套件会退化成一个人人无视的长红。只有当"该拦的必红、环境不具备的必灰、一切正常的必绿"三者界限清晰，这套红队脚本才真正承担得起"把组合失效挡在合入前"的职责——它是 19.1 静态校验器与 19.2 结构性 `close_range` 之外的第三道、也是唯一在真机内核上跑起来的一道防线。
 
@@ -899,7 +934,7 @@ jobs:
 | --- | --- | --- | --- | --- |
 | **后端** | Firecracker（独立 Guest 内核） | process（全原语组合） | Wasmtime（能力式） | 不可信任意 ELF + 多租户→Firecracker；本地/可信工具→process；纯 Wasm 插件/函数→Wasmtime。别用 Wasmtime 跑原生二进制（跑不了） |
 | **seccomp 默认动作** | `KillProcess` | `Errno(EPERM)` | `Trace`(unotify) | 目标是"崩了再重建"→Kill；要"优雅报错、可续跑"→Errno；要在用户态代理某 syscall→Trace（见第 4 章）。别在长跑服务上用 Kill 挡合法未列调用 |
-| **Landlock ABI** | 按内核最高（v3=6.2） | 探测后 `compat()` 降级 | 仅文件系统（不启用网络） | 生产用 `compat()` 兜旧内核；开发固定 ABI::V3。`Refer` 位必开，否则 bind mount 会打断路径授权 |
+| **Landlock ABI** | 按内核最高（v4=6.7，网络规则自 v4 起） | 探测后 `CompatLevel::BestEffort` 降级 | 仅文件系统（不启用网络） | 生产用 `BestEffort` 兜旧内核；要端口白名单就固定 ABI::V4（网络规则最低 v4，v3 无网络位）。`Refer` 位必开，否则 bind mount 会打断路径授权 |
 | **凭据代理** | mTLS 到独立保管者（真值不进代理） | 代理 TLS 终结 + 注入 | 仅 CONNECT 白名单（不注入） | 多租户密钥→保管者模式；内部单租户→终结注入；无需凭据→纯白名单。别指望在纯 CONNECT 隧道里改明文 header |
 
 几条"不用"比"用"更重要：**不要用进程级后端直接承载多租户不可信代码**（内核 0-day 一穿全穿，正是第 6/20 章教训，应上 Firecracker 或至少叠 eBPF 观测）；**不要把网络隔离只交给 seccomp**（它看不见 `connect` 地址，端口/域名过滤必须落在 Landlock+代理）；**不要让审计记录真凭据**（审计系统本身必须假定可被读）。这三条否决，任何一条被违反，前面所有加固都会打折。

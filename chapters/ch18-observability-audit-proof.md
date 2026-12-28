@@ -130,8 +130,8 @@ spec:
         operator: "Equal"
         values: ["/etc/shadow", "/root/.ssh/id_ed25519"]
       matchBinaries:
-      - operator: "In"
-        values: ["^/usr/bin/", "^/usr/local/bin/", "^/app/"]
+      - operator: "Prefix"        # Prefix 匹配路径前缀；In 只比对完整可执行路径，不解析正则
+        values: ["/usr/bin/", "/usr/local/bin/", "/app/"]
         followChildren: true      # Agent 后续 fork/exec 的子进程同样受约束
       matchActions:
       - action: Sigkill
@@ -151,7 +151,7 @@ spec:
     selectors:
     - matchArgs:
       - index: 0
-        operator: "InDAddr"       # sock 参数用地址/端口谓词：InDAddr / NotDAddr / InPort …
+        operator: "DAddr"         # sock 参数用地址/端口谓词：DAddr / NotDAddr / SPort / DPort / Protocol …
         values: ["169.254.0.0/16"]
       matchActions:
       - action: Sigkill
@@ -406,7 +406,7 @@ stateDiagram-v2
 
 ```text
 hash[0] = 0…0                          # 创世值
-hash[n] = SHA256( bytes(hash[n-1]) || canonical_json(event[n]) )
+hash[n] = SHA256( bytes(hash[n-1]) || canonical_json(record[n]) )   # record = seq/ts_ns/collector 信封 + event 正文
 ```
 
 三个必须做对、也最容易做错的细节：
@@ -565,7 +565,8 @@ TIME     UID  PCOMM            PID    PPID   RET ARGS
 #!/usr/bin/env python3
 """单文件哈希链审计日志：追加 / 验证 / 封印锚点。约 100 行，仅依赖标准库。
 
-链式规则:  hash[n] = SHA256( bytes(hash[n-1]) || canonical_json(event[n]) )
+链式规则:  hash[n] = SHA256( bytes(hash[n-1]) || canonical_json(record[n]) )
+           record[n] = {seq, ts_ns, collector, event} —— 信封与正文一并入摘要，改任一个都破坏链。
 封印动作:  seal 把当前链头写入 <log>.anchor，用于检出尾部截断（生产环境应送透明日志）。
 """
 import argparse, hashlib, json, os, sys, time
@@ -589,8 +590,9 @@ def tail(path: str):
     return json.loads(lines[-1])["hash"], len(lines)
 
 
-def compute_hash(prev: str, event: dict) -> str:
-    return hashlib.sha256(bytes.fromhex(prev) + canonical(event)).hexdigest()
+def compute_hash(prev: str, record: dict) -> str:
+    """摘要覆盖链指针 prev 与记录 record（seq/ts_ns/collector/event）；信封入摘要后改时间戳或采集器同样破坏链。"""
+    return hashlib.sha256(bytes.fromhex(prev) + canonical(record)).hexdigest()
 
 
 def cmd_append(args) -> int:
@@ -602,11 +604,11 @@ def cmd_append(args) -> int:
     rec = {
         "seq": count + 1,
         "ts_ns": args.ts if args.ts is not None else time.time_ns(),
-        "collector": os.uname().nodename,          # 采集器身份；不采信沙箱内时钟与主机名
+        "collector": args.collector or os.uname().nodename,   # 采集器身份；不采信沙箱内时钟与主机名
         "prev": prev,
         "event": event,
     }
-    rec["hash"] = compute_hash(prev, event)
+    rec["hash"] = compute_hash(prev, {k: rec[k] for k in ("seq", "ts_ns", "collector", "event")})
     with open(args.log, "a", encoding="utf-8") as f:
         f.write(canonical(rec).decode() + "\n")
     print(f"appended seq={rec['seq']} hash={rec['hash'][:16]}…")
@@ -629,12 +631,12 @@ def cmd_verify(args) -> int:
             if rec["prev"] != prev:
                 print(f"BROKEN line {lineno}: prev 指针与上一条 hash 不符 —— 前缀被整体替换")
                 return 1
-            expect = compute_hash(prev, rec["event"])
+            expect = compute_hash(prev, {k: rec[k] for k in ("seq", "ts_ns", "collector", "event")})
             if expect != rec["hash"]:
-                print(f"BROKEN line {lineno}: seq={rec['seq']} 事件内容与 hash 不匹配")
+                print(f"BROKEN line {lineno}: seq={rec['seq']} 记录（含时间戳、采集器）与 hash 不匹配")
                 print(f"  期望 {expect}")
                 print(f"  实际 {rec['hash']}")
-                print("  → 该条事件被篡改；其后所有条目的 hash 也随之对不上")
+                print("  → 该条记录被篡改（正文或信封字段任一）；其后所有条目的 hash 也随之对不上")
                 return 1
             prev, checked = rec["hash"], checked + 1
     print(f"OK: {checked} 条记录，链完整，链头 {prev}")
@@ -667,6 +669,7 @@ def main(argv=None) -> int:
     a.add_argument("--log", required=True)
     a.add_argument("--event", required=True, help="JSON 对象")
     a.add_argument("--ts", type=int, default=None, help="采集侧纳秒时间戳，默认 time.time_ns()")
+    a.add_argument("--collector", default=None, help="采集器身份，默认取本机主机名 os.uname().nodename")
     a.set_defaults(fn=cmd_append)
     v = sub.add_parser("verify", help="校验整条链 + 锚点")
     v.add_argument("--log", required=True)
@@ -686,7 +689,7 @@ if __name__ == "__main__":
 
 ```bash
 rm -f audit.jsonl audit.jsonl.anchor
-A() { python3 audit_chain.py append --log audit.jsonl --ts "$1" --event "$2"; }
+A() { python3 audit_chain.py append --log audit.jsonl --collector host-a --ts "$1" --event "$2"; }
 A 1766000000000000000 '{"type":"sandbox.start","sandbox_id":"sbx-7f2a","image_digest":"sha256:9c1e…b4","policy_digest":"sha256:4ab0…7d"}'
 A 1766000012000000000 '{"type":"exec","pid":4122,"comm":"python3","argv":["python3","run.py"],"cgroup_id":2814}'
 A 1766000013000000000 '{"type":"openat","pid":4122,"path":"/app/data/input.csv","flags":["O_RDONLY"],"result":0}'
@@ -694,46 +697,71 @@ A 1766000047000000000 '{"type":"openat","pid":4122,"path":"/etc/shadow","flags":
 A 1766000047500000000 '{"type":"connect","pid":4122,"daddr":"169.254.169.254:80","verdict":"deny"}'
 A 1766000047600000000 '{"type":"sandbox.destroy","reason":"policy_violation"}'
 python3 audit_chain.py verify --log audit.jsonl
+cp audit.jsonl audit.jsonl.pristine   # 存一份干净副本，供后续各篡改演示各自复原
 ```
 
 ```text
-appended seq=1 hash=ba97c46f729b58c9…
-appended seq=2 hash=6dfe50090291db0f…
-appended seq=3 hash=95d1fe42c9ee653f…
-appended seq=4 hash=e277578fc1df5741…
-appended seq=5 hash=fb2e5e618d6eef92…
-appended seq=6 hash=5f66bb3871614697…
-OK: 6 条记录，链完整，链头 5f66bb3871614697af17744248a006516295b79d0fb73dca224f4ad0a2215021
+appended seq=1 hash=f5f637a53db463e3…
+appended seq=2 hash=e36d682d1599ecfb…
+appended seq=3 hash=e8c3e351d8911b80…
+appended seq=4 hash=115fd9591cf72125…
+appended seq=5 hash=294b956d0f743105…
+appended seq=6 hash=0f68fb6d01f82225…
+OK: 6 条记录，链完整，链头 0f68fb6d01f82225b672489b19f956545f4a453b6d87b03f37756c804031c4ce
 NOTE: 无锚点文件，尾部截断无法检出（见 18.3 节 seal / 透明日志）
 ```
 
-**第二步：篡改中间一条（把第 4 条的 `/etc/shadow` 改成 `/etc/hostname`）**
+**第二步：篡改中间一条正文（把第 4 条的 `/etc/shadow` 改成 `/etc/hostname`，只动 event，不碰 hash 与信封）**
+
+```bash
+cp audit.jsonl.pristine audit.jsonl
+python3 -c 'import json;p="audit.jsonl";L=open(p).read().splitlines();r=json.loads(L[3]);r["event"]["path"]="/etc/hostname";L[3]=json.dumps(r,sort_keys=True,separators=(",",":"));open(p,"w").write("\n".join(L)+"\n")'
+python3 audit_chain.py verify --log audit.jsonl
+```
 
 ```text
-BROKEN line 4: seq=4 事件内容与 hash 不匹配
-  期望 fb300029c9bfd6df2b32f5cc104b6eeb5193a63cadc51f354e8b7a0d4d6ea1bb
-  实际 e277578fc1df574163b615466bc207dfc41328e06065b40d00bad01be64f6b02
-  → 该条事件被篡改；其后所有条目的 hash 也随之对不上
+BROKEN line 4: seq=4 记录（含时间戳、采集器）与 hash 不匹配
+  期望 d35eaf7623e32eec085c66ae92d6ae1bb9dfeaf1b3d358dfcd75cf64fbd742dc
+  实际 115fd9591cf72125327971b9bfe0c629dd48402273ec468d3b9050634d054ee5
+  → 该条记录被篡改（正文或信封字段任一）；其后所有条目的 hash 也随之对不上
 exit=1
 ```
 
-**第三步：封印后截断尾部（模拟"只删最后一条"）**
+**第三步：只改信封里的时间戳（把第 4 条 `ts_ns` 往后拨 1 纳秒，正文、hash、prev 都不动）**
 
 ```bash
+cp audit.jsonl.pristine audit.jsonl
+python3 -c 'import json;p="audit.jsonl";L=open(p).read().splitlines();r=json.loads(L[3]);r["ts_ns"]=1766000000000000001;L[3]=json.dumps(r,sort_keys=True,separators=(",",":"));open(p,"w").write("\n".join(L)+"\n")'
+python3 audit_chain.py verify --log audit.jsonl
+```
+
+```text
+BROKEN line 4: seq=4 记录（含时间戳、采集器）与 hash 不匹配
+  期望 64f680ef2f0bc1c81619bcf530f994b5ea055b2b934d118de33013befeeb8f94
+  实际 115fd9591cf72125327971b9bfe0c629dd48402273ec468d3b9050634d054ee5
+  → 该条记录被篡改（正文或信封字段任一）；其后所有条目的 hash 也随之对不上
+exit=1
+```
+
+**第四步：封印后截断尾部（模拟"只删最后一条"）**
+
+```bash
+cp audit.jsonl.pristine audit.jsonl
+rm -f audit.jsonl.anchor
 python3 audit_chain.py seal --log audit.jsonl          # 封印在第 6 条之后的链头
 head -n 5 audit.jsonl > tmp && mv tmp audit.jsonl      # 攻击者删掉最后一条
 python3 audit_chain.py verify --log audit.jsonl
 ```
 
 ```text
-sealed head=5f66bb3871614697af17744248a006516295b79d0fb73dca224f4ad0a2215021 -> audit.jsonl.anchor
-OK: 5 条记录，链完整，链头 fb2e5e618d6eef92b21bc9810319f268848cbf89be2602df858c9407d7dbaa13
-WARNING: 链头与封印值不一致（封印 5f66bb3871614697… vs 当前 fb2e5e618d6eef92…）
+sealed head=0f68fb6d01f82225b672489b19f956545f4a453b6d87b03f37756c804031c4ce -> audit.jsonl.anchor
+OK: 5 条记录，链完整，链头 294b956d0f7431056915762748ca68e7a23e30042fa4c7d233f51f97b29b8e1e
+WARNING: 链头与封印值不一致（封印 0f68fb6d01f82225… vs 当前 294b956d0f743105…）
   → 封印之后追加过记录又被删除，或尾部/整段被替换 —— 封印时刻的记录被截断
 exit=1
 ```
 
-**读这三段输出**：第二步是哈希链的本行——改中间必被抓。第三步才是要点：删尾后的 5 条记录**自身完全自洽**（`OK: 5 条记录，链完整`），单看文件毫无破绽，只有外部锚点说得出"这里少了一条"。把 `seal` 的落盘目标换成透明日志或 TEE 签名，就是阶梯的第 3、4 级。
+**读这四段输出**：第二步改正文、第三步改信封里的时间戳——因为摘要覆盖了 `seq/ts_ns/collector/event` 整个记录，两者都会破坏链被当场抓出；若只对 `event` 正文求摘要，第三步改 `ts_ns` 就悄无声息地通过了。第四步才是要点：删尾后的 5 条记录**自身完全自洽**（`OK: 5 条记录，链完整`），单看文件毫无破绽，只有外部锚点说得出"这里少了一条"。把 `seal` 的落盘目标换成透明日志或 TEE 签名，就是阶梯的第 3、4 级。
 
 ## 18.5 案例复盘：遥测生产者被入侵，与一个时钟陷阱
 

@@ -26,7 +26,7 @@
 
 **目录级 CoW（OverlayFS）**。联合文件系统（Overlay Filesystem, OverlayFS）把多个只读 lower 层叠在一个可写 upper 层之上。它不是通用的 CoW 文件系统，而是**在层之间做按需 copy-up**：第一次写一个 lower 层的文件时，把它整份复制到 upper 再改。删除用一个字符设备 0:0 的白出文件（Whiteout file）标记；目录的删除或「遮盖下层同名目录」靠给目录打 `trusted.overlay.opaque = "y"` 扩展属性（xattr），使下层同名内容整体不可见。第 6 章已把 OverlayFS 的层与白出文件作为容器隔离边界讲透，这里只补充与本章主题相关的两个性能事实：
 
-- **跨层 rename 的隐藏代价**：`rename(2)` 一个只存在于 lower 层的目录，会触发整棵子树 copy-up 到 upper——因为 OverlayFS 必须保证旧路径上仍能访问下层内容。一次 `mv node_modules/ node_modules.bak/` 就可能因此把 upper 撑爆。
+- **跨层目录 rename 的隐藏代价**：`rename(2)` 一个只存在于 lower 层（尚未 copy-up）的目录，默认直接返回 `EXDEV`——OverlayFS 不肯悄悄改写下层目录的位置语义。此时 `mv` 退化成用户态的「递归复制 + 删源」，整棵子树被重新写一遍进 upper：一次 `mv node_modules/ node_modules.bak/` 就能把 upper 撑爆。要分清代价的出处——撑爆 upper 的是 `mv` 的用户态回退，不是内核的 copy-up。内核文档里的 `redirect_dir=on` 才是正解：rename 得以成功，内核只 copy-up 目录本身，并在 upper 打一个 `trusted.overlay.redirect` xattr 记下原路径，**目录下的内容一个字节都不复制**；代价是旧路径不再可见、依赖 xattr 支持，且老内核与部分备份/镜像工具不认这个 xattr，启用前要评估兼容与安全取舍。
 - **单写者模型**：多个 upper 并发写同一 lower 文件各自 copy-up 会互相覆盖；OverlayFS 要求单个 upper/lower 组合只能被一个实例可写挂载，这是容器运行时每个容器独立 upper 的根因。
 
 **文件级 CoW（ZFS / Btrfs）**。这两者是真正的 CoW 文件系统：任何写操作都不原地覆盖，而是写新块、更新事务化元数据里的指针、旧块在最后一个引用释放前保持有效。快照因此天然近乎零成本——它只是把当前元数据的引用钉住。Btrfs 的 `btrfs subvolume snapshot` 与 ZFS 的 `zfs snapshot` 都是 O(元数据) 秒级操作；克隆（clone / ZFS `zfs clone`）则创建一个可独立写入的快照副本，同样 O(元数据)。代价是：CoW 文件的物理块散落，随机读与数据库类负载性能劣化；ZFS 的 ARC 缓存与 Btrfs 的碎片整理（`balance`）各有一套运维心智；配额方面 ZFS 用 `refquota`/`quota` 干净利落，Btrfs 的 qgroup 配额则出了名的偏慢。
@@ -40,7 +40,7 @@
 | 克隆/分叉成本 | 新建 upper 层，共享 lower | 新薄卷指向同块 | `clone`/`snap` O(元数据) |
 | 与文件系统无关 | 是（只管目录） | 是（Guest 内任意 fs） | 否（要求本 fs） |
 | 随机写 / 数据库负载 | 好（upper 原地写） | 每次写多一次拷贝 | 差（CoW 放大） |
-| 主要失效模式 | 跨层 rename copy-up 撑爆 upper | 元数据设备满→pool 只读 | qgroup 慢 / 碎片整理卡顿 |
+| 主要失效模式 | 未开 `redirect_dir` 时跨层 mv 退化为递归复制、撑爆 upper | 元数据设备满→pool 只读 | qgroup 慢 / 碎片整理卡顿 |
 | 典型沙箱用途 | 容器 rootfs 分层 | VM 磁盘快照/克隆 | 备份、检查点存储池 |
 
 结论：容器 rootfs 用 OverlayFS（快、与镜像层模型同构）；MicroVM 磁盘快照与分叉用 dm-thin 或 qcow2 backing chain（粒度与 fs 无关）；作为「检查点归档池」长期保留历史时 ZFS/Btrfs 的低快照开销最舒服。三者常叠加使用——OverlayFS 负责镜像分层，dm-thin 负责 VM 磁盘的时间旅行。
@@ -259,7 +259,13 @@ sudo cat "$CG/io.stat"
 set -euo pipefail
 POOL_BYTES=$((1<<30))            # 数据 1 GiB
 META_BYTES=$((256<<20))          # 元数据 256 MiB（起步值）
-WORK=$(mktemp -d); trap 'umount /mnt/v1 /mnt/v2 2>/dev/null || true; dmsetup remove_all 2>/dev/null || true; losetup -D || true; rm -rf "$WORK"' EXIT
+WORK=$(mktemp -d)
+# 清理只针对本实验的对象：dmsetup remove_all 会连宿主上的 LVM/LUKS 一并拆掉，losetup -D 会 detach 全部 loop 设备
+trap 'umount /mnt/v0 /mnt/v1 /mnt/v2 2>/dev/null || true
+      dmsetup remove snap1 2>/dev/null || true; dmsetup remove vol0 2>/dev/null || true; dmsetup remove pool 2>/dev/null || true
+      losetup -d "${D:-}" "${M:-}" 2>/dev/null || true
+      rm -rf "$WORK"' EXIT
+mkdir -p /mnt/v0 /mnt/v1 /mnt/v2
 
 truncate -s "$POOL_BYTES" "$WORK/data.img"
 truncate -s "$META_BYTES" "$WORK/meta.img"
@@ -267,7 +273,9 @@ D=$(losetup -f --show "$WORK/data.img")
 M=$(losetup -f --show "$WORK/meta.img")
 
 # 1) 建 thin pool：表 = "0 <size> thin-pool <meta_dev> <data_dev> <block> <low_water>"
-TOTAL=$(($(blockdev --getsz "$D") / 512))
+# blockdev --getsz 返回的已经是 512 字节扇区数，直接用；再除一次 512 会建出 2 MiB 的小卷
+TOTAL=$(blockdev --getsz "$D")
+[ "$TOTAL" -eq $((POOL_BYTES / 512)) ] || { echo "扇区数与预期不符: $TOTAL"; exit 1; }
 echo "0 $TOTAL thin-pool $M $D 128 1024" | dmsetup create pool
 # 2) 建第一个薄卷（dev_id 0）：先 message 分配，再 create 线性映射
 dmsetup message /dev/mapper/pool 0 "create_thin 0"
@@ -338,11 +346,15 @@ echo "前滚到CP1: $(cat "$B/mnt/hello.txt")"        # 预期: v2 edited
 
 **时间线**：2019 年 2 月 11 日，runc 披露 CVE-2019-5736，评级高危，几乎所有用 `runc` 跑容器的云和 CI 都在影响范围内，Docker、Kubernetes、containerd、CRI-O 无一幸免。
 
-**根因（文件系统视角）**。`docker exec`/`runc exec` 进入一个已运行容器时，`nsenter` 辅助进程需要执行**宿主机上的 runc 二进制**。它通过 `/proc/self/exe` 这条路径去定位自己——而 `/proc/self/exe` 是一个由内核维护的**符号链接**，指向当前进程的可执行文件。攻击者在容器里抢先做两件事：(1) 把 `/proc/sys/fs/binfmt_misc/register` 之类注册一个解释器脚本，让 runc 以 `/proc/self/exe` 作为解释器被执行；(2) 打开 `/proc/<runc_pid>/exe`——由于 runc 进程此时已进入容器的挂载命名空间、且非 dumpable 位被清除，容器内的恶意进程得以**以写模式打开这个指向宿主机二进制的符号链接**，先 `truncate` 再写入。结果：宿主机上的 runc 二进制被替换成攻击者代码，下一次任何容器执行 `runc` 时就在**宿主机**上下文运行了恶意载荷。
+**根因（文件系统视角）**。`docker exec`/`runc exec` 进入一个已运行容器时，runc 派生的辅助进程先 `setns` 进入容器的各个命名空间，然后**重新执行宿主机上的 runc 自身**（`runc init`），由后者在容器里拉起目标命令。runc 用来回答「我的可执行文件在哪」的正是 `/proc/self/exe`——一个由内核维护、指向当前进程可执行文件的**符号链接**，而此刻它已经站在容器的挂载视图里。攻击者据此分三步：
+
+1. **让 runc 执行到 `/proc/self/exe`**。把容器里即将被 `runc exec` 拉起的那个二进制（默认就是 `/bin/sh`）换成一个脚本，首行写 `#!/proc/self/exe`。内核处理 shebang 时按「当前进程」解析这条路径，于是被 exec 的仍是 runc 自己：人已经进了容器，权限还留在宿主机上。
+2. **拿到指向宿主机 runc 的文件描述符**。容器内进程打开 `/proc/<runc_pid>/exe`。runc 那时早已设置 `PR_SET_DUMPABLE=0`（CVE-2016-9962 之后的既有防护），但默认配置下容器内进程与 runc 同为 uid 0，这条符号链接照样读得动，`open()` 回来的 fd 直接指向宿主机磁盘上的 runc 二进制。
+3. **等 runc 退出之后再写**。运行中的可执行文件受 `ETXTBSY` 保护，直接以写模式打开再 `truncate` 通常只会失败；而第 2 步那个 fd 在 runc 退出后依然有效，攻击者随后经它写入（例如打开 `/proc/self/fd/<n>` 的写模式），把宿主机上的 runc 换成攻击者代码。下一次任何容器执行 `runc`，载荷就在**宿主机**上下文运行。
 
 关键在于：`/proc/self/exe` 看起来只是个文件，但它跨过了命名空间边界把「容器内的一次 open」变成了「对宿主机二进制的 open」——又一次困惑的代理人（Confused Deputy），宿主机内核替容器解析了一个它本不该解析到的符号链接目标。这与 14.1.2 的符号链接攻击是**同一个病根的两个实例**：路径解析发生在特权方的挂载视图里，不可信方却控制了路径末端的符号链接。
 
-**修复**。runc 的修复分两路：一是通过 `memfd_create(2)` 把自身二进制复制到一个内存文件描述符、再从 fd 执行，从此不再经由「宿主机上可被覆盖的具名二进制」；二是确保 `nsenter` 在被污染前就以 `PR_SET_DUMPABLE=0` 让 `/proc/<pid>/exe` 变成不可被非属主读写的符号链接。核心思想是**把信任从「路径」迁移到「已打开的文件描述符」**——这正是 14.1.2 给出的通用处方。
+**修复**。主线只有一条：**执行不再经由宿主机上那块可被覆盖的具名二进制**。runc 在进入容器命名空间之前先用 `memfd_create(2)` 把自身镜像拷进一个匿名内存文件，再用 `fcntl(fd, F_ADD_SEALS, ...)` 打上 `F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL` 封存，最后从这个 fd 重新执行。此后容器上下文里出现的任何 `/proc/<pid>/exe` 指向的都是那块「读得到、改不了」的内存，宿主机的真身不再参与执行。需要澄清一点：`PR_SET_DUMPABLE=0` 并不是本 CVE 的补丁——它在 CVE-2016-9962 之后就已在 runc init 里，而且挡不住以 root 运行的容器进程读这条符号链接。核心思想仍是**把信任从「路径」迁移到「已打开且已封存的文件描述符」**——这正是 14.1.2 给出的通用处方。
 
 **启示**。procfs、sysfs 这些伪文件系统同样有「权限」与「跨边界引用」，不能因为它们是「内核给的元数据」就豁免威胁建模。任何特权进程在容器上下文附近触碰符号链接、或经由 `/proc/<pid>/` 间接引用宿主机对象，都要按符号链接逃逸来审计。
 

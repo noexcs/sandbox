@@ -305,7 +305,7 @@ def serve(c):
             c.sendall(d + b" |guest_time=" +
                       datetime.now().isoformat().encode())
 while True:
-    threading.Thread(target=serve, args=s.accept(), daemon=True).start()
+    threading.Thread(target=serve, args=(s.accept()[0],), daemon=True).start()
 PY
 scp -q -i id_rsa -o StrictHostKeyChecking=no echo_srv.py root@172.16.0.2:/root/
 ssh -i id_rsa -o StrictHostKeyChecking=no root@172.16.0.2 \

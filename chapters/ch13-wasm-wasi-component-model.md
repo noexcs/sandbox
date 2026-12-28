@@ -344,8 +344,8 @@ edition = "2021"
 
 [dependencies]
 anyhow = "1"
-# 示例基于 wasmtime 2x。wasi 在 2x 已从 core 拆到独立 crate；
-# 具体 linker 接线函数名随 minor 版本有出入，见正文说明。
+# 示例基于 wasmtime 25（已按 25.0.x 实编译验证）：wasi 已拆到独立 crate，
+# preview1 接线走 wasmtime_wasi::preview1 + WasiP1Ctx，见 13.5.3 正文说明。
 wasmtime = "25"
 wasmtime-wasi = "25"
 ```
@@ -357,34 +357,36 @@ wasmtime-wasi = "25"
 //! 目标 OS：Linux/macOS x86_64/aarch64，非 root 即可。
 
 use anyhow::Result;
-use wasmtime::{
-    Caller, Config, Engine, Extern, Linker, Module, Store, Trap,
-};
-use wasmtime_wasi::WasiCtxBuilder;
+use wasmtime::{Config, Engine, Linker, Module, Store, Trap};
+use wasmtime_wasi::preview1::WasiP1Ctx;
+use wasmtime_wasi::{DirPerms, FilePerms, WasiCtxBuilder};
 
 fn main() -> Result<()> {
-    // —— 1. 引擎与配置：开燃料计量 + 开纪元中断 ——
+    // —— 1. 引擎与配置：开燃料计量 ——
     let mut config = Config::new();
-    config.consume_fuel(true);          // 启用 fuel
-    config.epoch_interruption(true);    // 备用：到点抢占（本例主要靠 fuel 演示）
+    config.consume_fuel(true);          // 启用 fuel（用例 D 的超时靠它）
+    // 注：若这里再开 epoch_interruption，就必须同时给 store 调 set_epoch_deadline；
+    // wasmtime 25 里 store 的默认 epoch 截止是 0，只开配置不配截止会令每次 call 立即 trap。
+    // 本例不演示 epoch，故不开启（抢占语义见 13.1.4）。
     let engine = Engine::new(&config)?;
 
     // —— 2. 只读预打开目录：仅授予 sandbox-data，且只读 ——
     // 这是「能力接线」：guest 拿不到任何其它目录，也拿不到绝对根。
     let mut wasi = WasiCtxBuilder::new();
     wasi.inherit_stdout(); // 仅给标准输出，方便观察
-    // read_only=true 是「越权 I/O」实验成立的关键
-    wasi.preopened_dir("./sandbox-data", "/sandbox", /* read_only */ true)?;
-    let wasi_ctx = wasi.build();
+    // DirPerms::READ + FilePerms::READ（目录只读、文件不可写）是「越权 I/O」实验成立的关键；
+    // wasmtime 25 的 preopened_dir 签名是 (host_path, guest_path, DirPerms, FilePerms)。
+    // 相对路径基于宿主机运行目录（脚本里是 host/），故用 ../sandbox-data 指回仓库根的同名目录。
+    wasi.preopened_dir("../sandbox-data", "/sandbox", DirPerms::READ, FilePerms::READ)?;
 
-    let mut store: Store<_> = Store::new(&engine, wasi_ctx);
+    // preview1 的接线要的是 WasiP1Ctx（build_p1 构造），不是 build() 返回的 WasiCtx。
+    let mut store: Store<WasiP1Ctx> = Store::new(&engine, wasi.build_p1());
     // 燃料上限：够 add/写尝试跑完，但远不够 spin_forever 转完 —— 演示配额
     store.set_fuel(50_000)?;
 
     // —— 3. 链接 WASI Preview1 符号到 linker ——
-    let mut linker: Linker<_> = Linker::new(&engine);
-    // wasmtime 2x：preview1 接线。部分 minor 版本写作 wasmtime_wasi::add_to_linker
-    // 或 linker.wasi().build()，以 cargo doc / 官方 examples 为准。
+    let mut linker: Linker<WasiP1Ctx> = Linker::new(&engine);
+    // wasmtime 25：preview1 同步接线；闭包把 Store 的自定义数据映射成 &mut WasiP1Ctx。
     wasmtime_wasi::preview1::add_to_linker_sync(&mut linker, |cx| cx)?;
 
     // —— 4. 加载并实例化插件 ——
@@ -434,7 +436,7 @@ fn main() -> Result<()> {
 }
 ```
 
-> 关于版本：`wasmtime = "25"` 仅是「2x 线」的代表写法。wasmtime 在 24 前后把 `WasiCtxBuilder` 从 core 移到 `wasmtime-wasi`、preview1 接线函数在若干 minor 间改名（`add_to_linker` / `add_to_linker_sync` / `WasiLinker::build` 等）。**逻辑骨架稳定**：开 `consume_fuel`、`preopened_dir(read_only)`、`set_fuel`、分别 `get_typed_func` 后 `call` 并分类 `Err`。个别 linker 行按你 `cargo doc` 出来的签名对齐即可。
+> 关于版本：以上代码按 `wasmtime = "25"`（25.0.x）实编译跑通，三处 API 细节容易踩坑，逐一钉住：① `WasiCtxBuilder::preopened_dir` 的签名是 `(host_path, guest_path, DirPerms, FilePerms)`，**不是**第三个 `bool` 参数——只读靠 `DirPerms::READ, FilePerms::READ`；② preview1 接线用 `wasmtime_wasi::preview1::add_to_linker_sync`，它面向 `WasiP1Ctx`，故 `Store`/`Linker` 的类型参数是 `WasiP1Ctx`、要用 `wasi.build_p1()`（而非返回 `WasiCtx` 的 `build()`）构造；③ 开了 `epoch_interruption` 必须配套 `set_epoch_deadline`，否则 store 默认截止为 0、每次调用立即 trap——本例只用 fuel 故不开。**逻辑骨架稳定**：`consume_fuel` → `preopened_dir(..., DirPerms::READ, FilePerms::READ)` → `set_fuel` → 分别 `get_typed_func` 后 `call` 并分类 `Err`。
 
 ### 13.5.4 构建与运行
 
@@ -449,7 +451,8 @@ rustup target add wasm32-wasip1
 # 1) 编译插件为 wasm
 ( cd guest && cargo build --target wasm32-wasip1 --release )
 
-# 2) 准备只读预打开目录的示例内容（目录本身权限可任意，只读由宿主机 preopened_dir 决定）
+# 2) 准备只读预打开目录的示例内容（在仓库根创建；只读由宿主机 preopened_dir 决定，
+#    与目录本身权限无关。宿主机在 host/ 下运行，故其 main.rs 用 ../sandbox-data 指回这里）
 mkdir -p sandbox-data
 printf 'hello from host, this dir is mounted READ-ONLY into guest at /sandbox\n' \
   > sandbox-data/note.txt

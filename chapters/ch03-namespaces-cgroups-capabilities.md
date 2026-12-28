@@ -12,10 +12,11 @@
 
 ```bash
 # 非特权用户即可执行（user namespace 需发行版允许 unprivileged_userns_clone）
-unshare --user --map-root-user --mount --uts --ipc --net --pid --fork -- bash
+# --mount-proc：在新 mount namespace 里按新 PID namespace 重挂 /proc，否则 ps 仍看到宿主进程
+unshare --user --map-root-user --mount --uts --ipc --net --pid --fork --mount-proc -- bash
 ```
 
-回车之后，一个全新的 shell 出现在眼前。执行 `id -u` 打印 `0`，`hostname sandbox && hostname` 打印你刚改的名字，`ps aux` 里只剩寥寥几个进程，`cat /proc/1/cmdline` 看到的就是你自己的 shell——你确实"成了 root"，PID 重新从 1 开始编号，主机名、网络栈、System V IPC 都和宿主机主机（host）隔离开了。这一刻看起来非常像一个容器。
+回车之后，一个全新的 shell 出现在眼前。执行 `id -u` 打印 `0`，`hostname sandbox && hostname` 打印你刚改的名字，`ps aux` 里只剩寥寥几个进程，`cat /proc/1/cmdline` 看到的就是你自己的 shell——你确实"成了 root"，PID 重新从 1 开始编号，主机名、网络栈、System V IPC 都和宿主机主机（host）隔离开了。注意命令末尾的 `--mount-proc`：`--pid` 只是新建了编号空间，已挂载的 `/proc` 仍绑在宿主机的 PID namespace 上，`ps` 照旧读宿主进程表；必须在新 mount namespace 里按新 PID namespace 重挂一份 procfs，上面"只剩寥寥几个进程"的景象才会真实出现。这一刻看起来非常像一个容器。
 
 但请冷静下来追问四个问题，它们正是本章要拆解的根本矛盾：
 
@@ -190,10 +191,10 @@ grep -a "PRIVATE KEY" /tmp/dump.bin    # 磁盘上的明文密钥被捞出
 set -euo pipefail
 mount --make-rprivate /                    # 关键前置：见下文
 mkdir -p /newroot/.oldroot
-pivot_root /newroot /newroot/.oldroot      # 新根= /newroot；旧根暂存到 .oldroot
+pivot_root /newroot /newroot/.oldroot      # 新根= /newroot；旧根挂到新根之下，即 /.oldroot
 cd /
-umount -l /newroot/.oldroot                # 延迟卸载，旧根从挂载树消失
-rmdir /newroot/.oldroot
+umount -l /.oldroot                        # pivot 后路径相对新根：/newroot/.oldroot 此时已不存在
+rmdir /.oldroot                            # 延迟卸载后该目录已空，可直接删除
 ```
 
 为什么第一步非 `mount --make-rprivate /` 不可？这要从**挂载传播（Mount Propagation）**说起。一个挂载点可以是 `shared`（默认）：在它上面挂载/卸载会**自动传播**给同一传播组（peer group）的其他挂载。新建 mount namespace 时，内核只是复制了挂载清单，但**复制出来的挂载往往仍留在原来的 shared 传播组里**。后果有二：其一，`pivot_root(2)` 规定当新根或旧根处于 shared 挂载上时返回 `EINVAL`，所以不先变私有，`pivot_root` 直接失败；其二，就算切了根，你在容器里 `umount` 某目录，事件会传播回宿主机主机，把宿主机主机的挂载给卸了——隔离瞬间反噬。`--make-rprivate`（`MS_PRIVATE | MS_REC`）递归地把整棵挂载树改成 `private`，断开传播，才让切根既成功又安全。
@@ -513,9 +514,11 @@ static int child_main(void) {                         // 子进程：等映射 -
     char c; read(G.rd, &c, 1);
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) { perror("private"); _exit(1); }
     if (mount(G.rootfs, G.rootfs, NULL, MS_BIND | MS_REC, NULL)) { perror("bind"); _exit(1); }
-    /* 清掉 /dev/shm 上可能的 noexec，否则 pivot 后无法 exec busybox/hog */
-    if (mount(G.rootfs, G.rootfs, NULL, MS_BIND | MS_REMOUNT | MS_EXEC, NULL))
-        perror("remount exec");                      // 部分内核无此权限，告警不致命
+    /* 清掉 /dev/shm 上可能的 noexec，否则 pivot 后无法 exec busybox/hog。
+       <sys/mount.h> 没有 MS_EXEC 这个标志；MS_BIND|MS_REMOUNT（2.6.26+）会用
+       本次传入的标志替换挂载点的 per-mount 标志，不传 MS_NOEXEC 即清掉它 */
+    if (mount(G.rootfs, G.rootfs, NULL, MS_BIND | MS_REMOUNT, NULL))
+        perror("remount exec");                      // 清不掉时后续 exec 自会报 EACCES，告警不致命
     if (chdir(G.rootfs)) { perror("chdir"); _exit(1); }
     mkdir(".oldroot", 0700);
     if (syscall(SYS_pivot_root, ".", ".oldroot")) { perror("pivot_root"); _exit(1); }
