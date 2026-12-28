@@ -50,8 +50,7 @@ onMounted(async () => {
   const natural = Number(svg.getAttribute('width')) || 0
   const avail = (wrap.value as HTMLElement).clientWidth
   if (natural > 0 && avail > 0 && natural > avail + 4) {
-    svg.style.maxWidth = 'none'
-    svg.style.minWidth = natural + 'px'
+    // 宽图：缩显保证任何窗口都完整可见（永不裁切/滚动盲区），清晰阅读走点击放大
     ;(wrap.value as HTMLElement).classList.add('fig-wide')
   }
 })
