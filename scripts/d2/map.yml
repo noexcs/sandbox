@@ -1,0 +1,7 @@
+# 全书 D2 全局排版：字号收小到与 16px 正文相称（节点 13 / 边 12）
+nodes:
+  style:
+    font-size: 13
+edges:
+  style:
+    font-size: 12

@@ -6,6 +6,7 @@ v2 指南流水线：编译 diagrams/d2/*.d2 为亮(Theme 0)/暗(Theme 200)双�
 """
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -20,15 +21,23 @@ def compile_one(src: Path) -> bool:
     outs = [OUT_DIR / f"{src.stem}.{kind}.svg" for _, kind in THEMES]
     if all(o.exists() and o.stat().st_mtime >= src.stat().st_mtime for o in outs):
         return True
+    # 全局排版注入：图内字号 13px，与 16px 正文成书卷比例（源文件保持干净）
+    with tempfile.NamedTemporaryFile("w", suffix=".d2", delete=False, encoding="utf-8") as tf:
+        tf.write("**.style.font-size: 13\n")
+        tf.write(src.read_text(encoding="utf-8"))
+        tmp = Path(tf.name)
     ok = True
-    for theme_id, out in zip([t for t, _ in THEMES], outs):
-        res = subprocess.run(
-            ["d2", "--layout=elk", f"--theme={theme_id}", "--pad=24", str(src), str(out)],
-            capture_output=True, text=True,
-        )
-        if res.returncode != 0:
-            print(f"[ERROR] {src.name} theme={theme_id}:\n{res.stderr}", file=sys.stderr)
-            ok = False
+    try:
+        for theme_id, out in zip([t for t, _ in THEMES], outs):
+            res = subprocess.run(
+                ["d2", "--layout=elk", f"--theme={theme_id}", "--pad=24", str(tmp), str(out)],
+                capture_output=True, text=True,
+            )
+            if res.returncode != 0:
+                print(f"[ERROR] {src.name} theme={theme_id}:\n{res.stderr}", file=sys.stderr)
+                ok = False
+    finally:
+        tmp.unlink(missing_ok=True)
     return ok
 
 
