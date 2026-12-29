@@ -103,6 +103,26 @@ PY
 
 **FUSE `allow_other` 与 UID 映射**。默认只有挂载 FUSE 的用户能访问挂载点。沙箱要跨用户暴露文件就必须加 `-o allow_other`，于是宿主机上其他 UID 也能访问。要先厘清各选项的真实语义：`allow_other` 只是**扩大可访问主体**（允许非挂载者访问），它并不改写文件的属主；`user_id`/`group_id` 是 FUSE 挂载选项里的**挂载者（mount owner）**数字 UID/GID，供内核做权限判断用，**不是**把 Guest 传来的 uid/gid 翻译成宿主机某个身份的映射开关。Guest uid/gid 真正落到宿主机显示成谁，取决于**用户命名空间 / idmapped mount**，或由具体 FUSE 守护进程自己的映射配置决定（例如 virtiofsd 的 uid/map 参数）；通用 FUSE 根本没有 `-o uid=1000` 这种挂载选项——那是 sshfs 等具体文件系统各自定义的私有选项，不能照搬到 virtiofsd 之类。要控制属主映射，正确手段是 idmapped mount 或命名空间映射，再配合 `default_permissions` 让内核按属主做权限校验；指望 `allow_other` 顺带解决映射，只会把"每用户隔离"塌缩成"共享一个身份"。Rootless Podman 之所以默认不加 `allow_other`，正是因为多用户宿主机上这条捷径不安全。共享目录的安全默认值应是：`allow_other` 关闭、或配合独立用户命名空间把映射收进沙箱自己的 UID 段。
 
+### 14.1.3 virtio-fs DAX 窗口：映射、缓存一致性与内存记账
+
+前面把 DAX 窗口说成「热数据零拷贝映射」，工程上真正决定它能不能用好的是三件事：窗口如何被映射进 Guest、双份页缓存如何保持一致、以及这块内存到底记在谁账上。
+
+**窗口的建立与映射路径。** virtio-fs 设备在配置空间之外向 Guest 暴露一段共享内存区域（shared memory region），大小由 VMM 在创建设备时指定（QEMU 的 vhost-user-fs 设备以 `cache-size` 属性配置该窗口，未配置时为零、DAX 不生效，全部文件退回 FUSE 请求队列；具体属性名以所用 QEMU 版本文档为准）。virtiofsd 把这段窗口按页切成槽位管理，Guest 内核的 virtio-fs 驱动把它注册成一个 DAX 字符设备（形如 `/dev/dax0.0`）。使用时并不是「整个文件直接 `mmap` 上去」，而是由 FUSE 协议扩展完成握手：Guest 在 `GETATTR` 结果里看到文件带 DAX 属性后，在缺页时向 Host 发 `FUSE_SETUPMAPPING`，请求把「文件偏移区间」映射到「窗口偏移区间」；virtiofsd 做权限与范围校验、在窗口里分配槽位并记录映射；Guest 内核随后把这些页以特殊页表项（不经过普通伙伴分配器的页）直接插入进程地址空间，拆除则用 `FUSE_REMOVEMAPPING`。窗口大小是有限资源，映射多了需要回收，所以它天然只适合「热点、只读、可重建」的工作集。
+
+**两条读路径与回落。** 一次读落在已建立 DAX 映射的区间：缺页直接在 Guest 页表里完成，不产生 virtqueue 往返，也不在 Guest 页缓存里分配副本——读到的是 Host 页缓存里的那一页。读落在未映射区间、或窗口已满导致 `SETUPMAPPING` 失败：走普通 FUSE `READ` 请求，经 virtqueue 到 virtiofsd，再从 Host 页缓存拷回 Guest 页缓存，多一次拷贝与一次上下文切换。元数据操作（`LOOKUP`/`GETATTR`/`READDIR`/`OPEN`）、写（`WRITE` 及需要分配块的写）以及任何需要 Host 协调的语义操作，永远走 FUSE 请求路径，DAX 只加速「已经映射好的只读页」。这解释了一个常见误区：DAX 不是共享目录的通用加速开关，它对 `git status` 这类元数据密集负载帮助有限，对反复读取同一批大 `.so`、权重文件、解释器二进制才明显。
+
+**双缓存与一致性。** 不启用 DAX 时，同一个文件的内容可能同时存在于 Host 页缓存和 Guest 页缓存：Guest 读一次就留一份，Host 侧 virtiofsd 也从下层文件系统读，页在两边各有一份。Guest 侧缓存受 FUSE 缓存模式约束，语义上分三档：不缓存（每次 `READ` 都问 Host，一致但最慢）、auto（按打开标志决定是否保留页缓存，默认档，兼顾一致与性能）、always（尽量信任 Guest 页缓存，性能最好，但 Host 侧任何带外修改都必须通过 FUSE 通知主动失效，漏一条通知 Guest 就可能读到旧数据）；各实现里的档位命名与挂载选项以所用 virtiofsd 文档为准，这里只谈语义。启用 DAX 后情况变了：映射区间直接指向 Host 页缓存页，不再有「Guest 那一份」，但也失去了 Guest 页缓存做缓冲，且映射的建立与拆除是异步的。一致性风险集中在三类场景：
+
+1. **Host 带外修改**：宿主机上的 Agent、备份脚本、`git checkout` 直接改写文件。若 Guest 已经通过普通 FUSE 读缓存了旧页，Host 的修改需要通过 `FUSE_NOTIFY_INVAL_INODE`/`INVAL_ENTRY` 一类通知让 Guest 失效对应页缓存与目录项；若 Guest 已建立 DAX 映射，Host 修改前必须先让映射失效，否则 Guest 可能看到撕裂内容（一半旧页、一半新页）。
+2. **原子替换（rename）**：Host 侧「写临时文件再 rename」是常态，Guest 持有的旧 inode 映射仍然有效，直到被通知或重新 `open`；在 Guest 里长期 `mmap` 一个会被 Host 替换的文件，语义上等同于共享映射被替换了对象——读到旧内容不是缓存坏了，而是 inode 语义，但调用方常常误判。
+3. **mmap 写共享**：在 DAX 映射上做可写 `mmap` 超出大多数实现的承诺范围，写路径与元数据协调最终仍要回到 FUSE，跨边界的写一致性没有便宜可占。工程上应默认把 DAX 当作「只读、可丢弃、可重建」的加速层：可写工作区、需要与 Host 实时一致的文件，要么明确走 FUSE 路径，要么约定单向所有权（同一时刻只有一侧写）。
+
+**内存记账的三个陷阱。** DAX 窗口不是 Guest RAM，这一句话引出一连串容量规划错误：
+
+- **窗口内存由 Host 提供，Guest 的 `free`/`MemTotal` 看不见它**。Guest 只能看到自己的 RAM 与 DAX 设备；窗口里的页是 Host 进程（VMM/virtiofsd）映射进来的共享内存。于是「给 VM 配 2G 内存」并不代表它总共只占 Host 2G——还要加上窗口配置、virtiofsd 自身开销以及 Host 页缓存。
+- **页缓存与 Guest 页缓存在统计上会重复出现**。同一个 2GB 的只读依赖目录，Host 侧表现为页缓存，Guest 走 FUSE 路径读时又表现为 Guest 内存里的页缓存；当 Guest 内存配额按 Host 容器内存统计时，这部分可能同时落进两个 cgroup 的账，或者反过来两边都不算全。排障时要按「进程匿名内存 / Guest 页缓存 / Host 页缓存 / DAX 窗口」四个桶分别观测，不能把各自的 RSS 相加当总占用。宿主机侧 cgroup v2 `memory.stat` 的 `anon`、`file`、`shmem` 分项，Guest 侧 `/proc/meminfo` 的 `Cached` 与 `Shmem`，以及 virtiofsd/QEMU 的窗口使用情况，分别对应这几个桶。
+- **balloon 与 overcommit 对窗口无能为力**。气球（balloon）回收的是 Guest RAM，窗口里的页不在 Guest RAM 里，`free` 再低也压不出窗口内存；反过来，窗口配置过大在 Host 侧会表现为一块不易被回收的共享内存/页缓存，干扰 Host 的 overcommit 判断。窗口应按「热工作集」而不是「共享目录总大小」来配：窗口太小只会多一些回落 FUSE 的读，不会丢数据；窗口过大则会挤占 Host 内存与 Guest 地址空间映射的余量。窗口用量与 `SETUPMAPPING` 失败次数（即回落次数）是判断「该调大还是该调小」的直接信号（机制描述依据 virtio-fs 设计文档与 QEMU virtiofsd 文档，属定性说明）。
+
 ## 14.2 镜像极速分发与按需加载
 
 ### 14.2.1 全量解压为何是冷启动真瓶颈
@@ -153,6 +173,44 @@ ctr run --snapshotter stargz --rm \
 ```
 
 运维上的现实取舍：按需加载把「下载延迟」换成了「首次访问延迟 + 对 registry 的强依赖」。registry 抖动时正在运行的容器会卡在读上，所以生产要么配 `prefetch` + 本地缓存（Nydus 的 cache 目录 / stargz 的 local mode），要么对高优先级镜像仍做后台预热。它优化的是冷启动 P50/P99 的首字节时间，不是稳态吞吐。
+
+### 14.2.4 Nydus（RAFS）与 eStargz：布局、冷启动 I/O 链与失效模式
+
+**eStargz：在 gzip tar 里凿出可寻址的块。** eStargz 不改变 OCI 层的分发形态——它仍是一个 gzip 压缩的 tar 流，任何支持 OCI 的 registry 都能存。它做两件事：其一，把每个文件按固定的未压缩块大小切成若干段，每段用独立的 gzip member 包裹，于是解压任意一段都不需要从头解压（Seekable gzip 在段边界重置解压器状态）；其二，把一份 JSON 格式的 TOC（`stargz.index.json`）放在压缩流末尾的 tar 里，并在文件末尾放一个固定长度的 footer，记录 TOC 的压缩偏移与长度，使读取方只需一个 `Range` 请求拉取尾部几 KB 就能拿到全量元数据索引。TOC 条目记录名称、类型、权限、未压缩偏移，以及各 chunk 的压缩偏移、压缩/未压缩大小与摘要。因此 eStargz 的随机访问粒度是「chunk」，而索引加载粒度是「整个 TOC」——TOC 本身很小，随层一次性拉取。转换优化时还能给文件打优先级标记，让启动阶段先预取关键文件的元数据与内容，这就是 priority/prefetch 的落点；它依赖转换时记录的访问模式，模式错配就会预取一堆用不上的块（依据 containerd/stargz-snapshotter 文档概述）。
+
+**Nydus（RAFS）：把元数据与内容块彻底分开。** Nydus 的 RAFS（Registry Accelerated File System）把文件系统拆成两类 blob：一份 **bootstrap**（元数据镜像，描述目录树、inode、文件到 chunk 的映射）和若干按 chunk 切分的数据 blob。bootstrap 很小，是冷启动必须完整拉下来的部分；数据 blob 里每个 chunk 有固定边界与内容摘要（digest），bootstrap 的 chunk 索引记录「某个文件区间对应哪个 blob 的哪段压缩偏移、摘要是什么」。这带来两个 eStargz 没有的性质：跨层、跨镜像的**去重**（内容摘要相同的 chunk 只存一次、多处引用），以及按 chunk 精确拉取——一次缺页只对应一个 chunk 的 range 请求。代价是镜像不再是标准 tar.gz，需要 Nydus 转换工具在构建阶段生成 bootstrap 与 chunk blob，并由运行时后端消费。
+
+**两条数据面后端。** Nydus 的消费侧有两条路：`nydusd` 作为 FUSE 服务端挂载 rootfs，缺页时按 bootstrap 的 chunk 索引去 registry（或本地缓存）取数据；另一条是把 bootstrap 与数据 blob 组织成 EROFS 布局，交给内核 EROFS 驱动 + fscache/cachefiles 做按需读（第 14.2.2 节给出过主线版本节点），缺块由 cachefiles 守护进程回调 nydusd 填充。前者对内核版本要求低、通用性好，代价是 FUSE 上下文切换；后者把按需读放进内核路径、省掉 FUSE 往返，但对内核配置、cachefiles 守护进程与 EROFS 工具有要求，并且需要 virtio-fs 或 9P 才能把只读 EROFS 视图呈现给 MicroVM 内的 Guest（依据 goharbor/nydus 与 EROFS on-demand 文档概述）。
+
+| 维度 | eStargz | Nydus（RAFS） |
+| --- | --- | --- |
+| 镜像格式 | 标准 OCI layer（gzip tar）+ 尾部 TOC 与 footer | 自定义格式：bootstrap + 内容寻址 chunk blob；EROFS 后端时 bootstrap 呈 EROFS 布局 |
+| 随机访问粒度 | 文件内 chunk（gzip member 边界，转换时定块大小） | 文件内 chunk（内容寻址，转换时定块大小） |
+| 元数据拉取 | 读 footer 定位并拉 TOC（JSON），随层一次性加载 | 拉取 bootstrap 完整索引，体积小 |
+| 去重 | 无跨镜像内容去重（层 digest 相同才复用） | 按 chunk 摘要跨层/跨镜像去重 |
+| 解压位置 | 快照器 FUSE 内按 member 解压（gzip） | nydusd / cachefiles 按 chunk 解压（支持可配置压缩算法） |
+| 后端/内核要求 | FUSE（stargzfs）+ overlay，对内核版本要求低 | FUSE（nydusd）或 EROFS+fscache（需相应内核配置与 cachefiles） |
+| containerd 集成 | stargz-snapshotter 代理插件，现有镜像可离线转换 | nydus-snapshotter 代理插件，需 Nydus 工具转换生成 blob |
+| 多容器共享缓存 | 主要按层与本地目录 | 按 chunk 摘要共享 blob 缓存，适合多镜像复用 |
+
+**冷启动 I/O 链（首次访问、本地尚无缓存）**：
+
+1. **容器创建（Prepare）**：CRI 收到 CreateContainer，containerd 调用快照器的 `Prepare`。快照器先拉取镜像 manifest/config 与层的索引（eStargz 读 footer → 拉 TOC；Nydus 拉 bootstrap blob）并校验 digest。此步只有很小的元数据流量，不下载完整层；rootfs 挂载（FUSE 挂载点或 EROFS 视图）已经建立，容器进入 Created。
+2. **进程启动与首次 open**：容器 Start/Exec，内核加载动态链接器，触发对 `/usr/bin/python`、`ld.so.cache`、若干 `.so` 的 `LOOKUP`/`GETATTR`/`OPEN`。这些元数据全部来自已加载的 TOC/bootstrap，不访问 registry（除非索引缺失或镜像未做优化转换）。
+3. **首次 read 触发缺页**：第一次 `read()` 命中文件内容，请求到达快照器/nydusd。它把文件偏移换算成 chunk：eStargz 在 TOC 里按未压缩偏移定位 chunk；Nydus 在 bootstrap 的 chunk 索引里查到 blob ID、压缩偏移与摘要。
+4. **查本地缓存**：以 chunk 摘要（或 eStargz 的 chunk 键）查本地缓存目录（stargz 的 local mode 目录 / Nydus blob 缓存）。命中则跳到第 6 步；未命中进入网络。多容器共享同一缓存时，这一步命中率是冷启动延迟的主要决定项。
+5. **向 registry 发起 range 请求**：对目标 blob 发 HTTP Range（eStargz 是层 blob 内的压缩区间；Nydus 是数据 blob 内的一段），取回该 chunk 的压缩字节；可能并行拉取相邻 chunk 或优先级文件（预取）。读取方必须处理 404/401、short read 与 registry 限流重试。
+6. **解压与校验**：按格式解压（eStargz 重置 Seekable gzip 解压该 member；Nydus 按该 blob 的压缩算法解压），再用 TOC/chunk 索引里的摘要校验；失败则丢弃并重试，仍失败应让该次读取返回 `EIO` 而不是返回坏数据。
+7. **写缓存并返回**：把解压后的 chunk 写入本地缓存（以摘要命名的文件，或按 blob/offset 组织），再把所请求的字节返回给读取方。
+8. **后续读**：同一 chunk 再次读直接命中缓存；顺序读触发内核 readahead，把后续 chunk 的请求批量送进同一链路，相当于被动预取；TOC/bootstrap 里标记的优先级文件由后台预取线程主动拉取，与前台读取共享同一缓存与网络限制。
+
+**失效模式与缓解**：
+
+- **registry 依赖**：注册中心不可达、限流或证书过期，会让「首次读未缓存 chunk」的容器卡在 FUSE `READ` 上，表现为进程卡在 `open`/`read` 而不是常规启动失败；已缓存的热路径不受影响。缓解：节点级本地缓存与镜像预热（把镜像完整 pull 成普通快照作为回退）、registry 超时与快速失败、基础镜像常驻缓存、调度前做预取检查。卡住比失败更糟，读取超时后应让 FUSE 返回错误而不是无限等待。
+- **预取/优先级失配**：优先级来自转换时的访问模式统计，与真实负载不符时会「预取用不到的块、真正要读的块没预取」，把冷启动收益吃掉，甚至因预取挤占带宽让首字节更慢。缓解：按真实负载重新做优化转换、限制预取并发与带宽、把预取命中率与首字节延迟 P50/P99 做成可观测指标、必要时关闭预取。
+- **缓存驱逐与磁盘水位**：本地缓存不是无限的。chunk 被驱逐后再访问会回源 registry，出现「第一次快、过一会儿又慢」的抖动；缓存目录写满还可能让守护进程拒绝新 chunk。多容器共享缓存时，驱逐还要保证正在被读的 chunk 不被删（引用计数或打开中的文件）。缓解：给缓存单独配额与高水位告警、按热度与成本设保留策略、热镜像常驻、把缓存放在与任务可写层不同的文件系统上避免互相挤占。
+- **守护进程故障**：FUSE 后端（stargzfs/nydusd）崩溃时，挂载点上的所有读都会失败或挂起，影响面是该节点上所有使用该 snapshotter 的容器。缓解：守护进程健康检查与自动重启、对不可恢复错误让容器失败并重建而不是静默重试；EROFS+fscache 后端要把 cachefiles 守护进程与 nydusd 一并纳入健康检查。
+- **边界与读放大**：一次 4KB 的 `read()` 若落到数 MB 的 chunk，会拉取并解压整个 chunk——随机小读比全量解压多出网络与 CPU 开销。缓解：按负载调整 chunk 粒度、对顺序读启用 readahead、接受元数据密集负载不适合按需加载这一事实。
 
 ## 14.3 沙箱状态分支、回滚与磁盘配额
 
@@ -219,6 +277,76 @@ sudo cat "$CG/io.stat"
 ```
 
 这样任一沙箱都无法用 I/O 洪泛拖慢同宿主机的其他沙箱——与第 16 章的高密度调度配套：调度器决定谁在哪跑，配额与 `io.max` 决定它们彼此能否真正互不干扰。
+
+### 14.3.3 多 Agent 并发任务下的状态分叉
+
+前两节讲的是单棵检查点树怎样分叉与回滚。高密度 Agent 平台更常见的形态是：一个基础镜像（依赖已装好、仓库已预热）、N 个并发任务同时从同一起点出发，各自写自己的沙箱、各自可能回滚、结束后立即回收。本节给出基于 dm-thin 克隆 + 配额 + GC 的设计草图，命令沿用 Lab A 的 `dmsetup message ... create_snap` 语义。
+
+**任务模型与分叉点。** 调度器为每个任务分配唯一 `task_id`，任务开始时从基础卷 `base` 克隆出一个薄卷作为私有可写盘：`create_snap <dev_id> <origin_id>` 只写元数据，任务启动与「复制整块磁盘」无关。任务内部还需检查点时，在自己的薄卷上再打一层快照，形成以任务为根的小树：`base → task_i → cp_{i,k}`。关键约束是**任务之间只共享不可变的 base，不共享可变卷**：两个任务不能同时挂同一个可写薄卷（文件系统单写者语义在块层同样成立），否则日志与页缓存会在两个 Guest 间互相踩踏。要「从同一状态并行试两种方案」，正确做法是从同一快照点各克隆一份，而不是把同一份挂载两次。
+
+**检查点捕获了什么、没捕获什么。** dm-thin 快照捕获的是**块设备某一时刻的字节内容**：
+
+- 捕获：磁盘上的文件、目录、扩展属性、数据库文件。为得到文件系统一致的快照，打快照前应让 Guest 侧静止——`fsfreeze` 冻结文件系统、暂停容器/VM，或 `dmsetup suspend` 暂停设备写；不做任何静止直接打快照得到的是「断电瞬间的盘」，依赖日志重放恢复，对 ext4/XFS 通常可挂载，但跨文件一致性（例如一个文件写了一半）不保证。
+- 不捕获：**进程**（堆、栈、打开的文件描述符、管道、套接字、线程状态）、**内存页缓存**、**tmpfs/devtmpfs**（在 Guest RAM 里，不在薄卷上）、**网络连接与外部副作用**（registry 推送、已发 HTTP 请求、云 API 调用）、**宿主机侧共享目录写入**（virtio-fs/9P 挂进来的目录不在块设备上）。要连内存和进程一起回滚，需要 CRIU 进程检查点或整机 VM 快照，不能指望磁盘快照。因此对 Agent 任务，回滚应定义为「把任务文件系统恢复到检查点，然后**以全新进程**重建任务上下文；外部副作用要么幂等，要么由编排层显式补偿」，不能假设进程还在原地。
+
+**脏快照与回收（GC）。** 并发任务留下三类垃圾：任务结束后未删的薄卷、失败后悬空的中间检查点、进程崩溃留下的「设备存在但编排层已不知道」的孤儿。
+
+1. **引用关系与可达性**：每个薄卷的元数据记在编排层数据库（task_id、dev_id、origin_dev_id、状态、策略标签），同时把 dm-thin 的实际设备表当作事实来源。可达判定从「运行中任务」「策略允许保留的检查点」「固定不动的 base」出发沿 origin 关系标记，未标记即不可达。数据库与设备表可能因崩溃不一致，GC 不能只信数据库：先枚举真实存在的薄卷，把数据库查不到的孤儿标为待确认，再由策略决定保留或清理。
+2. **链深度与删除顺序**：dm-thin 每个薄卷有自己的映射树，快照共享树节点，读一个快照只需遍历它自己的树，不需要沿快照链逐层回溯——qcow2 backing chain 那种「历史越深首读越慢」的问题在 dm-thin 上不存在；链深度影响的是元数据节点共享与回收成本。但清理有硬约束：薄卷仍被挂载（设备打开中）时不能删除映射与设备号，必须先停任务、卸载/销毁命名空间、`dmsetup remove`，再通过 pool 的 `delete` 消息回收设备记录；存在子快照依赖时按「先叶子后根」回收，不能随手删祖先。安全的回收伪代码：
+
+```
+gc_one(task):
+  freeze_and_stop(task)                     # 阻止新写、确保进程退出
+  unmount_and_teardown(task.namespaces)     # 解除挂载，释放设备打开者
+  dmsetup remove task.dev_name              # 移除设备映射；失败则放弃本轮，留给下轮
+  dmsetup message /dev/mapper/pool 0 "delete <task.dev_id>"
+  db.mark_deleted(task)                     # 幂等记录：每一步都可重入
+  # 若 task.origin 再无其他可达引用且不在保留集，对 origin 递归执行同样步骤
+```
+
+每一步都可能中途崩溃：删除设备记录成功但数据库没来得及更新时，下一轮 GC 要把「设备表里不存在」也当作已删除，保证幂等。
+
+3. **保留策略**：保留「最近 K 个检查点、或最近 T 小时内的检查点、或人工标记保留的检查点」，其余进入回收队列；失败任务默认保留最后一个检查点一小段时间便于排查，再过期。策略必须能回答「删了之后还能不能回到该状态」——被删分支的写块归还 pool，不再被其他快照共享的数据随引用释放而回收，无法恢复。
+
+**磁盘配额防爆。** 克隆廉价，但「N 个任务都从 base 克隆」不等于「N 倍占用」：共享的 base 块只有一份，只有各任务写过的块才分裂成新块。风险在两点：单个失控任务可以把整个 pool 写满（dm-thin 没有原生按薄卷配额），大量任务同时写会让 pool 容量以不可预测的速度下降，而 pool 满会让所有正常任务一起进入只读/错误态。分层设防：
+
+| 层次 | 手段 | 防的是什么 |
+| --- | --- | --- |
+| pool 全局 | 数据/元数据高水位告警；元数据设备创建时留足余量并支持扩容 | pool 打满导致全池只读、元数据空间先于数据耗尽 |
+| 单任务 | 文件系统层 Project Quota（XFS/ext4 `prjquota`，挂在任务可写目录），或编排层按已映射块增量做任务预算 | 单任务无限写、inode 爆炸 |
+| 快照/检查点 | 限制每任务检查点数与链深度、共享 base 不重复计入、长期保留快照单独记账 | 检查点数量失控、历史分支无限堆积 |
+| 共享/镜像缓存 | 给按需加载缓存目录单独配额与保留策略（见 14.2.4） | 缓存写满磁盘挤压任务层 |
+| I/O | cgroup v2 `io.max` 按沙箱限速（见 14.3.2） | 写放大的瞬时带宽挤占 |
+
+**快照感知的记账**：不能把「薄卷 A 的已用块数」直接当它独占的磁盘占用——base 的块被所有克隆共享，重复相加会得出远大于 pool 实际用量的数字。应按 pool 的真实水位（`dmsetup status` 中数据块与元数据块使用量）做总账，再用每个薄卷的已映射块数做相对排序，找出写增量异常的任务并告警/限流；具体数值可借助 thin-provisioning-tools（`thin_dump`、`thin_ls`、`thin_check`）从元数据侧查询，定期 `thin_check` 还能提前发现元数据损坏。文件系统层 Project Quota 记的是该项目目录里文件实际占用的块，对任务私有写层最直观，适合直接做单任务额度（依据 device-mapper thin-provisioning 与 XFS quota 文档，属机制性说明）。
+
+**写放大、discard 与告警**：首次写一个尚未分裂的共享块，dm-thin 先分配新块再写、旧块留给其他分支——同一块被多个分支反复首次写就产生 N 份拷贝，写放大随分叉数线性上升。删文件或 `fstrim` 在共享块上不会立刻释放物理块，只有当最后一个引用它的薄卷也释放时数据块才归还 pool，所以「删了文件但池子没降」是共享快照的正常现象；支持 discard 的 pool 可将整块释放的区间传到底层设备，避免薄卷看起来空闲而底层仍占块。告警至少盯四条线：数据块使用率、元数据块使用率（最先耗尽、最危险）、单任务写增量 TopN、检查点总数与最老检查点年龄；元数据水位快速逼近上限时，应优先禁止创建新克隆/新快照，而不是等 pool 只读。
+
+**分叉-回滚-回收命令草图**（沿用 Lab A 的 pool `pool`、基础卷 dev_id 0）：
+
+```bash
+# 1) 任务启动：从 base(dev_id 0) 克隆出 task_42(dev_id 10)，只有元数据操作
+dmsetup message /dev/mapper/pool 0 "create_snap 10 0"
+dmsetup create task42 --table "0 $(blockdev --getsz /dev/mapper/vol0) thin /dev/mapper/pool 10"
+# mkfs.ext4 -q /dev/mapper/task42   # 仅当 base 为空白卷；若 base 已含文件系统则跳过
+
+# 2) 任务内检查点：在 task42 上再打快照（回滚点 dev_id 11）
+dmsetup message /dev/mapper/pool 0 "create_snap 11 10"
+dmsetup create task42-cp1 --table "0 $(blockdev --getsz /dev/mapper/vol0) thin /dev/mapper/pool 11"
+
+# 3) 回滚到 cp1：卸载当前挂载，从 cp1 再克隆新卷继续（cp1 保留为不可变锚点）
+umount /mnt/task42 || true
+dmsetup remove task42
+dmsetup message /dev/mapper/pool 0 "create_snap 12 11"
+dmsetup create task42-v2 --table "0 $(blockdev --getsz /dev/mapper/vol0) thin /dev/mapper/pool 12"
+
+# 4) 回收：先卸挂载再 remove 映射，最后 delete 元数据记录，叶子到根
+umount /mnt/task42-v2 || true
+dmsetup remove task42-v2
+dmsetup message /dev/mapper/pool 0 "delete 12"
+```
+
+草图刻意省略了文件系统初始化细节：base 已格式化并写入内容时，克隆出的卷直接包含它，不应再 `mkfs`；只有空白初始卷才需要格式化。回滚时从 cp1 再克隆新卷，是为了让 cp1 作为不可变历史节点保留到策略决定删除；直接挂 cp1 继续写也能工作，但会把 cp1 钉在分支上，无法再作为「回到这里」的锚点。真实编排器要把每个 dev_id 与任务的对应关系落库、对每步做幂等处理（设备不存在/已删除也要接受），且 `dmsetup` 失败时不能继续后续步骤。
 
 ## 14.4 动手实验：dm-thin/OverlayFS
 
