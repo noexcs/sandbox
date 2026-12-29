@@ -561,7 +561,7 @@ static void landlock_setup(void)
     printf("[landlock] kernel ABI v%ld: /usr /etc read-only, cwd read-write, ~/.ssh out of domain\n", abi);
 
     const __u64 ro = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    /* Landlock has no WRITE_DIR bit: creating/removing inside a directory is expressed by MAKE_*/REMOVE_* */
+    /* Landlock has no WRITE_DIR bit: creating/removing inside a directory is expressed by MAKE_* and REMOVE_* */
     const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE
                         | LANDLOCK_ACCESS_FS_MAKE_REG
                         | LANDLOCK_ACCESS_FS_MAKE_DIR

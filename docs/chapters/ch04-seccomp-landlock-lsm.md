@@ -506,7 +506,7 @@ static void landlock_setup(void)
     printf("[landlock] 内核 ABI v%ld：/usr /etc 只读，当前目录读写，~/.ssh 不在域内\n", abi);
 
     const __u64 ro = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    /* Landlock 没有 WRITE_DIR 位：在目录内创建/删除由 MAKE_*/REMOVE_* 权限表达 */
+    /* Landlock 没有 WRITE_DIR 位：在目录内创建/删除由 MAKE_* 与 REMOVE_* 权限表达 */
     const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE
                         | LANDLOCK_ACCESS_FS_MAKE_REG
                         | LANDLOCK_ACCESS_FS_MAKE_DIR
