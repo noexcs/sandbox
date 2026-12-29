@@ -1,4 +1,4 @@
-# Appendix E: The Chapter-by-Chapter AI Agent Writing Workflow and Quality Acceptance Guide
+# Afterword: Production and Review Notes
 
 > This appendix is both a **methodology document** and a record of the **actual production process** behind *Sandbox System Design and Implementation*: one lead orchestrator agent leading a team of chapter-author sub-agents, completing the book in batches inside a shared workspace. It earns a place as an appendix because "how to reliably produce a publication-grade technical book through AI collaboration" is itself part of AI engineering — and it cross-validates this book's subject (running agents safely with sandboxes).
 

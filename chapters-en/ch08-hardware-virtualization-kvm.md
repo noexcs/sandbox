@@ -7,7 +7,7 @@
 > - Master the `/dev/kvm` control-plane ioctl sequence and the vCPU run loop, and understand how the VirtIO paravirtualized device model strips "device emulation" out of the VMM or reduces it to a minimum.
 > - Understand the two fatal problems of a traditional full-featured VMM (QEMU) in sandbox scenarios — boot time and attack surface — and the answer given by the rust-vmm ecosystem; write a minimal ~100-line VMM by hand.
 
-## 8.0 Opening: Core Tension
+## 8.0 Opening: 20-Second QEMU vs 125-Millisecond Firecracker
 
 When an AI-agent code-execution platform team runs its first isolation POC, it usually ends up with a set of numbers like these. Boot a standard VM with `qemu-system-x86_64 -m 512`: BIOS self-test, PCI enumeration, GRUB, kernel decompression, systemd lighting up every service in series — the shell is usable only after about 20 seconds; the QEMU process holds more than 200 MiB of resident memory; a single host creates VMs at a rate in the single digits per second. The official Firecracker spec, by contrast, quotes: <125 ms cold start per instance, <5 MiB of extra memory overhead per MicroVM (micro virtual machine), and 150 VMs created per second on one host. Both run on KVM, both use hardware virtualization extensions — a gap of a full two orders of magnitude.
 

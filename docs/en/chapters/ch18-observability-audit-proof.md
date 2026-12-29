@@ -461,7 +461,7 @@ Each field answers an unavoidable question: `image_digest`/`kernel`/`runtime` â€
 
 The receipt's limits must also be stated clearly: it does not prove the behavior is semantically correct (get a formula wrong and the receipt still holds); it does not prove the model was not injected or manipulated (it proves only what tool execution saw); and when the signing key and the log store share the same machine and privilege, it does not even prove the log was not tampered with â€” which is exactly where the next section's case lands.
 
-## 18.4 Hands-On Labs
+## 18.4 Lab: Capturing One Sandbox's exec and Hand-Rolling a 100-Line Hash Chain
 
 ### Lab A: Host exec Capture
 

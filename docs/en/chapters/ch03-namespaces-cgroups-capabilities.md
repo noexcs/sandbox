@@ -400,100 +400,27 @@ So `NO_NEW_PRIVS` is the foundation of this whole "process self-demotion" system
 
 Below, in pure C (a hundred-plus lines), we implement a minimal isolation runner `miniso`: it uses `clone3(2)` to create **user + mount + pid + uts + ipc + net + cgroup + time** — all eight namespaces — at once, does `pivot_root` inside to really switch the root, mounts a new `/proc`, has the host-side parent process write `pids.max`/`memory.max`, then uses `capset(2)` to clear capabilities, sets `NO_NEW_PRIVS`, and finally `execvp`s the target command.
 
-**Environment requirements**: Linux x86_64/ARM64, kernel ≥ 5.6; **requires root** (to create a cgroup under the host's `/sys/fs/cgroup` and write the host mapping). Depends on `gcc`. First, prepare an executable root:
+**Environment requirements**: Linux x86_64/ARM64, kernel ≥ 5.6; **requires root** (to create a cgroup under the host's `/sys/fs/cgroup` and write the host mapping). Depends on `gcc` and `make`. The complete source and companion scripts are in the repository at `labs/ch03-mini-container/miniso.c` (GitHub: <https://github.com/noexcs/sandbox/blob/main/labs/ch03-mini-container/miniso.c>); build instructions and security notes are in `labs/ch03-mini-container/README.md` (<https://github.com/noexcs/sandbox/blob/main/labs/ch03-mini-container/README.md>).
+
+`labs/ch03-mini-container/setup-rootfs.sh` detects `uname -m` (x86_64/aarch64), downloads the matching static busybox 1.35.0 to the default rootfs `/dev/shm/miniroot`, and creates `sh`/`ls`/`cat`/`ps`/`tr` symlinks. **Key**: `pivot_root(2)` requires new_root itself to be a mount point and not the same mount as the current root, otherwise it returns `EINVAL`; placing the rootfs on the tmpfs at `/dev/shm` and bind-mounting over it (`MS_BIND|MS_REMOUNT`) to form an independent mount point is precisely to satisfy the "independent mount point" condition (not because we need to "switch filesystems").
+
+Build, prepare the rootfs, and run in one shot:
 
 ```bash
-# One-time: download a static busybox to make a self-contained tiny rootfs (avoids missing dynamic libraries).
-# Key: pivot_root(2) requires new_root itself to be a mount point, and not the same mount as the current root, or it returns EINVAL.
-# Putting the rootfs in the /dev/shm tmpfs and bind-mounting over it (MS_BIND|MS_REMOUNT) to form an independent mount point
-# is exactly to satisfy the "independent mount point" condition (not because we need to "switch filesystems").
-mkdir -p /dev/shm/miniroot/{bin,proc,sys,etc}
-# x86_64:
-wget -qO /dev/shm/miniroot/bin/busybox https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox
-# On ARM64 (Graviton / Apple Silicon VM), use instead: .../1.35.0-aarch64-linux-musl/busybox
-chmod +x /dev/shm/miniroot/bin/busybox
-ln -sf busybox /dev/shm/miniroot/bin/sh
-ln -sf busybox /dev/shm/miniroot/bin/ls
-ln -sf busybox /dev/shm/miniroot/bin/cat
-ln -sf busybox /dev/shm/miniroot/bin/ps
-ln -sf busybox /dev/shm/miniroot/bin/tr
+cd labs/ch03-mini-container && ./setup-rootfs.sh && make && sudo ./miniso /dev/shm/miniroot -- /bin/sh -c 'echo inside; id -u; ps aux'
 ```
 
-Save the following code as `miniso.c`:
+Non-Linux development machines should use a Linux VM/container/CI: `make` and `make test` exit with an explicit error on non-Linux hosts. The unprivileged smoke test is `make test` (verifies that with no arguments it prints usage and exits 2); the real isolation demo is `sudo make test-privileged`.
+
+Core logic excerpt (consistent with `labs/ch03-mini-container/miniso.c`): the child blocks on a pipe until the parent has written the uid/gid maps, then makes the root mount private, establishes an independent mount point for the rootfs, `pivot_root`s to switch root and mounts a clean `/proc`, and finally sets `NO_NEW_PRIVS`, clears the capability sets, and `execvp`s:
 
 ```c
-#define _GNU_SOURCE
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <stdint.h>
-#include <sched.h>
-#include <signal.h>
-#include <sys/mount.h>
-#include <sys/stat.h>
-#include <sys/prctl.h>
-#include <sys/mman.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <sys/resource.h>
-#include <stddef.h>
-#include <linux/capability.h>
-
-/* Filling only up to the tls field is VER0 (64 bytes), a size every clone3-capable kernel (5.3+) accepts.
-   clone3 allows passing a larger size: as long as the trailing bytes beyond the kernel's known range are all 0, an older kernel accepts it as usual;
-   only if a trailing byte is non-0 (e.g. carrying the value of a cgroup field the kernel does not yet recognize) does it return E2BIG (not EINVAL)*/
-#define CA_SIZE ((size_t)(offsetof(struct clone_args, tls) + sizeof(uint64_t)))
-
-#ifndef CLONE_NEWNS
-#define CLONE_NEWNS 0x00020000
-#endif
-#ifndef CLONE_NEWCGROUP
-#define CLONE_NEWCGROUP 0x02000000
-#endif
-#ifndef CLONE_NEWUTS
-#define CLONE_NEWUTS 0x04000000
-#endif
-#ifndef CLONE_NEWIPC
-#define CLONE_NEWIPC 0x08000000
-#endif
-#ifndef CLONE_NEWUSER
-#define CLONE_NEWUSER 0x10000000
-#endif
-#ifndef CLONE_NEWPID
-#define CLONE_NEWPID 0x20000000
-#endif
-#ifndef CLONE_NEWNET
-#define CLONE_NEWNET 0x40000000
-#endif
-#ifndef CLONE_NEWTIME
-#define CLONE_NEWTIME 0x00000080
-#endif
-#ifndef CLONE_PIDFD
-#define CLONE_PIDFD 0x00001000
-#endif
-
-struct clone_args {           // manually match the kernel layout to avoid depending on a newer glibc header
+/* Manually match the kernel struct clone_args layout to avoid depending on a newer glibc header;
+   renamed to avoid colliding with the struct clone_args defined in newer libc <sched.h>. */
+struct miniso_clone_args {
     uint64_t flags, pidfd, child_tid, parent_tid, exit_signal;
     uint64_t stack, stack_size, tls, set_tid, set_tid_size, cgroup;
 };
-
-#define STACK_SZ (1 << 20)
-static struct {
-    const char *rootfs;
-    char **argv;
-    int rd;                   // handshake: wait until the parent has written the uid/gid maps before releasing
-} G;
-
-static int write_file(const char *path, const char *s) {
-    int fd = open(path, O_WRONLY);
-    if (fd < 0) { fprintf(stderr, "open %s: %s\n", path, strerror(errno)); return -1; }
-    ssize_t n = write(fd, s, strlen(s));
-    close(fd);
-    return n < 0 ? -1 : 0;
-}
 
 static void drop_all_caps(void) {
     for (int c = 0; c <= CAP_LAST_CAP; c++)
@@ -504,14 +431,12 @@ static void drop_all_caps(void) {
 }
 
 static int child_main(void) {                         // child: wait for the mapping -> switch root -> drop privileges
-    char c; read(G.rd, &c, 1);
+    char c; if (read(G.rd, &c, 1) != 1) { perror("read"); _exit(1); }
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) { perror("private"); _exit(1); }
     if (mount(G.rootfs, G.rootfs, NULL, MS_BIND | MS_REC, NULL)) { perror("bind"); _exit(1); }
-    /* Clear any noexec on /dev/shm, or exec of busybox/hog will fail after pivot.
-       <sys/mount.h> has no MS_EXEC flag; MS_BIND|MS_REMOUNT (2.6.26+) replaces the mount point's
-       per-mount flags with the flags passed this time, so omitting MS_NOEXEC clears it */
+    /* Clear any noexec on /dev/shm; MS_BIND|MS_REMOUNT replaces the old flags with the new ones */
     if (mount(G.rootfs, G.rootfs, NULL, MS_BIND | MS_REMOUNT, NULL))
-        perror("remount exec");                      // if it can't be cleared, the later exec will itself report EACCES; a warning, not fatal
+        perror("remount exec");
     if (chdir(G.rootfs)) { perror("chdir"); _exit(1); }
     mkdir(".oldroot", 0700);
     if (syscall(SYS_pivot_root, ".", ".oldroot")) { perror("pivot_root"); _exit(1); }
@@ -527,54 +452,18 @@ static int child_main(void) {                         // child: wait for the map
     perror("execvp"); _exit(127);
 }
 
-int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "Usage: %s <rootfs> -- cmd [args...]\n", argv[0]); return 2; }
-    G.rootfs = argv[1];
-    G.argv = argv + 3;
-    char cg[256], path[512], buf[64];
-    snprintf(cg, sizeof cg, "/sys/fs/cgroup/miniso-%d", (int)getpid());
-    mkdir(cg, 0755);
-    write_file("/sys/fs/cgroup/cgroup.subtree_control", "+pids +memory +cpu");
-    snprintf(path, sizeof path, "%s/pids.max", cg);   write_file(path, "64");
-    snprintf(path, sizeof path, "%s/memory.max", cg);  write_file(path, "536870912");
-
-    int p[2]; if (pipe(p)) { perror("pipe"); return 1; } G.rd = p[0];
-    void *stk = mmap(NULL, STACK_SZ, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
-    if (stk == MAP_FAILED) { perror("mmap"); return 1; }
-    struct clone_args a = {
-        .flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
-                 CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP | CLONE_NEWTIME,
-        .exit_signal = SIGCHLD,
-        .stack = (uint64_t)(uintptr_t)stk + STACK_SZ,
-        .stack_size = STACK_SZ,
-    };
-    pid_t pid = syscall(SYS_clone3, &a, CA_SIZE);
-    if (pid < 0) { perror("clone3"); return 1; }
-    if (pid == 0) return child_main();                // the child takes a different path
-
-    snprintf(path, sizeof path, "%s/cgroup.procs", cg);   // parent side: place it in the constrained cgroup
-    snprintf(buf, sizeof buf, "%d", pid); write_file(path, buf);
-    snprintf(path, sizeof path, "/proc/%d/setgroups", pid); write_file(path, "deny");
-    snprintf(path, sizeof path, "/proc/%d/gid_map", pid);
-    snprintf(buf, sizeof buf, "0 %d 1\n", (int)getegid()); write_file(path, buf);
-    snprintf(path, sizeof path, "/proc/%d/uid_map", pid);
-    snprintf(buf, sizeof buf, "0 %d 1\n", (int)geteuid()); write_file(path, buf);
-    close(p[0]); write(p[1], "go", 2);                // release the child
-    close(p[1]);
-
-    int st; waitpid(pid, &st, 0);
-    char rm[512]; snprintf(rm, sizeof rm, "rmdir %s", cg); if (system(rm)) {}
-    if (WIFSIGNALED(st)) { fprintf(stderr, "child killed by signal %d\n", WTERMSIG(st)); return 137; }
-    return WEXITSTATUS(st);
-}
+/* Parent side: create all eight namespaces in one clone3, then write the cgroup and uid/gid maps */
+struct miniso_clone_args a = {
+    .flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
+             CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP | CLONE_NEWTIME,
+    .exit_signal = SIGCHLD,
+    .stack = (uint64_t)(uintptr_t)stk + STACK_SZ,
+    .stack_size = STACK_SZ,
+};
+pid_t pid = syscall(SYS_clone3, &a, CA_SIZE);
 ```
 
-Compile:
-
-```bash
-gcc -O2 -Wall -o miniso miniso.c
-```
+The complete program also writes `pids.max=64` and `memory.max=536870912` under `/sys/fs/cgroup/miniso-<pid>`, puts the child into `cgroup.procs`, writes `setgroups=deny` and `uid_map`/`gid_map` mapping container `0` to the host's current euid/egid, then releases the child through the pipe; on exit it reclaims the cgroup and reports the signal or exit code.
 
 Run:
 
@@ -591,6 +480,8 @@ PID   USER     TIME  COMMAND
     1 root      0:00 /bin/sh -c echo inside; id -u; ps aux
     ...
 ```
+
+The three verification experiments below all run from the `labs/ch03-mini-container` directory (after completing the rootfs preparation and build above).
 
 #### Three Verification Experiments
 

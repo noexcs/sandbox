@@ -227,15 +227,139 @@ Formal verification is often written up as a silver bullet, yet the real lessons
 
 Merging the two lessons yields one engineering rule: **"verified" is always relative to a specification, a set of assumptions, and a concrete artifact**. To evaluate any sandbox component that claims to be verified, first ask three questions — what property does the specification omit? which hardware/compiler/side-channel assumptions stand in the way? do the verified artifact and the binary you deploy hash-match? This is still Chapter 2's defense-in-depth idea: no single technique — mathematics included — can endorse a threat model on your behalf.
 
-## Trade-offs & Selection
+## 21.6 Capability Delegation Protocol for Agent Sandboxes (Speculative / Proposal)
 
-| Direction | Status | What you can do today | What you should not do today |
+Section 21.3 lists "delegation as audit" as a primitive of the Agent-Native substrate, but a principle that cannot land in an interface is only a slogan: when a parent Agent hands a capability to a child Agent, **what is handed over, how the receiver verifies it has not been amplified, how revocation propagates in time, and how audit attributes the action** are four questions, each corresponding to a set of concrete fields and failure modes. **The fields and flows of `capability-grant/draft-0` below are a draft proposed by this book, not any published standard**; but the enforcement point of every item has already-landed counterparts earlier in the text.
+
+### What a Capability Grant Should Contain
+
+| Dimension | Protocol field (illustrative) | Landed enforcement point |
+| --- | --- | --- |
+| File resource | `resource: {kind:"fs", handle:"fd:17", access:["read"]}` | Pre-opened directory fd (13.2), Landlock `LANDLOCK_RULE_PATH_BENEATH` (4.3) |
+| Outbound network | `network: {hosts:["pypi.org:443"]}` | Egress proxy verifies host:port (15.3); Landlock only knows ports, not remote addresses |
+| Tool surface | `tools:["python.exec","fs.read"]` | WIT `imports` wiring (13.3), MCP tool allowlist (17.1.4) |
+| Budget and deadline | `budget:{wall_seconds, bytes_written}`, `expires_at` | cgroup v2 limits and timeouts (3.x, 19.x) |
+| Delegation chain | `parent_grant:"sha256:…"` | The receipt's `policy_digest` and hash chain (18.3) |
+| Revocation | `revocation_epoch` | Not yet native (the gap noted in 21.3) |
+
+```json
+{
+  "grant_version": "capability-grant/draft-0",
+  "grant_id": "cg-5f2a",
+  "issuer": "agent://planner",
+  "subject": "agent://worker-7",
+  "audience": "runtime://sbx-7f2a",
+  "parent_grant": "sha256:9c1e…",
+  "not_before": "2026-12-29T10:00:00Z",
+  "expires_at": "2026-12-29T11:00:00Z",
+  "resource": { "kind": "fs", "handle": "fd:17", "access": ["read"] },
+  "network": { "hosts": ["registry.internal:443"] },
+  "tools": ["python.exec", "fs.read"],
+  "budget": { "wall_seconds": 600, "bytes_written": 1048576 },
+  "attenuation": "strict_subset",
+  "revocation_epoch": 42,
+  "policy_digest": "sha256:4ab0…"
+}
+```
+
+Two design decisions deserve separate explanation. **First, resources use handles, not path strings**: `fd:17` is a handle to an already-opened directory, semantically consistent with WASI pre-opened directories and Landlock directory fds (4.2: a path is an ambient authority of the environment, an fd is a capability handle); if the grant writes a string path and the child Agent resolves it later, `..` and symlinks turn attenuation semantics into a string-prefix comparison — the most classic entry point of the confused deputy (Chapter 1). **Second, outbound network must land on the proxy field**: Landlock ABI v4's `NET_CONNECT_TCP` handles only ports and cannot express a `host:port` combination (already noted in 4.3); handing `network.hosts` to the sandbox kernel for checking is impossible, and only the egress proxy of 15.3 can enforce it.
+
+### Interface Contract: Issue, Attenuate, Revoke, Verify
+
+```text
+attenuate(parent: Grant, req: GrantRequest) -> Result<Grant, Deny>
+  1. Per-dimension subset check: resource ⊆ parent.resource (by fd/inode subtree containment, not string prefix),
+     network ⊆ parent.network (exact (host, port) set), tools ⊆ parent.tools;
+  2. expires_at ≤ parent.expires_at, budget ≤ parent.budget;
+  3. Any dimension unsatisfied, or any unknown field → Deny; no wildcard merge, no cross-region union;
+  4. Return a new Grant, parent_grant = digest(parent), signed by the issuer's own key.
+
+verify(grant, op, now, epoch) -> Allow | Err(Expired | NotSubset | Revoked | BadSignature | WrongAudience)
+  1. Verify signature and that audience is this enforcement point;
+  2. now ∈ [not_before, expires_at);
+  3. Locally known revocation_epoch ≤ grant.revocation_epoch (monotonically nondecreasing).
+
+revoke(grant_id, new_epoch) -> ()
+  1. new_epoch only increases; 2. The audit records "which delegation edge is cut", never deleting history.
+```
+
+OAuth 2.0 scopes are often used as an analogy, but there is one difference that must be spelled out: an OAuth scope is an opaque string interpreted by the resource server according to its own semantics, and **the issuer cannot mechanically decide whether a child scope is a subset of the parent scope**; RFC 8693 (Token Exchange)'s `act` claim can record the delegation chain, yet still does not define resource-level attenuation rules. So if a protocol only stipulates "everyone calls it scope", it looks compatible across vendors while actually being unable to prove attenuation holds. The subset algorithm must be written into the protocol text, not left to each implementation's "good faith".
+
+### Four Points That Will Inevitably Go Wrong
+
+- **Delegation amplification**. Two typical shapes: the parent grant only restricts file reads, the child request smuggles in `tools:["shell.exec"]`, and the implementation "ignores unknown dimensions"; or the orchestrator unions two grants from different parents. The countermeasure is strict subset checking + rejecting unknown fields + version negotiation completing before acceptance, rather than "parse the parts we recognize first".
+- **Revocation lag**. Copies of the capability have already been issued into the child Agent's process, MicroVM, and egress proxy; until the revocation message arrives they are still allowing. Short leases (TTL) + epoch checking, dual-track, is the only realistic approach: long leases must cache the epoch at every enforcement point, short leases compress the invalidation window to the lease length. Also hard-code fail-closed semantics — when the revocation service is unreachable, a short lease is refused at expiry; if fail-open is chosen, the allowed staleness window must be written into the audit.
+- **Credential leakage and replay**. Stuffing the grant into environment variables or logs as a bearer token is the old outbound-leak path of 15.0. On the same host prefer passing handles and binding identity via the peer credential of a Unix domain socket (`SO_PEERCRED` and the like); across hosts only use signed tokens, bound to audience, channel (mTLS), and short TTL, never into environment variables.
+- **Cross-vendor incompatibility and attribution confusion**. Same field name with different meanings (`resource` as path or handle), mismatched time sources, different digest canonicalization algorithms will all make `policy_digest` fail to match; if the audit records only `subject` and not `parent_grant`, accountability cannot distinguish "exceeded authority by itself" from "inherited an amplified grant". A minimal interoperability profile should keep only four items: handle resources, exact host sets, exact tool names, monotonic TTL, with other extensions ignorable but never relaxable; budgets and usage are recorded on a shared quota object, preventing a forked child process from each claiming a share of the quota.
+
+## 21.7 TEE Throughput Bottlenecks: Where the Performance Bill Is Paid
+
+Chapter 10 established: what a TEE sells is provability, not cheaper isolation; add SEV-SNP/TDX to the same Kata Pod and "the host cannot see me" turns from an engineering belief into a signable, verifiable proposition. But making a TEE the default isolation layer is usually wrong, because the bill lands on four different time scales, and talking about an "overhead percentage" mixed together is meaningless.
+
+### Four Overhead Categories: Attribute First, Then Optimize
+
+1. **Per byte**. The memory encryption engine sits at the memory controller (SEV's AES-128/256-XTS, TDX's MKTME, CCA's granularity protection), transparent to software but still consuming memory bandwidth and adding latency; SNP also does NPT→RMP reverse lookups, TDX maintains PAMT page state, CCA consults GPT. Any data that must cross shared pages pays an extra "copy + encrypt/decrypt": `virtqueue` rings, DMA bounce buffers, `swiotlb` are all this class (10.1.4). The NVIDIA whitepaper cited in 10.2.4 gives an encrypted-path throughput ceiling of about **4 GB/s** (limited by CPU crypto capability), direct evidence that boundary bandwidth becomes the bottleneck.
+2. **Per page-state switch**. Transitions between private and shared pages (`set_memory_decrypted()`-type interfaces, TDX's `TDG.MEM.PAGE.ACCEPT`, allocation and unsharing of guest_memfd pages) are far heavier than ordinary page operations; frequent small I/O spends all its time in the page state machine rather than computing.
+3. **Per attestation**. Boot measurement accumulates linearly with image size (SNP is GCTX page-by-page SHA-384, TDX is MRTD/RTMR, CCA is RIM/REM); after fetching a runtime report, the verifier must also pull vendor collateral — AMD KDS fetching VCEK certificates by `hwid` + TCB version, Intel going through QE/QGS and PCK collateral, NVIDIA through RIM/NRAS — and then verify certificate chains, CRL, TCB, measurement, and nonce binding (10.3). This is a per-session cost; amortizing it across single calls crushes short tasks.
+4. **Per cold start**. Image size, measurement, boot, report, verification, and key release form one serial chain. Chapter 14's on-demand loading has a natural tension with a TEE's measurement semantics: content paged in must likewise be covered by the measurement, otherwise "measurement matches" covers only what was loaded at boot — snapshot reuse cannot bypass this.
+
+### Inference vs. Tool Execution: The Bottleneck Is Not in the Same Place
+
+Generative inference's prefill is compute-intensive, with encryption and copying amortized by a mass of floating-point work; the decode phase is per-token, small-batch, frequent H2D/D2H, landing right on the encrypted path and copies. The NVIDIA blog data cited in 10.2.4 (CC-on retaining 96.1–98.2% of CC-off output throughput) must be read together with its workload shape: 8×B200, long context, low-concurrency prefill-heavy load; the same chapter also records that interactive Agent workloads with frequent small objects reach overheads of double-digit percentages and higher in third-party reproductions. **Qualitative / estimate**: extrapolating the long-context benchmark's retention rate to Agent tool calls points in the wrong direction. Tool execution's bill is different again: a single call's payload is tiny, the bottleneck is often not encryption throughput but cold start, the attestation handshake, and key release; optimizing the 4 GB/s path here yields nothing.
+
+### When a TEE Is Worth It
+
+First answer the threat-model reversal of 10.1.1: **is the host (cloud provider / VMM / operations) inside the threat model**. If yes, and the workload holds secrets that need protection across sessions (model weights, long-lived credentials, multi-tenant sensitive data), and sessions are long enough or batchable to amortize boot and attestation cost — a TEE is worth it. If not, only tenant-to-tenant isolation — the MicroVM of Chapter 9 is already enough, and memory encryption buys no additional boundary; workloads with no secret to keep, single-tenant local environments where the host is trusted, and high-frequency short-lived tool calls (unless a warm pool is ready) are not worth it. The decision order should be: write down whether the host is inside the threat model; if not, go straight to a regular MicroVM plus KMS/placeholder tokens (Chapter 15); if yes, then calculate whether "cold start + attestation" can be amortized by session length.
+
+### Mitigation Directions (Do Not Change the Hardware Bill; Change How It Is Paid)
+
+- **Warm pools**: instances started and measured ahead of time; before key release a fresh attestation bound to this session's nonce must still be done, not reusing an old quote to pass as a new session; pool size is set by attestation latency and concurrency demand.
+- **Snapshots and generation binding**: fold snapshot content into the measurement or trust chain, and bind sealed secrets to the snapshot generation; otherwise a snapshot rollback bypasses "re-measure".
+- **Batch processing and small-object coalescing**: merge multiple small H2D/D2H and repeated shared-page round trips into batch transfers, reducing page-state switches and verification round trips; for tool execution, reuse a proven instance per session rather than per call wherever possible.
+- **Measurement and labeling**: on controlled workloads record separately boot→attest time, report generation and verification latency, encrypted transfer throughput per MB, and small-object round-trip RTT, and report metrics together with workload shape and concurrency (as Chapter 10 does for the NVIDIA data). Any single-point throughput number without a workload description cannot be extrapolated.
+
+## 21.8 Evolution of Kernel Security Mechanisms and the Practical Boundaries of Formal Verification
+
+### Landlock: The Boundaries of Capability Stacking and Its Evolution Gaps
+
+The landed facts given in Chapter 4: Landlock entered mainline in Linux 5.13, rules are expressed as directory fds, require `PR_SET_NO_NEW_PRIVS` before taking effect, can only stack tighter, and are checked via LSM semantic hooks (so `openat`, `io_uring`'s `IORING_OP_OPENAT`, and implicit opens are treated alike); ABI v1 governs file access, v2 adds `REFER`, v4 adds TCP bind/connect, v5 adds device node ioctl; a program must first probe the ABI version, and filling a bit the kernel does not recognize into `handled_access_*` yields `EINVAL` outright. This design makes "an irrevocable one-way ratchet" a reality, but the gaps are equally clear: network rules only know local ports, not remote addresses, so domain allowlists must be borne by the proxy of Chapter 15; the rule set lives for the process lifetime, **with no expiry and no native revocation primitive**; a parent process cannot "direct a narrower rule set" to a particular child while keeping its own wider one (a child can tighten further itself, but delegation semantics do not exist); and path-subtree rules are not equivalent to object-level capabilities. Evolution directions (**speculative**, not a promise of any existing ABI): revocable/scoped rule sets, file-handle-based rules, network policy for remote addresses — while these are absent, the right approach remains Landlock for files and ports, seccomp for the syscall surface, and the proxy for outbound destinations, each layer doing its own job.
+
+### eBPF/BPF LSM: The Inverse Relationship Between Expressiveness and TCB
+
+BPF LSM attaches arbitrary loadable programs to LSM hooks, with expressiveness far beyond fixed policy, but the price is that **the verifier enters the TCB**: a program must pass per-instruction verification (termination, bounded memory access, type safety), and the verifier's complexity is tightly coupled to kernel version, JIT, and architecture; bugs in the verifier itself are an escalation surface, so mainstream distributions disable unprivileged BPF by default (`kernel.unprivileged_bpf_disabled`), and loading BPF LSM programs also requires privileged capabilities (`CAP_BPF`/`CAP_PERFMON`, depending on kernel and program type). The BPF token introduced by the kernel community is precisely to give "constrained delegation" a credential entry point (in progress), but what it solves is an administrator authorizing a constrained execution environment, not an Agent loading policy while unprivileged. The engineering boundary is therefore hard: eBPF suits host-side observation and auditing (Chapter 18) and platform administrators writing policy, **not a mechanism an Agent inside a sandbox can extend on its own**; the same BPF program must also be regression-tested across kernel versions, because the helper functions and verification rules it relies on change.
+
+### io_uring: Two Sides of the Same Body — Performance Tool and Attack Surface
+
+Chapter 4 already dissected io_uring's structure: `io_uring_setup(2)` creates the ring once, after which reads/writes, `openat`, and `connect` are all folded into SQEs in shared memory, and seccomp at the entry can only see `io_uring_enter(2)`, not the folded operation semantics. It is a question of where auditing and interception happen, not "io_uring itself is insecure": LSM hooks cover the specific operations (Landlock checks `IORING_OP_OPENAT` just the same), so the kernel side is not without hooks to use; the danger comes from an allowlist admitting an entire "virtual machine that can execute arbitrary I/O and connections on demand", and from mechanisms such as async worker threads, registered credentials/personalities, and fixed buffers making the executing principal and authority context harder to track than on the synchronous path. The engineering stance is consistent with Chapter 19: **deny `io_uring_setup(2)` by default**, open it only to trusted components that explicitly need it and can be audited, and check semantics with LSM alongside; do not pass off "allowing `io_uring_enter`" as restricting the operation set, and audit must record ring creation, registration, and worker activity.
+
+### Where Formal Verification Stops
+
+Continuing the two cases of 21.5 (without repeating their details), four practical boundaries can be given. First, **state space**: what can be proved is usually sequential, small state machines; concurrency, async workers, shared memory, and self-modifying code blow up the verification object — io_uring, the eBPF verifier, schedulers, and filesystems are all outside the foreseeable scope of complete proof. Second, **the toolchain is also in the TCB**: the Isabelle kernel, SMT solvers, the verifier itself, and the translator from specification to code — an error in any link makes the "proof" meaningless; Rust's Verus/Kani lower the cost but do not remove this trust assumption. Third, **the intent gap of the specification**: a proof only says "the implementation satisfies the specification", not that the specification wrote down the right intent — a policy engine can be proved to "judge strictly by the fields" yet cannot be proved not to set permissions too wide. Fourth, **artifact drift**: binary-level proofs must bind the hash of the deployed artifact (the VeriWasm lesson of 21.5); kernel upgrades, JIT backend changes, and compiler replacements all require re-verification; what engineering can sustain is only "a small core + very few changes", which explains why the real landing points have always been isolation cores, policy engines, and receipt issuers, not general-purpose kernels.
+
+| Mechanism | What it can enforce | What it cannot enforce | Practical adoption boundary |
 | --- | --- | --- | --- |
-| CHERI / Morello | In progress (evaluation platform available) | Put "in-process compartmentalization" into a 3–5 year architecture plan; use CHERIoT ideas to assess MCU/accelerator firmware; treat memory-safety debt as an ISA-migration-readiness metric (use MTE/PAC to their fullest first) | Postpone today's boundary design in the hope of CHERI; bet that purecap becomes the off-the-shelf default within 2–3 years |
-| Formal verification | Shipped (where TCB ≤ ten thousand lines) | Charter verification or SMT-to-the-people (Verus/Kani level) for small TCBs such as an isolation core / policy engine / receipt issuer; on purchase, demand the specification, the assumption list, and the artifact hash | Pay for "having a proof" without getting the assumption list and proof artifacts; expect coverage of side channels and hardware |
-| Agent-Native primitives | Speculative (parts shipped) | Replace environment-variable secret-passing with capability tokens; build an Agent state-fork MVP with snapshot + UFFD; make an execution receipt an optional API field | Treat WIT as "something for the future" — Chapter 13's route is its substrate; rewrite today's stable business layer to the 21.3 endgame form |
+| seccomp-bpf (landed) | Syscall numbers and register-argument allowlist, default deny | Semantics (paths, remote addresses, folded operations) | Usable unprivileged; must pair with `NO_NEW_PRIVS` and a semantic layer |
+| Landlock (landed, ABI v1–v5) | File path subtrees, port bind/connect, device ioctl; only shrink | Remote addresses/domains, quotas, time-limited revocation, delegated subsets | Unprivileged self-binding; outbound destinations go to the proxy |
+| LSM / BPF LSM (landed, delegation mechanism in progress) | Administrator-defined system policy, arbitrary hook logic | Guarantees beyond verifier correctness; unprivileged Agents should not load | Host/platform side; BPF token constrained delegation still evolving |
+| io_uring default-deny policy (landed practice) | Closes the whole asynchronous folded entry | All semantics of individual operations once opened | Chapter 19 default profile; exceptions only for trusted components |
+| TEE (SEV-SNP / TDX / CCA, landed; confidential GPU in progress) | Host-invisible, remotely attestable confidentiality/integrity | Availability, microarchitectural side channels, plaintext in VRAM, semantic correctness | When the host is inside the threat model and secrets are worth protecting |
+| CHERI / Morello (evaluation platform, in progress) | Object-level spatial safety and hardware-backed monotonic capability attenuation | Migration cost, memory bloat, ecosystem ABI | Research/embedded evaluation; not seen in product lines |
+| seL4 / VeriWasm-style proofs (landed, small TCB/specific artifact) | Functional correctness or boundary invariants within the specification | Assumptions outside the specification, hardware, compiler, side channels, artifact drift | Isolation cores, policy engines, compiled-artifact verification |
+| Capability grant `capability-grant/draft-0` (**speculative**) | Interface semantics for attenuation, revocation epoch, audit attribution | Not a published standard; enforcement still relies on the enforcement points above | Draft; a minimal interoperability profile lands fields and verification first |
 
-The conclusion in three sentences: rather than wait for hardware, first use what the hardware already has (MTE/PAC); rather than wait for a complete proof, first prove the smallest ring (the isolation core and policy engine); rather than wait for an Agent OS, today hand capabilities as arguments and put receipts into responses.
+The first six rows are mechanisms that exist in code or hardware as of this book's writing; the last two are research/speculative; putting them in the same table is not to equate maturity, but to let selection see at a glance "who enforces at which semantic layer, and to whom enforcement is handed".
+
+## Open Questions Worth Tracking Long-Term
+
+The three future threads are all still at "parts exist, verdicts unsettled". Rather than predicting which year they will become widespread, it is more useful to write the open questions in a form that evidence can refute: each question is given "what evidence would count as moving the question a step forward".
+
+**Question 1: Will CHERI/Morello's capability model stop at "usable evaluation platform", or enter the general shelf?** It already has real hardware and toolchains, but purecap's ABI ecosystem migration is still in progress, and memory bloat and memory-access overhead are costs already measured. Evidence that would move the judgment: whether mainstream compilers/distributions treat purecap as a default or first-class target; whether general-purpose server chips ship; and whether within two or three years the memory/latency ratio between 128-bit capabilities and ordinary pointers on the same workload converges to a business-acceptable range. Until then, the reasonable actions are to use CHERIoT ideas for MCU/accelerator firmware evaluation and treat memory-safety debt as an ISA-migration-readiness metric, rather than postponing today's boundary design for CHERI.
+
+**Question 2: Can formal verification go from "landed where TCB ≤ ten thousand lines" to a routine deliverable of procurement and CI?** seL4, Hyperkernel, and VeriWasm proved that small TCBs can be fully proved, and also exposed the gaps between the proof object, specification assumptions, and the production artifact (21.5). The evidence deciding this question is not the number of papers, but: whether procurement agreements can really obtain the specification, assumption list, and the artifact hash that the proof corresponds to; whether Rust verification tools at isolation-core/policy-engine/receipt-issuer level (Verus/Kani) can complete within minutes in an ordinary PR; and whether binary-level proofs cover the compiled artifact actually deployed. If that evidence is not in place, "has a proof" remains only a single-point technique, not an engineering property.
+
+**Question 3: Will the five Agent-Native primitives grow cross-vendor interfaces?** Capability tokens replacing environment variables for secrets, snapshot + UFFD for state forking, execution receipts in the API, delegation as audit, typed Agent interfaces — these parts have all appeared in the technologies of the first 20 chapters; what is missing is "assembly" becoming default product semantics. Evidence that could determine whether it holds: at least two clouds/platforms providing interoperable execution-receipt fields and capability-token formats in public APIs; state forking going from a demo in product docs to an orchestratable primitive; and audit/compliance parties starting to use receipts as acceptance material rather than internal logs. Until then, what can be done today is to first replace environment-variable secrets with capability tokens and make execution receipts an optional API field, while avoiding rewriting the stable business layer into the 21.3 endgame form.
+
+The common reading of the three questions: rather than wait for hardware, first use what the hardware already has (MTE/PAC); rather than wait for a complete proof, first prove the smallest ring (the isolation core and policy engine); rather than wait for an Agent OS, today hand capabilities as arguments and put receipts into responses. Each time a new piece of evidence appears, come back and revise this question list — this is exactly the continuation in time of Chapter 2's continuous threat-model updating.
 
 ## Chapter Summary
 

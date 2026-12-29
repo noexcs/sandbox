@@ -203,7 +203,7 @@ Key points, one by one: a temporary `--user-data-dir` (`mktemp -d`, destroyed to
 | Credential leak / identity impersonation | Persistent profiles, extensions' `cookies` and `debugger` permissions | One-shot profile, disable extensions | Secretless: credentials filled in by the proxy |
 | Indirect prompt injection | Page content enters the context and is taken as instructions | Data/instruction separation + manual confirmation for sensitive actions | An egress allowlist leaves exfiltrated data nowhere to go (containment) |
 
-## 11.4 Hands-On Labs
+## 11.4 Lab: What --no-sandbox Disables, and Counting Renderer Processes
 
 ### Lab 1: One-Shot Session
 

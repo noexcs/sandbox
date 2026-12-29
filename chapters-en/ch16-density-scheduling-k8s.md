@@ -430,7 +430,7 @@ One sentence each on the neighboring projects: KubeVirt uses CRDs to bring **ful
 
 One last sobering truth: pushing 200 **sandbox-instance creations per second** straight at the API server is wrong; etcd writes and watch storms will make the control plane itself the P99 bottleneck. The viable division of labor is—let K8s manage low-frequency objects like "host pool + warm pool + templates," and route per-request bind/reclaim through a self-built data plane (or make the warm pool large enough that the per-request path basically produces no new API objects). agent-sandbox provides for this a controller-throughput benchmark, batch and sustained load-test tiers, multi-pool sharding, and an APF isolation checklist (see the repo's `docs/performance-tuning.md` and `docs/apf-insulation.md`); that documentation structure in itself says where the bottleneck lies.
 
-## 16.4 Hands-On Lab
+## 16.4 Lab: cgroup Limits Show in PSI; Attaching runsc to a kind Cluster
 
 ### Lab A: cgroup Sandbox
 

@@ -105,13 +105,13 @@ The attack action in every row of the table below consists entirely of legitimat
 
 Three takeaways. **First, these are not vulnerabilities; they are configuration**: the very same `runc` under correct configuration cannot be walked through by any single row, so there is no CVE to wait for — only convergence through policy (on the Kubernetes side, the `restricted` level of the Pod Security Standards).
 
-**Second, writable `/proc/sys` is fatal because the kernel will "execute on your behalf"**: the helpers named by `core_pattern` and `modprobe` are both run by the kernel through `call_usermodehelper()` in the initial namespace, so the container's namespaces are not in the equation, and relying on user namespaces to hold the line does not work; the real defense is mounting `/proc/sys` read-only plus LSMs restricting writes. The same class of problem surfaced once as CVE-2022-0492: `cgroup_release_agent_write` lacked a namespace check, so an unprivileged user namespace could set a host-level `release_agent` too — "a misconfiguration plus one missing check" defeated even user namespaces.
+**Second, writable `/proc/sys` is fatal because the kernel will "execute on your behalf"**: the helpers named by `core_pattern` and `modprobe` are both run by the kernel through `call_usermodehelper()` in the initial namespace, so the container's namespaces are not in the equation, and relying on user namespaces to hold the line does not work; the real defense is mounting `/proc/sys` read-only plus LSMs restricting writes. For the mechanism mapping of the same class of problem, see the cross-layer attack chain comparison and defense mapping table in 20.2.5 (CVE-2022-0492).
 
 **Third, rootless changes the price of the edge, not the existence of the edge**: under rootless, `docker.sock` corresponds to "a daemon running as your user," so the blast radius shrinks markedly (see chapter 6), but once that socket enters the container you have handed over everything inside that uid's range.
 
 ### 20.1.2 Runtime & Kernel Vulns
 
-For `runc`/`crun` themselves, CVE-2024-21626 (a file-descriptor leak that allows traversing host directories) is the representative case; chapter 6 owns the chain and the affected versions. Only one thing is recorded here: the common root cause of this class of vulnerability is **the visibility of host file descriptors while the container is being prepared**, which is orthogonal to the configuration surface the Lab inspects.
+The complete post-mortem of `runc`/`crun` runtime vulnerabilities lives in the chapter that owns it; this section keeps only one common root cause: **the visibility of host file descriptors while the container is being prepared**, which is orthogonal to the configuration surface the Lab inspects; for a cross-chapter index, see the cross-layer attack chain comparison and defense mapping table in 20.2.5.
 
 The three representative kernel vulnerabilities each belong to a different mechanism class:
 
@@ -129,16 +129,7 @@ Switch to a MicroVM or a user-space kernel and the escape target changes from "t
 
 ### 20.2.1 VENOM: 512B FIFO
 
-The root cause of CVE-2015-3456 (VENOM, disclosed 2015-05-13, found by Jason Geffner at CrowdStrike) is disarmingly plain. QEMU's floppy disk controller (FDC) uses a 512-byte buffer to receive commands and parameters:
-
-```c
-fdctrl->fifo = qemu_memalign(512, FD_SECTOR_LEN);
-fdctrl->fifo_size = 512;
-```
-
-The implicit design assumption: every command handler definitely resets `data_pos` to zero before returning, so however many bytes you write to the FIFO data port you cannot go out of bounds. Thirty of the 32 handlers indeed do. The two exceptions constitute the vulnerability: `READ ID` defers the reset to a 20 ms timer callback; `DRIVE SPECIFICATION COMMAND` enters neither branch when the most-significant bit of the fifth parameter byte is 0, so it never resets at all. A guest that keeps writing bytes to port `0x3f5` makes `data_pos` increment forever, and arbitrary data is written past the end of the FIFO into the QEMU process heap — a VM escape with exactly the privileges of the QEMU process.
-
-Xen's advisory (XSA-133) draws the boundary plainly: **x86 HVM guests without a stubdomain are exploitable by default; pure PV and ARM are unaffected**. `stubdomain` deserves a sentence of its own: it moves the entire device model into a separate, independent mini-VM, so an escape at most gains the privileges of that service domain — the most classical shape of defense in depth in virtualization, and the same instinct behind Firecracker putting its VMM inside a jailer today. That is also VENOM's contemporary lesson: where no floppy controller is emulated, this class of vulnerability has nowhere to exist — the empirical evidence behind chapters 8 and 9's "one less line of device emulation is one less class of vulnerability."
+The full timeline, the 512-byte FDC FIFO root cause, and the fix of CVE-2015-3456 (VENOM, disclosed 2015-05-13, found by Jason Geffner at CrowdStrike) are recapped in [Chapter 8, Section 8.5](ch08-hardware-virtualization-kvm.md#8-5-venom-floppy-controller); here we keep only two conclusions for this chapter: first, a device emulator is a protocol parser whose client is the guest, and the implicit reset convention of one 512-byte FIFO can turn into host code execution a decade later; second, Xen's advisory (XSA-133) draws the boundary plainly — x86 HVM guests without a stubdomain are exploitable by default, and moving the device model into an independent service-domain stubdomain shares the same ancestry as Firecracker putting its VMM inside a jailer today — the classical evidence behind "one less line of device emulation is one less class of vulnerability" (Chapters 8, 9).
 
 ### 20.2.2 Userspace Network Stack
 
@@ -196,7 +187,7 @@ The crux is that `MAP_FIXED` removes the old mapping **before installing the new
 
 The same research came with a second, more engineering-flavored finding (FC-03, which AWS classified as a defense-in-depth improvement and did not assign a separate CVE): once code is already executing on the VMM's thread, the seccomp policy is supposed to restrict what it can do to the host, but the default policy allows `io_uring_setup`/`io_uring_register`/`io_uring_enter`. The researcher created a fresh io_uring ring, bypassed the allowlist of operations and file descriptors aimed at the VMM's own ring, and sent network messages from VMM context to the host's loopback — while the same actions issued directly via `socket(2)`/`connect(2)` get killed with `SIGSYS` by seccomp. **Allowing the establishment of new capability-granting channels is equivalent to the policy being hollowed out**: io_uring's registration restrictions are ring-scoped, and a new ring does not inherit them. It also shows that seccomp is an approximation of a capability list rather than a policy language (see chapter 4). One boundary fact to add: the jailer's `--netns` is not enabled by default, so whether "the VMM has already been taken over" can still reach the network depends on whether the deployer passed it.
 
-Two advisories from the same period are also worth remembering: **CVE-2026-5747** (GHSA-776c-mpj7-jm3r, ≥1.13.0 and ≤1.14.3 plus 1.15.0, fixed in 1.14.4/1.15.1) is an out-of-bounds write in the virtio-pci transport — even after the device is activated the guest can still change `queue_size`, bypassing the bounds validation performed at initialization time, worst case writing about 524 KB past the virtio queue; leaving guest memory for VMM process memory additionally requires a custom guest kernel or a particular snapshot configuration. The lesson: **the temporal mismatch between register mutability and one-time validation**. The other, **CVE-2026-1386** (GHSA-36j2-f825-qvgc, ≤1.13.1 and 1.14.0), is a symlink-following problem in the jailer that lets a local **host** user overwrite arbitrary host files — the attacker is on the management plane rather than inside the sandbox, which is the quadrant audits most often miss.
+Also remember the other advisory from the same period: **CVE-2026-1386** (GHSA-36j2-f825-qvgc, ≤1.13.1 and 1.14.0) is a symlink-following problem in the jailer that lets a local **host** user overwrite arbitrary host files — the attacker is in the management plane rather than inside the sandbox, the quadrant audits most often overlook. The virtio-pci out-of-bounds write of CVE-2026-5747 is not repeated here; see [Chapter 9, Section 9.6](ch09-microvm-firecracker-kata.md#9-6-postmortem-cve-2026-5747) for the full analysis and the mapping table in 20.2.5 for its defense mapping.
 
 One more note: the researcher stated explicitly that Codex sped up turning hypotheses into experiments by roughly 20×. Research cost on the attack side is being pushed down by AI, and that variable belongs in chapter 2's "attacker resources" column.
 
@@ -218,6 +209,17 @@ Against gVisor's official security-record page (as of 2026: 96% of high-impact k
 ### 20.2.5 Shared Lessons
 
 **A smaller TCB ≠ zero vulnerabilities**; it only means vulnerabilities are harder to chain: the gVisor chain needs four preconditions to hold at once, and the Firecracker one needs snapshot + File backend + balloon all at once. **Patch cadence is itself a security property**: Firecracker went from report to released fix in under a week, gVisor in about a month; what selection should ask is not "are there vulnerabilities" but the P50/P95 of "advisory → effective in production". **Defense in depth must layer by failure mode**: GKE stacks IAM/RBAC, Workload Identity, network policy, and the node VM on top of `runsc`; and #16485 in the same release adds device-cgroup restrictions, sitting exactly after "got a block-device FD". The number of layers is not the key — **independence** is; two layers sharing the same root credentials are actually one layer.
+
+### Cross-Layer Attack Chain Comparison and Defense Mapping Table
+
+The table below compresses four cross-chapter cases into one line each: the attack chain keeps only the mechanism essentials, the full timeline and root cause return to the chapter that details them, and the defense mapping gives actions executable directly at the current layer.
+
+| CVE | Layer | Attack chain gist | Defense mapping | Detail chapter |
+| --- | --- | --- | --- | --- |
+| CVE-2024-21626 | Container runtime | A host fd inherited during container initialization lets `process.cwd` point at the host mount view, writing host files out of bounds via `/proc/self/fd` | Before exec `close_range(3, UINT_MAX, 0)` or `CLOSE_RANGE_CLOEXEC`; all non-stdio fds `O_CLOEXEC`; verify with `getcwd` after `chdir`; cwd accepts no image input | [Ch. 6 §6.6](ch06-oci-container-hardening.md#6-6-cve-2024-21626-leaky-vessels) |
+| CVE-2026-5747 | VMM (Firecracker) | After the virtio-pci device is activated the guest can still rewrite `queue_size`, bypassing init-time bounds validation to trigger an out-of-bounds write (worst case about 524 KB) | Use MMIO by default, do not enable unreviewed PCI paths; upgrade to 1.14.4/1.15.1; treat guest kernels and snapshots as hostile input | [Ch. 9 §9.6](ch09-microvm-firecracker-kata.md#9-6-postmortem-cve-2026-5747) |
+| CVE-2019-5736 | Container runtime + filesystem | A process in the container obtains an fd to the host `runc` binary via `/proc/self/exe`, overwrites that binary after it exits, and the next execution runs in host context | Seal its own image with `memfd_create` + `F_SEAL_*` before executing; do not trust paths, resolve level by level anchored on fd | [Ch. 14 §14.5](ch14-filesystem-snapshots.md#14-5-runc-cve-2019-5736) |
+| CVE-2022-0492 | Kernel (cgroup v1) | The `release_agent` write path only checks `CAP_SYS_ADMIN` of the user namespace owning the mount, not requiring `init_user_ns` capability, so root in a container can set a host-level helper | Add an `init_user_ns` `CAP_SYS_ADMIN` check to the write path; mount `/sys/fs/cgroup` read-only, forbid privileged; migrate to cgroup v2 | [Ch. 3 §3.6](ch03-namespaces-cgroups-capabilities.md#3-6-cve-2022-0492-the-check) |
 
 ## 20.3 Microarch Side Channels
 
@@ -602,21 +604,28 @@ exit=0
 
 On an unpatched affected kernel, the 4 bytes starting at offset 1 are overwritten: the first line becomes `read back: AXXXXAAA` and the exit code is 1. Cleanup: `docker rm -f exposed hardened`.
 
-## Trade-offs & Selection
+## Cross-Layer Defense Matrix and Routine Inspection Checklist
 
-Read this chapter's edge-price table backwards and you have the allocation table for your defense budget:
+Reverse the escape paths of the layers above by "the attacker's cheapest edge" and you get a cross-layer defense matrix; the rightmost column is not a slogan, but inspection actions you can execute daily/weekly.
 
-| Attack class | Typical preconditions | What you can do about it | When it is worth investing |
-| --- | --- | --- | --- |
-| Misconfiguration (socket, privileged, hostPID, writable `/proc/sys`, cgroup) | None | Policy as code + admission control + the Lab's runtime self-check; rootless | **Always first**, up to CI-blocking level |
-| Runtime (`runc`/`crun`) | Code executable inside the container | Switch to `crun`/a version without the fd leak; fewer mounts, fewer binds | Already done by default; residual risk goes to the next layer |
-| Kernel vulnerabilities | Code executable inside the container | Patch SLA; seccomp to shrink reachable subsystems; or abandon the shared kernel | Move to MicroVM/gVisor when patch cadence cannot be guaranteed |
-| VMM device emulation | Root inside the guest | Delete devices, VirtIO-only, device model in an independent de-privileged process | A default constraint for an in-house VMM |
-| VMM/user-space-kernel state and ownership | Root inside the guest + specific configuration | Fail fatally; leave no new authorization channel in the capability list | Mandatory for platform-level products |
-| Side channels | The same physical core | Core pinning / SMT off / whole-core exclusivity / a microcode pipeline | Only when executing untrusted code or co-resident tenants share a core |
-| Peripheral components (proxies, workflow platforms, plugin marketplaces) | Reachable means attackable | The only egress point minimal, credentials not exfiltrable, tool descriptions into the audit log | **The highest-ROI layer right now** |
+| Layer | Cheapest edge | First line of defense | Second line of defense | Inspection action and frequency |
+| --- | --- | --- | --- | --- |
+| Configuration/management plane | `docker.sock`, `--privileged`, `--pid=host`, writable `/proc/sys`, writable cgroup v1 | Policy as code + admission control (Pod Security `restricted`) | Rootless, read-only root, no host paths mounted | Run 20.5's self-check script every release: all four checks (socket, capability bits, host PID, cgroup `release_agent`); CI-blocking |
+| Container runtime | Code executable inside the container | Upgrade to a fixed version (including fd/exec-class fixes), alternative runtimes such as `crun` | Reduce mounts and binds, deliver no extra fds into the sandbox | Follow runtime advisories to verify versions; weekly check whether images contain download/compile toolchains |
+| Kernel | Code executable inside the container | Distribution patch SLA; seccomp to shrink reachable subsystems | Move to MicroVM/gVisor when patch cadence cannot be guaranteed | Weekly check patches with the distribution's tools, do not compare `uname -r`; run 20.5's invariant probe on offline machines |
+| VMM device emulation | Root inside the guest | Delete unnecessary devices, VirtIO-only | Device model in an independent process, de-privileged, rewritten in Rust | Check the default device surface on every VMM upgrade; disable unreviewed PCI paths |
+| VMM/userspace-kernel state and ownership | Root inside the guest + specific configuration (snapshot, File backend, balloon, etc.) | Ownership-class operations fail fatally; capability list leaves no new authorization channel (e.g. `io_uring_setup`) | Get patches effective in production as soon as released, evaluate rollback per advisory | Monthly drill of "advisory → production effective" P95; separate review before enabling new device/snapshot features |
+| Hardware side channels | Executing untrusted code on the same physical core | Core pinning / SMT off / whole-core exclusivity | Microcode updates and `/sys/devices/system/cpu/vulnerabilities/` monitoring | Weekly verify mitigation status on every host; pay whole-core exclusivity cost only for same-core multi-tenancy |
+| Peripheral components (proxies, workflow platforms, plugin marketplaces) | Reachable means attackable | The only egress point minimal and auditable, credentials not exfiltrable | Tool descriptions into the audit log, policy declaration and execution from one source | Weekly audit proxy logs and tool/MCP inventory; threat review before new plugins go live |
 
-Four conclusions. **Where you need not do it**: single tenant, only your own code, physically dedicated machine — the entire side-channel section can be skipped and `mitigations=off` is a legitimate choice. **Where you must do it**: any scenario that puts code from outsiders, or code driven by outsider prompts, into a sandbox; per chapter 1's isolation spectrum, a shared-kernel container may only serve as the inner layer when other defenses stand outside it. **When to stop adding budget to kernel hardening**: when the patch's P95 time-to-effective exceeds the mean time-to-in-the-wild for that component. Attack-side research cost is being pushed down by AI, so treating "do not share a kernel" as the default and the patch SLA as an operational metric rather than a security goal is the sounder accounting. **Where not to economize**: making a policy's declaration and its execution come from one source, and making each layer's failure modes differ from the others — neither of OpenClaw's two bypasses was an algorithmic difficulty; both were the same policy written twice in two places in the code, with one place missing it.
+**Routine inspection checklist (by frequency)**:
+
+- **Every release**: run 20.5's `audit.sh` against the misconfigured/hardened containers; confirm no `--privileged`, no host `docker.sock`, no `--pid=host`, `/proc/sys` read-only, no cgroup v1 `release_agent` in the container; check seccomp and capability bits have not been silently relaxed.
+- **Daily**: check whether unexpected targets appear in the egress proxy denial logs (`EgressBlocked`); check audit logs are continuous with no missing time windows; verify newly added MCP/plugin entries.
+- **Weekly**: verify kernel and runtime CVE patch status with distribution tools; check `/sys/devices/system/cpu/vulnerabilities/` and microcode versions; spot-check one host's process tree for child processes outside the sandbox.
+- **Monthly/quarterly**: drill the "advisory → production effective" patch process and record P95; drill isolation-backend rollback (Firecracker/process); re-review the "don'ts" list (do not share a kernel with multi-tenant untrusted code; network filtering is not seccomp-alone; audits do not record real credentials).
+
+Four conclusions still hold. **Where you need not do it**: single tenant, only your own code, physically dedicated machine — the entire side-channel section can be skipped and `mitigations=off` is a legitimate choice. **Where you must do it**: any scenario that puts code from outsiders, or code driven by outsider prompts, into a sandbox; per chapter 1's isolation spectrum, a shared-kernel container may only serve as the inner layer when other defenses stand outside it. **When to stop adding budget to kernel hardening**: when the patch's P95 time-to-effective exceeds the mean time-to-in-the-wild for that component. **Where not to economize**: making the policy's declaration and its execution come from one source, and making each layer's failure modes differ — both of OpenClaw's two bypasses show that a single-point second check cannot fix a same-source problem. Attack-side research cost is being pushed down by AI, so treating "do not share a kernel" as the default and the patch SLA as an operational metric rather than a security goal is the steadier accounting.
 
 ## Chapter Summary
 

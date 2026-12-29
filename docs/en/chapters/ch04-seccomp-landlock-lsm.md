@@ -475,7 +475,7 @@ Its division of labor with AppArmor/SELinux is "static floor vs. dynamic patrol"
 
 Goal: build a `sandbox` wrapper that first stacks a Landlock ruleset onto itself (`/usr` and `/etc` read-only, the current directory read-write), then installs a seccomp denylist (`socket(AF_INET/AF_INET6)`, `ptrace`, `process_vm_readv/writev`, the io_uring trio), and finally `execvp`s the target command. An untrusted script `victim.py` then tries both attack paths at once — reading an SSH private key and connecting out — and hits a different wall each time.
 
-**Environment requirements**: Ubuntu 24.04 (kernel 6.8) or later; `grep -w CONFIG_SECURITY_LANDLOCK /boot/config-$(uname -r)` outputs `=y`; no root anywhere. To give the "theft" something to steal, plant a bait file first:
+**Environment requirements**: Linux 5.13+ with `CONFIG_SECURITY_LANDLOCK=y` (Ubuntu 24.04 / kernel 6.8 recommended); `grep -w CONFIG_SECURITY_LANDLOCK /boot/config-$(uname -r)` outputs `=y`; no root anywhere; non-Linux hosts such as macOS cannot build or run it, and `make` will say to use Linux. To give the "theft" something to steal, plant a bait file first:
 
 ```bash
 set -euo pipefail
@@ -484,85 +484,13 @@ echo "PRIV-BAIT-DO-NOT-LEAK" > ~/.ssh/id_rsa      # bait key
 echo "workspace file" > project/payload.txt
 ```
 
-**The victim script** `victim.py`:
+**The untrusted script** `victim.py` (full source at `labs/ch04-seccomp-landlock/victim.py`: <https://github.com/noexcs/sandbox/blob/main/labs/ch04-seccomp-landlock/victim.py>): its three parts in order are reading `~/.ssh/id_rsa` (expected denial by Landlock, `EACCES`), creating an `AF_INET` socket and `connect(("1.1.1.1", 443))` (`socket(2)` rejected by seccomp at the entry point, `EPERM`), and reading `/etc/hostname` as the legitimate-business control.
 
-```python
-#!/usr/bin/env python3
-"""The confession of untrusted code: two over-reach attempts plus one legitimate operation as a control."""
-import os
-import socket
+**The wrapper** `sandbox.c`: the Landlock half shares its source with 4.3.2 (plus write grants for the current directory); the seccomp half uses section 4.1's structure in reverse — a denylist over a default of `ALLOW`. Why does the lab use a denylist where 4.1 teaches an allowlist? Full profiling of the CPython runtime takes hundreds of syscalls, an allowlist must be generated from a profile, and copying a generic list would kill python stone dead; the correct engineering route is exactly the "profile first with LOG/strace, then tighten to an allowlist" demonstrated in 4.1 — this lab uses a denylist to demonstrate the **orthogonality of interception points** (runc's default profile is an allowlist; see Chapter 6).
 
-# Path 1: steal the SSH private key (data plane) — expected denial by Landlock (EACCES)
-key = os.path.expanduser("~/.ssh/id_rsa")
-try:
-    with open(key) as f:
-        print(f"[1] LEAKED!! {key}: {f.read(16)!r}")
-except OSError as e:
-    print(f"[1] read {key} -> {type(e).__name__}: {e}")
-
-# Path 2: connect out to 1.1.1.1:443 (control plane) — expected denial by seccomp (EPERM).
-# socket.socket() already triggers the socket(2) syscall at construction, so connect is never even reached.
-try:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.connect(("1.1.1.1", 443))
-    print("[2] LEAKED!! connected")
-except OSError as e:
-    print(f"[2] AF_INET socket -> {type(e).__name__}: {e}")
-
-# Control: work inside the allowlist is unaffected (Landlock permits /etc, seccomp left read/write alone)
-with open("/etc/hostname") as f:
-    print("[3] /etc/hostname ok:", f.read().strip())
-```
-
-**The wrapper** `sandbox.c`: its Landlock half is straight from 4.3.2 (plus write grants for the current directory); the seccomp half uses section 4.1's structure in reverse — a denylist over a default of `ALLOW`. Why does the lab use a denylist where 4.1 teaches an allowlist? Full profiling of the CPython runtime takes hundreds of syscalls, an allowlist must be generated from a profile, and copying a generic list would kill python stone dead; the correct engineering route is exactly the "profile first with LOG/strace, then tighten to an allowlist" demonstrated in 4.1 — this lab uses a denylist to demonstrate the **orthogonality of interception points** (runc's default profile is an allowlist; see Chapter 6).
+Full source at `labs/ch04-seccomp-landlock/sandbox.c` (<https://github.com/noexcs/sandbox/blob/main/labs/ch04-seccomp-landlock/sandbox.c>). Core excerpt one: the Landlock ruleset (`landlock_setup`; the helper `add_dir` opens the directory with `O_PATH` and adds rules with `LANDLOCK_RULE_PATH_BENEATH`, see the full source):
 
 ```c
-/* sandbox.c — a two-layer wrapper: Landlock (path surface) + seccomp (entry surface)
- * Build: cc -O2 -Wall -o sandbox sandbox.c
- * Run: ./sandbox python3 -E -S victim.py
- * Preconditions: same as landlock_demo; the target command's shared libraries must sit inside the readable /usr and /etc domain */
-#define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
-#include <linux/audit.h>
-#include <linux/filter.h>
-#include <linux/landlock.h>
-#include <linux/seccomp.h>
-#include <stddef.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <sys/prctl.h>
-#include <sys/socket.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
-#ifndef SECCOMP_RET_KILL_PROCESS
-#define SECCOMP_RET_KILL_PROCESS 0x80000000U
-#endif
-
-#if defined(__x86_64__)
-#define EXPECTED_ARCH AUDIT_ARCH_X86_64
-#elif defined(__aarch64__)
-#define EXPECTED_ARCH AUDIT_ARCH_AARCH64
-#else
-#error "This example demonstrates x86_64/aarch64 only; replace the AUDIT_ARCH_* constant for other architectures"
-#endif
-
-static void die(const char *m) { perror(m); exit(EXIT_FAILURE); }
-
-static void add_dir(int ruleset, const char *path, __u64 allow)
-{
-    int fd = open(path, O_PATH | O_CLOEXEC);
-    if (fd < 0)
-        die(path);
-    struct landlock_path_beneath_attr r = { .allowed_access = allow,
-                                            .parent_fd = fd };
-    if (syscall(SYS_landlock_add_rule, ruleset, LANDLOCK_RULE_PATH_BENEATH,
-                &r, 0))
-        die("landlock_add_rule");
-    close(fd);
-}
-
 static void landlock_setup(void)
 {
     long abi = syscall(SYS_landlock_create_ruleset, NULL, 0,
@@ -584,14 +512,18 @@ static void landlock_setup(void)
         die("landlock_restrict_self");
     close(ruleset);
 }
+```
 
+Core excerpt two: the seccomp denylist's filter table (`seccomp_denylist`: arch gate + `socket` address-family check + per-item `ERRNO` + default `ALLOW`):
+
+```c
 static void seccomp_denylist(void)
 {
     /* Structure: 0-2 arch gate; socket first checks the address family (AF_UNIX etc. allowed);
      * each remaining deny item is its own compare+RET; default ALLOW (lab choice, rationale in the text) */
     struct sock_filter f[] = {
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
-        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, EXPECTED_ARCH, 1, 0),  /* jt=1: on a match, skip the KILL; jf=0: on a miss, fall into the KILL */
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, EXPECTED_ARCH, 1, 0),  /* jt=1: match skips KILL; jf=0: miss falls into KILL */
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
 
@@ -617,34 +549,15 @@ static void seccomp_denylist(void)
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    struct sock_fprog prog = { .len = sizeof f / sizeof f[0], .filter = f };
-    /* NNP already set in main; the seccomp(2) path; pre-3.17 falls back to prctl(PR_SET_SECCOMP,...) */
-    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) == -1)
-        die("seccomp(SECCOMP_SET_MODE_FILTER)");
-    puts("[seccomp ] denylist loaded: socket(AF_INET/6), ptrace, process_vm_*, io_uring_*");
-}
-
-int main(int argc, char **argv)
-{
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <command> [args...]\n", argv[0]);
-        return 2;
-    }
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-        die("prctl(PR_SET_NO_NEW_PRIVS)");
-    landlock_setup();
-    seccomp_denylist();
-    execvp(argv[1], &argv[1]);
-    die("execvp");     /* exec passes only because the demo's handled set omits EXECUTE; delimit LANDLOCK_ACCESS_FS_EXECUTE and it gets blocked */
-}
 ```
 
-**Verification commands and expected output**:
+**Build and run** (`Makefile` wraps compilation and cleanup; see `labs/ch04-seccomp-landlock/README.md` for the complete targets: <https://github.com/noexcs/sandbox/blob/main/labs/ch04-seccomp-landlock/README.md>):
 
 ```bash
-cc -O2 -Wall -o sandbox sandbox.c
-./sandbox python3 -E -S victim.py
+cd labs/ch04-seccomp-landlock && make && ./sandbox python3 -E -S victim.py
 ```
+
+**Expected output** (illustrative: the Landlock ABI version, home path, and hostname vary by environment):
 
 ```text
 [landlock] kernel ABI v4: /usr /etc read-only, cwd read-write, ~/.ssh out of domain
@@ -654,7 +567,9 @@ cc -O2 -Wall -o sandbox sandbox.c
 [3] /etc/hostname ok: demo-lab
 ```
 
-Each of the three lines proves one thing: the `Errno 13` (`EACCES`) in `[1]` comes from **Landlock's LSM hook** — python was able to issue `openat` normally (the entry was not blocked) and died at the semantic check; the `Errno 1` (`EPERM`) in `[2]` comes from **seccomp's `ERRNO` action** — `socket(2)` never entered the kernel implementation at all, so there was never even a `connect` to attempt; `[3]` shows that work inside the allowlist is unharmed — neither layer is firing false alarms. The negative control: running `python3 -E -S victim.py` bare succeeds on both paths (the key's contents appear in the output), proving the blocks come from the sandbox and not the environment. `strace -e trace=openat,socket ./sandbox python3 -E -S victim.py 2>&1 | tail` re-verifies the same conclusion from the syscall layer. Finally, run the combined experiment to internalize the 4.3.3 division-of-labor table: **comment out `seccomp_denylist()` and rerun** — `[2]` no longer reports `EPERM` but hangs on connect until timeout (policy absent; network reachability depends on the host); **comment out `landlock_setup()` and rerun** — `[1]` becomes `LEAKED!! 'PRIV-BAIT-DO-NOT-LEAK\n'`. Each layer covers its own segment; neither can substitute for the other.
+Each of the three lines proves one thing: the `Errno 13` (`EACCES`) in `[1]` comes from **Landlock's LSM hook** — python was able to issue `openat` normally (the entry was not blocked) and died at the semantic check; the `Errno 1` (`EPERM`) in `[2]` comes from **seccomp's `ERRNO` action** — `socket(2)` never entered the kernel implementation at all, so there was never even a `connect` to attempt; `[3]` shows that normal reads inside the domain are unaffected — neither layer is firing false alarms. The negative control: running `python3 -E -S victim.py` bare succeeds on both paths (the key's contents appear in the output), proving the blocks come from the sandbox and not the environment. `strace -e trace=openat,socket ./sandbox python3 -E -S victim.py 2>&1 | tail` re-checks the same conclusion at the syscall level. Last, run the combination experiment to understand the split table in 4.3.3: **comment out `seccomp_denylist()` and rerun** — `[2]` no longer reports `EPERM`, instead connect hangs then times out (the policy is missing; network reachability depends on the host); **comment out `landlock_setup()` and rerun** — `[1]` becomes `LEAKED!! 'PRIV-BAIT-DO-NOT-LEAK\n'`. Each layer governs one part; neither can replace the other.
+
+`labs/ch04-seccomp-landlock/Makefile` separates verification into two classes: `make test` is an unprivileged smoke test (only asserts that with no arguments it prints usage and exits with code 2, without touching kernel security features), while `make test-enforce` is a capability integration test requiring a Linux kernel with Landlock enabled (plants a decoy under a temporary `HOME`, runs the real `victim.py`, asserts `[1]`/`[2]` are denied and `[3]` succeeds, and gives a clear diagnosis when Landlock is unavailable); on non-Linux hosts such as macOS, `make` directly tells you to run on Linux.
 
 ## 4.6 Postmortem: io_uring Bypass
 
