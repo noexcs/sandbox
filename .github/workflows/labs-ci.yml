@@ -1,0 +1,64 @@
+name: Labs CI
+
+on:
+  push:
+    branches: [main, "rev/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  c-labs:
+    name: C labs (ch03, ch04)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build ch03 mini-container
+        run: make -C labs/ch03-mini-container
+
+      - name: Non-privileged smoke test (ch03)
+        run: make -C labs/ch03-mini-container test
+
+      - name: Build ch04 seccomp + Landlock wrapper
+        run: make -C labs/ch04-seccomp-landlock
+
+      - name: Non-privileged smoke test (ch04)
+        run: make -C labs/ch04-seccomp-landlock test
+
+      - name: Privileged ch03 integration test (skipped)
+        run: |
+          echo "SKIP: 'make -C labs/ch03-mini-container test-privileged' requires root to create /sys/fs/cgroup/miniso-* and write uid/gid maps, plus a prepared busybox rootfs. GitHub-hosted runners are not used for this privileged namespace/cgroup demo; run 'sudo make test-privileged' on a Linux VM."
+
+      - name: Kernel-capability ch04 integration test (skipped)
+        run: |
+          echo "SKIP: 'make -C labs/ch04-seccomp-landlock test-enforce' requires Linux >= 5.13 with CONFIG_SECURITY_LANDLOCK=y and seccomp enabled. It is not run on GitHub-hosted runners in this workflow to keep CI deterministic; verify it on Ubuntu 24.04 / kernel 6.8+."
+
+  rust-lab:
+    name: Rust lab (ch19)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: labs/ch19-mini-sandbox
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: cargo check
+        run: cargo check --locked --all-targets
+
+      - name: cargo test (non-privileged)
+        run: cargo test --locked
+
+      - name: cargo clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Privileged integration tests (skipped)
+        run: |
+          echo "SKIP: 'cargo test --locked -- --ignored' (tests/privileged.rs) requires root on Linux >= 6.7 with Landlock ABI v4, clone3/pivot_root, cgroup v2 and seccomp user notification. Run it manually on a root-capable Linux VM/container."

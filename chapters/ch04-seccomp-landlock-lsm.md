@@ -503,7 +503,7 @@ int BPF_PROG(block_shadow_write, struct file *file)
 
 目标：封装一个 `sandbox` 包装器，先给自身叠加 Landlock 规则集（`/usr`、`/etc` 只读，当前目录读写），再安装 seccomp 封禁名单（`socket(AF_INET/AF_INET6)`、`ptrace`、`process_vm_readv/writev`、io_uring 三件套），最后 `execvp` 目标命令。让不可信脚本 `victim.py` 同时尝试两条攻击路径——读 SSH 私钥、向外 connect——并各撞一堵墙。
 
-**环境要求**：Ubuntu 24.04（内核 6.8）及以上；`grep -w CONFIG_SECURITY_LANDLOCK /boot/config-$(uname -r)` 输出 `=y`；全程非 root。为让「窃取」有东西可偷，先放一个诱饵：
+**环境要求**：Linux 5.13+ 且 `CONFIG_SECURITY_LANDLOCK=y`（建议 Ubuntu 24.04 / 内核 6.8）；`grep -w CONFIG_SECURITY_LANDLOCK /boot/config-$(uname -r)` 输出 `=y`；全程非 root；macOS 等非 Linux 主机无法编译运行，`make` 会提示改用 Linux。为让「窃取」有东西可偷，先放一个诱饵：
 
 ```bash
 set -euo pipefail
@@ -512,85 +512,13 @@ echo "PRIV-BAIT-DO-NOT-LEAK" > ~/.ssh/id_rsa      # 诱饵密钥
 echo "workspace file" > project/payload.txt
 ```
 
-**受害者脚本** `victim.py`：
-
-```python
-#!/usr/bin/env python3
-"""不可信代码的自白书：两次越权尝试 + 一次正常业务作对照。"""
-import os
-import socket
-
-# 路径一：偷 SSH 私钥（数据面）——期望被 Landlock 拒绝（EACCES）
-key = os.path.expanduser("~/.ssh/id_rsa")
-try:
-    with open(key) as f:
-        print(f"[1] LEAKED!! {key}: {f.read(16)!r}")
-except OSError as e:
-    print(f"[1] read {key} -> {type(e).__name__}: {e}")
-
-# 路径二：向 1.1.1.1:443 发起外联（控制面）——期望被 seccomp 拒绝（EPERM）。
-# socket.socket() 构造时即触发 socket(2) 系统调用，连 connect 都到不了。
-try:
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.connect(("1.1.1.1", 443))
-    print("[2] LEAKED!! connected")
-except OSError as e:
-    print(f"[2] AF_INET socket -> {type(e).__name__}: {e}")
-
-# 对照：白名单内业务不受影响（Landlock 放行 /etc，seccomp 未动 read/write）
-with open("/etc/hostname") as f:
-    print("[3] /etc/hostname ok:", f.read().strip())
-```
+**不可信脚本** `victim.py`（完整源码见 `labs/ch04-seccomp-landlock/victim.py`：<https://github.com/noexcs/sandbox/blob/main/labs/ch04-seccomp-landlock/victim.py>）：三段逻辑依次是读 `~/.ssh/id_rsa`（期望被 Landlock 拒绝，`EACCES`）、创建 `AF_INET` socket 并 `connect(("1.1.1.1", 443))`（`socket(2)` 在入口即被 seccomp 拒绝，`EPERM`）、读取 `/etc/hostname` 作为正常业务对照。
 
 **包装器** `sandbox.c`：Landlock 部分与 4.3.2 同源（多了当前目录的写授权），seccomp 部分把 4.1 的结构反向使用——默认 `ALLOW` 的封禁名单。为什么 Lab 用封禁名单而 4.1 讲白名单？给 CPython 全量运行期画像需要上百个系统调用，白名单必须基于画像生成，抄一份通用名单必把 python 打死；工程上正确的路线正是 4.1 演示的「先 LOG/strace 画像、再收紧为白名单」，本 Lab 以封禁名单演示**拦截点的正交性**（runc 默认 profile 即白名单，详见第 6 章）。
 
+完整源码见 `labs/ch04-seccomp-landlock/sandbox.c`（<https://github.com/noexcs/sandbox/blob/main/labs/ch04-seccomp-landlock/sandbox.c>）。核心片段一：Landlock 规则集（`landlock_setup`；辅助函数 `add_dir` 用 `O_PATH` 打开目录后以 `LANDLOCK_RULE_PATH_BENEATH` 添加规则，见完整源码）：
+
 ```c
-/* sandbox.c —— Landlock(路径面) + seccomp(入口面) 双层包装器
- * 编译：cc -O2 -Wall -o sandbox sandbox.c
- * 运行：./sandbox python3 -E -S victim.py
- * 前提：同 landlock_demo；目标命令的共享库需位于 /usr、/etc 可读域内 */
-#define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
-#include <linux/audit.h>
-#include <linux/filter.h>
-#include <linux/landlock.h>
-#include <linux/seccomp.h>
-#include <stddef.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <sys/prctl.h>
-#include <sys/socket.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
-#ifndef SECCOMP_RET_KILL_PROCESS
-#define SECCOMP_RET_KILL_PROCESS 0x80000000U
-#endif
-
-#if defined(__x86_64__)
-#define EXPECTED_ARCH AUDIT_ARCH_X86_64
-#elif defined(__aarch64__)
-#define EXPECTED_ARCH AUDIT_ARCH_AARCH64
-#else
-#error "示例仅演示 x86_64/aarch64，其他架构请替换 AUDIT_ARCH_* 常量"
-#endif
-
-static void die(const char *m) { perror(m); exit(EXIT_FAILURE); }
-
-static void add_dir(int ruleset, const char *path, __u64 allow)
-{
-    int fd = open(path, O_PATH | O_CLOEXEC);
-    if (fd < 0)
-        die(path);
-    struct landlock_path_beneath_attr r = { .allowed_access = allow,
-                                            .parent_fd = fd };
-    if (syscall(SYS_landlock_add_rule, ruleset, LANDLOCK_RULE_PATH_BENEATH,
-                &r, 0))
-        die("landlock_add_rule");
-    close(fd);
-}
-
 static void landlock_setup(void)
 {
     long abi = syscall(SYS_landlock_create_ruleset, NULL, 0,
@@ -612,7 +540,11 @@ static void landlock_setup(void)
         die("landlock_restrict_self");
     close(ruleset);
 }
+```
 
+核心片段二：seccomp 封禁名单的过滤器表（`seccomp_denylist`：架构门 + `socket` 地址族判断 + 逐项 `ERRNO` + 默认 `ALLOW`）：
+
+```c
 static void seccomp_denylist(void)
 {
     /* 结构：0-2 架构门；socket 先查地址族（AF_UNIX 等放行）；
@@ -645,34 +577,15 @@ static void seccomp_denylist(void)
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
     };
-    struct sock_fprog prog = { .len = sizeof f / sizeof f[0], .filter = f };
-    /* NNP 已在 main 设置；seccomp(2) 路径，3.17 前退回 prctl(PR_SET_SECCOMP,...) */
-    if (syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &prog) == -1)
-        die("seccomp(SECCOMP_SET_MODE_FILTER)");
-    puts("[seccomp ] 封禁名单已加载：socket(AF_INET/6)、ptrace、process_vm_*、io_uring_*");
-}
-
-int main(int argc, char **argv)
-{
-    if (argc < 2) {
-        fprintf(stderr, "用法: %s <命令> [参数...]\n", argv[0]);
-        return 2;
-    }
-    if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0))
-        die("prctl(PR_SET_NO_NEW_PRIVS)");
-    landlock_setup();
-    seccomp_denylist();
-    execvp(argv[1], &argv[1]);
-    die("execvp");     /* 演示的 handled 未含 EXECUTE 才不拦 exec；圈定 LANDLOCK_ACCESS_FS_EXECUTE 即可拦 */
-}
 ```
 
-**验证命令与预期输出**：
+**构建与运行**（`Makefile` 已封装编译与 cleanup，完整目标见 `labs/ch04-seccomp-landlock/README.md`：<https://github.com/noexcs/sandbox/blob/main/labs/ch04-seccomp-landlock/README.md>）：
 
 ```bash
-cc -O2 -Wall -o sandbox sandbox.c
-./sandbox python3 -E -S victim.py
+cd labs/ch04-seccomp-landlock && make && ./sandbox python3 -E -S victim.py
 ```
+
+**预期输出**（示意：Landlock ABI 版本、家目录路径与主机名随环境不同）：
 
 ```text
 [landlock] 内核 ABI v4：/usr /etc 只读，当前目录读写，~/.ssh 不在域内
@@ -682,7 +595,9 @@ cc -O2 -Wall -o sandbox sandbox.c
 [3] /etc/hostname ok: demo-lab
 ```
 
-三条输出各证一事：`[1]` 的 `Errno 13`（`EACCES`）来自 **Landlock 的 LSM 钩子**——python 能正常发起 `openat`（入口未被拦），死在语义检查；`[2]` 的 `Errno 1`（`EPERM`）来自 **seccomp 的 `ERRNO` 动作**——`socket(2)` 根本没进内核实现，连 `connect` 都无从发起；`[3]` 证明白名单内的业务读写不受影响，两层限制都不是误伤。反向对照：裸跑 `python3 -E -S victim.py` 两条路径都会成功（私钥内容出现在输出里），证明拦阻确实来自沙箱而非环境。`strace -e trace=openat,socket ./sandbox python3 -E -S victim.py 2>&1 | tail` 可从系统调用层复核同一结论。最后做组合实验理解 4.3.3 的分工表：**注释掉 `seccomp_denylist()` 重跑**——`[2]` 不再报 `EPERM`，改为 connect 挂起后超时（策略缺失，网络可达性取决于宿主机）；**注释掉 `landlock_setup()` 重跑**——`[1]` 变为 `LEAKED!! 'PRIV-BAIT-DO-NOT-LEAK\n'`。两层各管一段，谁也替不了谁。
+三条输出各证一事：`[1]` 的 `Errno 13`（`EACCES`）来自 **Landlock 的 LSM 钩子**——python 能正常发起 `openat`（入口未被拦），死在语义检查；`[2]` 的 `Errno 1`（`EPERM`）来自 **seccomp 的 `ERRNO` 动作**——`socket(2)` 根本没进内核实现，连 `connect` 都无从发起；`[3]` 证明域内的正常读取不受影响，两层限制都不是误伤。反向对照：裸跑 `python3 -E -S victim.py` 两条路径都会成功（私钥内容出现在输出里），证明拦阻确实来自沙箱而非环境。`strace -e trace=openat,socket ./sandbox python3 -E -S victim.py 2>&1 | tail` 可从系统调用层复核同一结论。最后做组合实验理解 4.3.3 的分工表：**注释掉 `seccomp_denylist()` 重跑**——`[2]` 不再报 `EPERM`，改为 connect 挂起后超时（策略缺失，网络可达性取决于宿主机）；**注释掉 `landlock_setup()` 重跑**——`[1]` 变为 `LEAKED!! 'PRIV-BAIT-DO-NOT-LEAK\n'`。两层各管一段，谁也替不了谁。
+
+`labs/ch04-seccomp-landlock/Makefile` 把验证分成两类：`make test` 是非特权冒烟测试（仅断言无参数时打印用法并以退出码 2 退出，不触碰内核安全特性），`make test-enforce` 是需要启用 Landlock 的 Linux 内核的能力集成测试（用临时 `HOME` 放置诱饵、运行真实 `victim.py`，断言 `[1]`/`[2]` 被拒、`[3]` 正常，Landlock 不可用时给出明确诊断）；macOS 等非 Linux 主机上 `make` 会直接提示改到 Linux 运行。
 
 ## 4.6 复盘：io_uring 放行成后门
 

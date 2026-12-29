@@ -413,100 +413,27 @@ Ambient 集合解决的痛点很具体：一个守护进程要**先以 root 绑�
 
 下面用纯 C（百余行）实现一个最小隔离运行器 `miniso`：用 `clone3(2)` 一次性新建 **user + mount + pid + uts + ipc + net + cgroup + time** 八个命名空间，在其中做 `pivot_root` 真正切根、挂新的 `/proc`、由宿主机主机侧父进程写入 `pids.max`/`memory.max`、再用 `capset(2)` 把能力清空、设 `NO_NEW_PRIVS`，最后 `execvp` 目标命令。
 
-**环境要求**：Linux x86_64/ARM64，内核 ≥ 5.6；**需要 root**（要在宿主机主机 `/sys/fs/cgroup` 建 cgroup 并写宿主机映射）。依赖 `gcc`。先准备一个可执行根：
+**环境要求**：Linux x86_64/ARM64，内核 ≥ 5.6；**需要 root**（要在宿主机 `/sys/fs/cgroup` 建 cgroup 并写宿主机映射）。依赖 `gcc`、`make`。完整源码与配套脚本在仓库 `labs/ch03-mini-container/miniso.c`（GitHub：<https://github.com/noexcs/sandbox/blob/main/labs/ch03-mini-container/miniso.c>），构建说明与安全注意事项见 `labs/ch03-mini-container/README.md`（<https://github.com/noexcs/sandbox/blob/main/labs/ch03-mini-container/README.md>）。
+
+`labs/ch03-mini-container/setup-rootfs.sh` 会检测 `uname -m`（x86_64/aarch64），下载对应的 static busybox 1.35.0 到默认 rootfs `/dev/shm/miniroot` 并创建 `sh`/`ls`/`cat`/`ps`/`tr` 符号链接。**关键**：`pivot_root(2)` 要求 new_root 本身是挂载点，且不能与当前根是同一个挂载，否则返回 `EINVAL`；rootfs 放在 tmpfs 的 `/dev/shm` 并在其上做 bind mount（`MS_BIND|MS_REMOUNT`）形成独立挂载点，正是为了满足"独立挂载点"这一条件（并非因为要"换文件系统"）。
+
+一次性构建、准备 rootfs 并运行：
 
 ```bash
-# 一次性：下载 static busybox 做一个自包含的极小 rootfs（避免动态链接库缺失）。
-# 关键：pivot_root(2) 要求 new_root 本身是挂载点，且不能与当前根是同一个挂载，否则返回 EINVAL。
-# rootfs 放在 tmpfs 的 /dev/shm 并在其上做 bind mount（MS_BIND|MS_REMOUNT）形成独立挂载点，
-# 正是为了满足"独立挂载点"这一条件（并非因为要"换文件系统"）。
-mkdir -p /dev/shm/miniroot/{bin,proc,sys,etc}
-# x86_64：
-wget -qO /dev/shm/miniroot/bin/busybox https://busybox.net/downloads/binaries/1.35.0-x86_64-linux-musl/busybox
-# ARM64（Graviton/Apple Silicon VM）改用：.../1.35.0-aarch64-linux-musl/busybox
-chmod +x /dev/shm/miniroot/bin/busybox
-ln -sf busybox /dev/shm/miniroot/bin/sh
-ln -sf busybox /dev/shm/miniroot/bin/ls
-ln -sf busybox /dev/shm/miniroot/bin/cat
-ln -sf busybox /dev/shm/miniroot/bin/ps
-ln -sf busybox /dev/shm/miniroot/bin/tr
+cd labs/ch03-mini-container && ./setup-rootfs.sh && make && sudo ./miniso /dev/shm/miniroot -- /bin/sh -c 'echo inside; id -u; ps aux'
 ```
 
-把以下代码存为 `miniso.c`：
+非 Linux 开发机请改用 Linux VM/容器/CI：`make` 与 `make test` 在非 Linux 主机上会明确报错退出。非特权冒烟测试为 `make test`（验证无参数时打印用法并退出 2）；真实隔离演示为 `sudo make test-privileged`。
+
+核心逻辑节选（与 `labs/ch03-mini-container/miniso.c` 一致）：子进程在父进程写完 uid/gid 映射前阻塞在管道上，随后把根挂载设为 private、为 rootfs 建立独立挂载点、`pivot_root` 切根并挂载干净的 `/proc`，最后设 `NO_NEW_PRIVS`、清空能力集再 `execvp`：
 
 ```c
-#define _GNU_SOURCE
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <errno.h>
-#include <unistd.h>
-#include <fcntl.h>
-#include <stdint.h>
-#include <sched.h>
-#include <signal.h>
-#include <sys/mount.h>
-#include <sys/stat.h>
-#include <sys/prctl.h>
-#include <sys/mman.h>
-#include <sys/syscall.h>
-#include <sys/wait.h>
-#include <sys/resource.h>
-#include <stddef.h>
-#include <linux/capability.h>
-
-/* 只填到 tls 字段即 VER0（64 字节），所有支持 clone3 的内核（5.3+）都接受该尺寸。
-   clone3 允许传更大的 size：只要超出内核已知范围的尾随字节全为 0，旧内核照常接受；
-   若尾随字节非 0（例如带上内核还不认识的 cgroup 字段值），才返回 E2BIG（不是 EINVAL）*/
-#define CA_SIZE ((size_t)(offsetof(struct clone_args, tls) + sizeof(uint64_t)))
-
-#ifndef CLONE_NEWNS
-#define CLONE_NEWNS 0x00020000
-#endif
-#ifndef CLONE_NEWCGROUP
-#define CLONE_NEWCGROUP 0x02000000
-#endif
-#ifndef CLONE_NEWUTS
-#define CLONE_NEWUTS 0x04000000
-#endif
-#ifndef CLONE_NEWIPC
-#define CLONE_NEWIPC 0x08000000
-#endif
-#ifndef CLONE_NEWUSER
-#define CLONE_NEWUSER 0x10000000
-#endif
-#ifndef CLONE_NEWPID
-#define CLONE_NEWPID 0x20000000
-#endif
-#ifndef CLONE_NEWNET
-#define CLONE_NEWNET 0x40000000
-#endif
-#ifndef CLONE_NEWTIME
-#define CLONE_NEWTIME 0x00000080
-#endif
-#ifndef CLONE_PIDFD
-#define CLONE_PIDFD 0x00001000
-#endif
-
-struct clone_args {           // 手工对齐内核布局，避免依赖较新 glibc 头
+/* 手工对齐内核 struct clone_args 布局，避免依赖较新 glibc 头；改名避免与
+   较新 libc <sched.h> 自带的 struct clone_args 定义冲突。 */
+struct miniso_clone_args {
     uint64_t flags, pidfd, child_tid, parent_tid, exit_signal;
     uint64_t stack, stack_size, tls, set_tid, set_tid_size, cgroup;
 };
-
-#define STACK_SZ (1 << 20)
-static struct {
-    const char *rootfs;
-    char **argv;
-    int rd;                   // 握手：等父进程写完 uid/gid 映射再放行
-} G;
-
-static int write_file(const char *path, const char *s) {
-    int fd = open(path, O_WRONLY);
-    if (fd < 0) { fprintf(stderr, "open %s: %s\n", path, strerror(errno)); return -1; }
-    ssize_t n = write(fd, s, strlen(s));
-    close(fd);
-    return n < 0 ? -1 : 0;
-}
 
 static void drop_all_caps(void) {
     for (int c = 0; c <= CAP_LAST_CAP; c++)
@@ -517,14 +444,12 @@ static void drop_all_caps(void) {
 }
 
 static int child_main(void) {                         // 子进程：等映射 -> 切根 -> 降权
-    char c; read(G.rd, &c, 1);
+    char c; if (read(G.rd, &c, 1) != 1) { perror("read"); _exit(1); }
     if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL)) { perror("private"); _exit(1); }
     if (mount(G.rootfs, G.rootfs, NULL, MS_BIND | MS_REC, NULL)) { perror("bind"); _exit(1); }
-    /* 清掉 /dev/shm 上可能的 noexec，否则 pivot 后无法 exec busybox/hog。
-       <sys/mount.h> 没有 MS_EXEC 这个标志；MS_BIND|MS_REMOUNT（2.6.26+）会用
-       本次传入的标志替换挂载点的 per-mount 标志，不传 MS_NOEXEC 即清掉它 */
+    /* 清掉 /dev/shm 上可能的 noexec；MS_BIND|MS_REMOUNT 用新标志替换旧标志 */
     if (mount(G.rootfs, G.rootfs, NULL, MS_BIND | MS_REMOUNT, NULL))
-        perror("remount exec");                      // 清不掉时后续 exec 自会报 EACCES，告警不致命
+        perror("remount exec");
     if (chdir(G.rootfs)) { perror("chdir"); _exit(1); }
     mkdir(".oldroot", 0700);
     if (syscall(SYS_pivot_root, ".", ".oldroot")) { perror("pivot_root"); _exit(1); }
@@ -540,54 +465,18 @@ static int child_main(void) {                         // 子进程：等映射 -
     perror("execvp"); _exit(127);
 }
 
-int main(int argc, char **argv) {
-    if (argc < 3) { fprintf(stderr, "用法: %s <rootfs> -- cmd [args...]\n", argv[0]); return 2; }
-    G.rootfs = argv[1];
-    G.argv = argv + 3;
-    char cg[256], path[512], buf[64];
-    snprintf(cg, sizeof cg, "/sys/fs/cgroup/miniso-%d", (int)getpid());
-    mkdir(cg, 0755);
-    write_file("/sys/fs/cgroup/cgroup.subtree_control", "+pids +memory +cpu");
-    snprintf(path, sizeof path, "%s/pids.max", cg);   write_file(path, "64");
-    snprintf(path, sizeof path, "%s/memory.max", cg);  write_file(path, "536870912");
-
-    int p[2]; if (pipe(p)) { perror("pipe"); return 1; } G.rd = p[0];
-    void *stk = mmap(NULL, STACK_SZ, PROT_READ | PROT_WRITE,
-                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_STACK, -1, 0);
-    if (stk == MAP_FAILED) { perror("mmap"); return 1; }
-    struct clone_args a = {
-        .flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
-                 CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP | CLONE_NEWTIME,
-        .exit_signal = SIGCHLD,
-        .stack = (uint64_t)(uintptr_t)stk + STACK_SZ,
-        .stack_size = STACK_SZ,
-    };
-    pid_t pid = syscall(SYS_clone3, &a, CA_SIZE);
-    if (pid < 0) { perror("clone3"); return 1; }
-    if (pid == 0) return child_main();                // 子进程走另一条路径
-
-    snprintf(path, sizeof path, "%s/cgroup.procs", cg);   // 父侧：放入受限 cgroup
-    snprintf(buf, sizeof buf, "%d", pid); write_file(path, buf);
-    snprintf(path, sizeof path, "/proc/%d/setgroups", pid); write_file(path, "deny");
-    snprintf(path, sizeof path, "/proc/%d/gid_map", pid);
-    snprintf(buf, sizeof buf, "0 %d 1\n", (int)getegid()); write_file(path, buf);
-    snprintf(path, sizeof path, "/proc/%d/uid_map", pid);
-    snprintf(buf, sizeof buf, "0 %d 1\n", (int)geteuid()); write_file(path, buf);
-    close(p[0]); write(p[1], "go", 2);                // 放行子进程
-    close(p[1]);
-
-    int st; waitpid(pid, &st, 0);
-    char rm[512]; snprintf(rm, sizeof rm, "rmdir %s", cg); if (system(rm)) {}
-    if (WIFSIGNALED(st)) { fprintf(stderr, "子进程被信号 %d 杀死\n", WTERMSIG(st)); return 137; }
-    return WEXITSTATUS(st);
-}
+/* 父进程侧：八个命名空间一次 clone3 创建，然后写 cgroup 与 uid/gid 映射 */
+struct miniso_clone_args a = {
+    .flags = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWUTS |
+             CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP | CLONE_NEWTIME,
+    .exit_signal = SIGCHLD,
+    .stack = (uint64_t)(uintptr_t)stk + STACK_SZ,
+    .stack_size = STACK_SZ,
+};
+pid_t pid = syscall(SYS_clone3, &a, CA_SIZE);
 ```
 
-编译：
-
-```bash
-gcc -O2 -Wall -o miniso miniso.c
-```
+完整程序还包括：在 `/sys/fs/cgroup/miniso-<pid>` 下写入 `pids.max=64`、`memory.max=536870912`，把子进程放入 `cgroup.procs`，写入 `setgroups=deny` 与把容器内 `0` 映射到宿主当前 euid/egid 的 `uid_map`/`gid_map`，再通过管道放行子进程；退出后回收 cgroup 并报告信号或退出码。
 
 运行：
 
@@ -604,6 +493,8 @@ PID   USER     TIME  COMMAND
     1 root      0:00 /bin/sh -c echo inside; id -u; ps aux
     ...
 ```
+
+以下三个验证实验均在 `labs/ch03-mini-container` 目录执行（先完成上面的 rootfs 准备与编译）。
 
 #### 三个验证实验
 

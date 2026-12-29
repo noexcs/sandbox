@@ -1,0 +1,65 @@
+# policy.yaml —— minisb 声明式沙箱策略（第 19 章完整样例）
+apiVersion: minisb.dev/v1
+kind: SandboxPolicy
+metadata:
+  name: code-agent-run-42
+  labels:
+    tenant: "acme"
+    workload: "model-generated-code"
+
+spec:
+  # —— 执行体与 rootfs ——
+  runtime:
+    backend: auto            # auto | process | firecracker | wasmtime
+    timeoutSeconds: 30       # 墙钟超时，超时杀整个进程树
+  image:
+    # rootfs 由本地目录提供；bind mount 为底层，上层叠加可写 tmpfs
+    rootfs: /var/lib/minisb/rootfs/debian-slim-12
+    readonly: true           # 根只读，写只落在显式声明的挂载里
+
+  # —— 文件系统：五层防御的第一层能力集合 ——
+  mounts:
+    - { target: /workspace, host: /srv/jobs/42/code, mode: rw }
+    - { target: /artifacts, host: /srv/jobs/42/out,   mode: rw }
+    - { target: /usr,        host: /var/lib/minisb/rootfs/debian-slim-12/usr, mode: ro }
+  maskedPaths:               # 屏蔽为 /dev/null 或空 tmpfs
+    - /proc/kcore
+    - /proc/sysrq-trigger
+  tmpfs:
+    - /tmp
+    - /var/tmp
+
+  # —— 资源限额（cgroup v2）——
+  limits:
+    cpu: "2"                 # 2 核 = cpu.max 200000/100000
+    memory: 512Mi            # memory.max
+    pids: 128                # pids.max，fork bomb 天花板
+    diskQuota: 1Gi           # 在 rw 挂载的 project 上设 project quota
+
+  # —— 网络：出站即边界（见第 15 章）——
+  network:
+    mode: proxy              # none | proxy
+    proxyListen: 10.220.0.1:18080  # 监听宿主侧 veth 端地址（沙箱网段的网关），
+                                   # 不是 127.0.0.1——沙箱 netns 里的 127.0.0.1 是它自己的回环，绑在那里的代理它够不着；
+                                   # 代理只对该 veth 网段服务，并把 18080 加进 Landlock 允许端口，
+                                   # 否则沙箱连代理本身都会被端口规则拦下
+    egress:                  # 仅 CONNECT/HTTP 到这些 host:port
+      - { host: pypi.org,        port: 443 }
+      - { host: files.pythonhosted.org, port: 443 }
+    denyMetadata: true       # 显式阻断 169.254.169.254（IMDS）
+
+  # —— 凭据：占位符令牌，密钥永不进沙箱（见第 15 章）——
+  credentials:
+    - placeholder: "__PYPI_TOKEN__"
+      upstream: "https://vault.internal/acme/pypi"   # mTLS 到凭据保管者
+      inject:
+        header: "Authorization"
+        format: "Bearer {token}"
+      match:                 # 仅对命中这些 egress 目标的请求注入
+        hostSuffix: pypi.org
+
+  # —— 审计与证明（见第 18 章）——
+  audit:
+    output: /srv/jobs/42/audit.jsonl
+    onTimeout: kill
+    recordExecReceipt: true  # 结尾生成执行收据（哈希链）

@@ -29,125 +29,71 @@
 
 ### 完整策略样例
 
+完整策略文件在 `labs/ch19-mini-sandbox/policies/code-agent.yaml`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/policies/code-agent.yaml)），与实验工程的 `validate` 子命令配套使用。核心字段节选：
+
 ```yaml
-# policy.yaml —— minisb 声明式沙箱策略
 apiVersion: minisb.dev/v1
 kind: SandboxPolicy
-metadata:
-  name: code-agent-run-42
-  labels:
-    tenant: "acme"
-    workload: "model-generated-code"
-
+metadata: { name: code-agent-run-42 }
 spec:
-  # —— 执行体与 rootfs ——
-  runtime:
-    backend: auto            # auto | process | firecracker | wasmtime
-    timeoutSeconds: 30       # 墙钟超时，超时杀整个进程树
-  image:
-    # rootfs 由本地目录提供；bind mount 为底层，上层叠加可写 tmpfs
-    rootfs: /var/lib/minisb/rootfs/debian-slim-12
-    readonly: true           # 根只读，写只落在显式声明的挂载里
-
-  # —— 文件系统：五层防御的第一层能力集合 ——
+  runtime: { backend: auto, timeoutSeconds: 30 }
+  image: { rootfs: /var/lib/minisb/rootfs/debian-slim-12, readonly: true }
   mounts:
     - { target: /workspace, host: /srv/jobs/42/code, mode: rw }
-    - { target: /artifacts, host: /srv/jobs/42/out,   mode: rw }
-    - { target: /usr,        host: /var/lib/minisb/rootfs/debian-slim-12/usr, mode: ro }
-  maskedPaths:               # 屏蔽为 /dev/null 或空 tmpfs
-    - /proc/kcore
-    - /proc/sysrq-trigger
-  tmpfs:
-    - /tmp
-    - /var/tmp
-
-  # —— 资源限额（cgroup v2）——
-  limits:
-    cpu: "2"                 # 2 核 = cpu.max 200000/100000
-    memory: 512Mi            # memory.max
-    pids: 128                # pids.max，fork bomb 天花板
-    diskQuota: 1Gi           # 在 rw 挂载的 project 上设 project quota
-
-  # —— 网络：出站即边界（见第 15 章）——
+    - { target: /usr, host: /var/lib/minisb/rootfs/debian-slim-12/usr, mode: ro }
+  limits: { cpu: "2", memory: 512Mi, pids: 128, diskQuota: 1Gi }
   network:
-    mode: proxy              # none | proxy
-    proxyListen: 10.220.0.1:18080  # 监听宿主侧 veth 端地址（沙箱网段的网关；firecracker 后端为 tap 桥地址），
-                                   # 不是 127.0.0.1——沙箱 netns 里的 127.0.0.1 是它自己的回环，绑在那里的代理它够不着；
-                                   # 代理只对该 veth 网段服务，并把 18080 加进 Landlock 允许端口，
-                                   # 否则沙箱连代理本身都会被端口规则拦下
-    egress:                  # 仅 CONNECT/HTTP 到这些 host:port
-      - { host: pypi.org,        port: 443 }
-      - { host: files.pythonhosted.org, port: 443 }
-    denyMetadata: true       # 显式阻断 169.254.169.254（IMDS）
-
-  # —— 凭据：占位符令牌，密钥永不进沙箱（见第 15 章）——
+    mode: proxy
+    proxyListen: 10.220.0.1:18080
+    egress:
+      - { host: pypi.org, port: 443 }
+    denyMetadata: true
   credentials:
     - placeholder: "__PYPI_TOKEN__"
-      upstream: "https://vault.internal/acme/pypi"   # mTLS 到凭据保管者
-      inject:
-        header: "Authorization"
-        format: "Bearer {token}"
-      match:                 # 仅对命中这些 egress 目标的请求注入
-        hostSuffix: pypi.org
-
-  # —— 审计与证明（见第 18 章）——
-  audit:
-    output: /srv/jobs/42/audit.jsonl
-    onTimeout: kill
-    recordExecReceipt: true  # 结尾生成执行收据（哈希链）
+      upstream: "https://vault.internal/acme/pypi"
+      inject: { header: "Authorization", format: "Bearer {token}" }
+      match: { hostSuffix: pypi.org }
+  audit: { output: /srv/jobs/42/audit.jsonl, onTimeout: kill, recordExecReceipt: true }
 ```
 
 这份 YAML 的每一段都能回溯到具体一章：`mounts`/`maskedPaths` 是第 3 章的挂载命名空间、`limits` 是第 3 章的 cgroup v2、`network.egress` 是第 15 章的出站白名单、`credentials` 是第 15 章的占位符令牌、`audit` 是第 18 章的可证明性。策略本身就是全书的目录。
 
 ### 解析与校验：把危险组合挡在解析阶段
 
-策略解析不是 `serde_yaml::from_str` 就完事。校验器要在**执行之前**发现"组合级"错误——这正是 runc 那次故障没能提前抓住的原因：每个字段单独看都合法，拼起来才致命。`minisb` 的策略校验器执行以下硬规则：
+策略解析不是 `serde_yaml::from_str` 就完事。校验器要在**执行之前**发现"组合级"错误——这正是 runc 那次故障没能提前抓住的原因：每个字段单独看都合法，拼起来才致命。`minisb` 的策略校验器执行以下硬规则（真实实现位于 `labs/ch19-mini-sandbox/src/policy/validate.rs`，见 [GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/policy/validate.rs)；策略结构体在 [policy/mod.rs](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/policy/mod.rs) 中用 `#[serde(deny_unknown_fields)]` 解析，未知字段直接报错）：
 
 ```rust
-// src/policy/validate.rs —— 关键校验规则（示意，非完整实现）
-pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
-    let mut errs = vec![];
+// src/policy/validate.rs —— 关键校验规则（节选，与实验工程源文件一致）
+// 1) 路径绝对化 + 规范化：拒绝相对路径、`..`/`.`、重复分隔符与尾斜杠。
+fn is_canonical_abs(raw: &str) -> bool {
+    let path = Path::new(raw);
+    if !path.is_absolute() || raw.contains("//") { return false; }
+    if raw.len() > 1 && raw.ends_with('/') { return false; }
+    path.components().all(|c| matches!(c, Component::RootDir | Component::Normal(_)))
+}
 
-    // 1) 路径绝对化：拒绝相对路径与未清理的 ..，防止策略作者被注入。
-    for m in &p.spec.mounts {
-        if !m.host.starts_with('/') {
-            errs.push(PolicyError::RelativeHostPath(m.host.clone()));
-        }
-        let cleaned = clean_absolute(&m.host);   // 解析 .. / 符号链接语义
-        if !cleaned.is_absolute() || cleaned != normalize(&m.host) {
-            errs.push(PolicyError::NonCanonicalHostPath(m.host.clone()));
-        }
-    }
+// 2) 重叠挂载检测：两个 host 路径互为前缀且 mode 不同即拒绝。
+let overlaps = Path::new(&b.host).starts_with(Path::new(&a.host))
+    || Path::new(&a.host).starts_with(Path::new(&b.host));
+if overlaps && a.mode != b.mode {
+    errs.push(PolicyError::OverlappingMounts { a: a.target.clone(), b: b.target.clone() });
+}
 
-    // 2) 重叠挂载检测：两个 host 路径若互为前缀，后挂载会遮蔽前者，
-    //    或被前者以意外权限覆盖——这是配置错误类逃逸的温床（见第 6 章）。
-    for pair in p.spec.mounts.iter().enumerate().flat_map(|(i, a)| {
-        p.spec.mounts.iter().skip(i + 1).map(move |b| (a, b))
-    }) {
-        let (a, b) = pair;
-        if overlaps(&a.host, &b.host) && a.mode != b.mode {
-            errs.push(PolicyError::OverlappingMounts {
-                a: a.target.clone(), b: b.target.clone(),
-            });
-        }
-    }
+// 3) 能力上限：策略表达意图，引擎保留否决权（常量在 validate.rs 顶部）。
+pub const MAX_PIDS_CEILING: u32 = 4096;
+pub const MAX_MEMORY_BYTES: u64 = 64 * 1024 * 1024 * 1024;
+if p.spec.limits.pids > MAX_PIDS_CEILING {
+    errs.push(PolicyError::ExceedsCeiling { field: "pids", ceiling: MAX_PIDS_CEILING as u64 });
+}
 
-    // 3) 能力上限：无论策略作者写了多宽，引擎都用自己的硬上限夹逼。
-    //    例如 pids 不得超过宿主机 pid 上限的一半，memory 不得超过物理内存。
-    if p.spec.limits.pids > MAX_PIDS_CEILING {
-        errs.push(PolicyError::ExceedsCeiling("pids".into(), MAX_PIDS_CEILING));
-    }
-
-    // 4) 凭据占位符必须出现在 egress 允许的目标里，否则"注入规则"永远命中不了，
-    //    却制造了"密钥已保护"的错觉——这是典型的"看似加固实为误导"。
-    for c in &p.spec.credentials {
-        if !c.match_targets_covered_by_egress(&p.spec.network.egress) {
-            errs.push(PolicyError::UnreachableCredential(c.placeholder.clone()));
-        }
-    }
-    if errs.is_empty() { Ok(()) } else { Err(errs) }
+// 4) 凭据占位符必须被 egress 中某个 host 按标签边界覆盖，否则"注入规则"永远命中不了。
+let covered = net.egress.iter().any(|e| host_matches_suffix(&e.host, &c.match_rule.host_suffix));
+if !covered {
+    errs.push(PolicyError::UnreachableCredential(c.placeholder.clone()));
 }
 ```
+
+除此之外，校验器还会拒绝：相对/非规范 `maskedPaths`/`tmpfs`、重复挂载目标、根挂载点 `/`、超过上限的 `cpu/memory/diskQuota`、回环/未指定的 `proxyListen`、`mode: none` 却配置 `egress` 或凭据、非法占位符/注入头（禁止注入 `Host`、`Content-Length` 等逐跳头）、以及没有任何 egress 覆盖的 `hostSuffix`。
 
 第 3 条"能力上限"是 `minisb` 与配置类工具的分水岭：策略表达意图，引擎保留否决权。即便某租户的 YAML 写了 `memory: 1Ti`，引擎也会用自己的上限夹逼或直接拒绝，并把这条否决写进审计。**校验器的价值不在于拦住明显的错误，而在于拦住"每一层都对、拼起来才错"的组合**——这与 19.4 节红队套件、19.5 节三类组合边界失误清单构成同一条逻辑链。
 
@@ -180,9 +126,7 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 
 ## 19.2 核心引擎：四模块实现
 
-引擎目标平台 Ubuntu 24.04 / Linux 6.8+，需要 root（或已委托的 cgroup 子树 + 非特权用户命名空间）。技术栈全书保持一致：`nix` 做系统调用封装、`landlock` crate 装载文件系统/端口规则、`seccompiler`（rust-vmm 出品，即 Firecracker 用的那一个）编译 seccomp 过滤器、`tokio` 驱动代理与审计的异步循环，辅以 `serde`/`serde_yaml` 解析策略、`caps` crate 管理能力位。
-
-下面四个模块就是全书四条能力线的物化。
+引擎目标平台 Ubuntu 24.04 / Linux 6.8+，需要 root（或已委托的 cgroup 子树 + 非特权用户命名空间）。实验工程 `labs/ch19-mini-sandbox/`（[GitHub 源码](https://github.com/noexcs/sandbox/tree/main/labs/ch19-mini-sandbox)）用 `tokio` 驱动代理与审计的异步 I/O，`serde`/`serde_yaml` 解析策略、`sha2`/`hex` 维护审计哈希链、`thiserror`/`anyhow` 表达错误；Linux 系统调用（`clone3`、`pivot_root`、`close_range`、cgroup v2、Landlock、seccomp）全部通过 `libc::syscall` 直接发起，不依赖额外封装 crate，因此策略校验、egress/SSRF 校验、代理转发、审计哈希链与 seccomp BPF 程序构造都能在 macOS 上编译并单测，Linux 专属模块在非 Linux 上统一返回 `UnsupportedPlatform` 错误。
 
 ### 模块一：clone3/pivot_root/cgroup
 
@@ -190,158 +134,58 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 
 rootfs 由宿主机目录 **bind mount 为底 + tmpfs 叠加可写层**组装，再用 `pivot_root(2)` 把根切过去——比 `chroot(2)` 更彻底，因为 `pivot_root` 换掉了整个根挂载点，把旧根留在一个可 `MNT_DETACH` 卸载的位置（见第 3 章"pivot_root 与 chroot 的区别"）。
 
-**关键：`clone3` 用 `libc::syscall` 直接构造内核 `struct clone_args`**，绕开 `nix` 对该接口尚在演进的封装，保证与内核 ABI 逐字段对齐。这是系统级沙箱代码的常见做法：
+**关键：`clone3` 用 `libc::syscall` 直接构造内核 `struct clone_args`**，绕开对 `clone3` 的演进中封装，保证与内核 ABI 逐字段对齐。真实实现位于 `labs/ch19-mini-sandbox/src/isolator/clone.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/isolator/clone.rs)）：
 
 ```rust
-// src/isolator/clone.rs —— 直接命中内核 ABI 的 clone3（Linux 5.3+；cgroup 字段用的 CLONE_INTO_CGROUP 是 5.7+）
-use std::ffi::c_void;
-
+// src/isolator/clone.rs —— 直接命中内核 ABI 的 clone3（节选）
 #[repr(C)]
 #[derive(Default)]
 struct CloneArgs3 {
-    flags: u64,
-    pidfd: u64,
-    child_tid: u64,
-    parent_tid: u64,
-    exit_signal: u64,
-    stack: u64,
-    stack_size: u64,
-    tls: u64,
-    set_tid: u64,
-    set_tid_size: u64,
-    cgroup: u64,            // 5.7 起：CLONE_INTO_CGROUP 目标目录 fd
+    flags: u64, pidfd: u64, child_tid: u64, parent_tid: u64,
+    exit_signal: u64, stack: u64, stack_size: u64, tls: u64,
+    set_tid: u64, set_tid_size: u64, cgroup: u64,
 }
-
-const SYS_clone3: libc::c_long = 435;   // x86_64；aarch64 同为 435
-```
-
-命名空间标志不手搓位值——`clone3` 的 flag 字段是 64 位宽，位值跨内核稳定但极易写串（`CLONE_NEWPID` 与 `CLONE_NEWNET` 只差一位，写错就静默少隔一个维度）。`minisb` 宁可复用 `nix::sched::CloneFlags` 的位定义再 `bits()`，让位定义只有一处真相源，避免结构体与位掩码两处各写一遍而悄悄漂移：
-
-```rust
-// src/isolator/clone.rs —— 命名空间标志（复用 nix 位定义）+ 一次 clone3 调用
-use nix::sched::CloneFlags;
-
-const NS_FLAGS: u64 = CloneFlags::CLONE_NEWUSER.bits() as u64
-    | CloneFlags::CLONE_NEWNS.bits() as u64
-    | CloneFlags::CLONE_NEWPID.bits() as u64
-    | CloneFlags::CLONE_NEWNET.bits() as u64
-    | CloneFlags::CLONE_NEWIPC.bits() as u64
-    | CloneFlags::CLONE_NEWUTS.bits() as u64
-    | CloneFlags::CLONE_NEWCGROUP.bits() as u64
-    | CloneFlags::CLONE_NEWTIME.bits() as u64;   // 5.6 起，隔离 CLOCK_MONOTONIC/BOOTTIME
-
-/// 父进程：准备栈与 args，一次 clone3 进入全部命名空间。
-/// 返回子进程 pid 与其 pidfd（用于后续同步与"无竞态杀进程树"）。
-fn spawn_sandbox(entry: extern "C" fn(*mut c_void) -> i32)
-    -> std::io::Result<(i32, i32)>
-{
-    let mut stack = vec![0u8; 128 * 1024];
-    let mut pidfd = -1i32;
-    let mut args = CloneArgs3::default();
-    args.flags       = NS_FLAGS | (libc::CLONE_PIDFD as u64); // pidfd 必须配 CLONE_PIDFD，否则 EINVAL
-    args.exit_signal = libc::SIGCHLD as u64;                  // 退出信号在 clone3 里是独立字段，不再塞 flags 低位
-    args.pidfd       = &mut pidfd as *mut i32 as u64;
-    args.stack       = stack.as_mut_ptr().add(stack.len()) as u64; // 满递减栈
-    args.stack_size  = stack.len() as u64;
-
-    let pid = unsafe {
-        libc::syscall(
-            SYS_clone3,
-            &args as *const CloneArgs3,
-            std::mem::size_of::<CloneArgs3>(),
-        )
-    };
-    // clone3 只收 (args, size) 两个参数；fn/arg 靠栈顶 entry 桩函数转发（glue 省略）。
-    if pid < 0 { return Err(std::io::Error::last_os_error()); }
-    Ok((pid as i32, pidfd))
+const NS_FLAGS: u64 = CLONE_NEWUSER | CLONE_NEWNS | CLONE_NEWPID | CLONE_NEWNET
+    | CLONE_NEWIPC | CLONE_NEWUTS | CLONE_NEWCGROUP | CLONE_NEWTIME;
+// flags 加 CLONE_PIDFD，exit_signal 用独立字段，stack=0 让子进程跑在 COW 栈副本上
+let raw_pid = unsafe { libc::syscall(SYS_CLONE3, &args as *const CloneArgs3, size_of::<CloneArgs3>()) };
+if pid == 0 {
+    // 子进程：在 socket 上等待父进程写完 uid_map/gid_map 并设好 cgroup 后进入 child_entry
+    read_exactly(child_sock, &mut go)?;
+    let code = match child_entry(&ctx, child_sock) { Ok(()) => 127, Err(_) => 125 };
+    unsafe { libc::_exit(code); }
 }
 ```
 
-> 说明：真实工程里 `fn/arg` 通过一个 `extern "C"` 桩从 `clone3` 约定跳到 Rust 闭包；为聚焦命名空间/挂载/能力这条主线，桩函数与上下文传递在完整代码树（见本节末）里给出。
+命名空间标志不手搓位值——`clone3` 的 flag 字段是 64 位宽，位值跨内核稳定但极易写串（`CLONE_NEWPID` 与 `CLONE_NEWNET` 只差一位，写错就静默少隔一个维度）。实现里把常量集中在 `clone.rs` 顶部并逐个注释内核版本门槛；`args.stack = 0` 且不设 `CLONE_VM` 时子进程使用父栈的写时复制副本，因此子进程从 `clone3` 返回后直接走 `pid == 0` 分支运行 `child_entry`，不需要手写汇编栈桩。`CLONE_PIDFD` 同时带回 pidfd，用于后续无竞态信号与回收。
 
-子进程（已在全新命名空间里）的执行序列是本章最该被记住的一段——**顺序即安全**：
+子进程（已在全新命名空间里）的执行序列是本章最该被记住的一段——**顺序即安全**。真实实现在 `labs/ch19-mini-sandbox/src/isolator/child.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/isolator/child.rs)），挂载/pivot_root 细节在同目录的 [rootfs.rs](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/isolator/rootfs.rs)、cgroup 限额在 [cgroup.rs](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/isolator/cgroup.rs)：
 
 ```rust
-// src/isolator/child.rs —— 沙箱侧初始化序列（关键片段）
-pub fn child_entry(ctx: &ChildCtx) -> Result<(), std::io::Error> {
-    // (1) 把根挂载设为 private/recursive，切断宿主机挂载传播（见第 3 章）。
-    nix::mount::mount(None, "/", None,
-        MsFlags::MS_REC | MsFlags::MS_PRIVATE, None)?;
-
-    // (2) 组装 rootfs：宿主机 rootfs 只读 bind + 声明式挂载 + tmpfs。
-    mount_bind(&ctx.rootfs, "/rootfs.new", MsFlags::MS_BIND | MsFlags::MS_REC)?;
-    nix::mount::mount(None, "/rootfs.new", None,
-        MsFlags::MS_BIND | MsFlags::MS_REMOUNT | MsFlags::MS_RDONLY | MsFlags::MS_REC,
-        None)?;                              // 根整体转只读
-    for m in &ctx.mounts { mount_bind(&m.host, &format!("/rootfs.new{}", m.target),
-        if m.mode == Mode::Ro { MsFlags::MS_BIND | MsFlags::MS_RDONLY } else { MsFlags::MS_BIND })?; }
-    for t in &ctx.tmpfs { mount_tmpfs(&format!("/rootfs.new{t}"))?; }
-
-    // (3) pivot_root：换根，旧根留 /rootfs.new/old-root，随后 MNT_DETACH。
-    let old = "/rootfs.new/old-root";
-    std::fs::create_dir_all(old)?;
-    nix::unistd::pivot_root("/rootfs.new", old)?;
-    nix::unistd::chdir("/")?;
-    nix::mount::mount(Some("/"), "/", None, MsFlags::MS_REC | MsFlags::MS_PRIVATE, None)?;
-    nix::mount::umount2("/old-root", MntFlags::MNT_DETACH)?; // 旧根从沙箱视角消失
-    std::fs::remove_dir("/old-root").ok();
-
-    // (4) 挂载受限的 /proc、/sys（rw 的 /proc 会放行 /proc/sysrq 等，见第 6 章）。
-    mount_proc_sys_readonly()?;
-    mask_paths(&ctx.masked_paths)?;          // /proc/kcore 等覆为 /dev/null
-
-    // (5) ★ 关闭全部继承 fd —— 直接封堵 CVE-2024-21626 类"fd 能力泄漏"。
-    //     这是全书"能力安全"的最硬一条：fd 就是能力句柄，exec 前一个都不留。
-    //     必须在安装 seccomp 之前调用，否则要把它加进白名单。
-    close_all_fds_except(&[ctx.sync_fd, ctx.stdout, ctx.stderr])?;
-
-    // (6) 禁止新增特权（No New Privs），杜绝 setuid 二进制提权路径。
-    prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)?;
-
-    // (7) 掉光能力位。此刻在 user ns 内仍有 CAP_SYS_ADMIN 完成上面挂载，
-    //     但即将交出——exec 之后进程只剩 uid/gid 映射给出的最小 DAC 身份。
-    caps::clear(None, caps::CapSet::Inheritable)?;
-    caps::clear(None, caps::CapSet::Effective)?;
-    caps::clear(None, caps::CapSet::Permitted)?;
-    // 顺带清掉 ambient，避免 execve 时 ambient 集重新点亮 effective。
-    caps::clear(None, caps::CapSet::Ambient).ok();
-
-    // (8) Landlock + seccomp：见模块二。二者都是"叠加收紧"，此处按序应用。
-    landlock::apply(&ctx.fs_paths, &ctx.net_ports)?;   // 见模块二
-    seccomp::install(&ctx.seccomp_profile)?;           // 见模块二
-
-    // (9) 交棒：切到工作目录，exec 目标命令。execve 属白名单。
-    nix::unistd::chdir(Path::new(&ctx.cwd))?;
-    nix::unistd::execve(&ctx.argv[0], &ctx.argv, &env_for_sandbox(ctx));
-    unreachable!()
+// src/isolator/child.rs —— 沙箱侧初始化序列（节选，与源文件一致）
+pub fn child_entry(ctx: &ChildCtx, sync_fd: i32) -> Result<(), SandboxError> {
+    rootfs::make_root_private()?;                         // (1) MS_REC|MS_PRIVATE
+    rootfs::assemble_rootfs(ctx)?;                        // (2) 只读 bind + 声明挂载 + tmpfs
+    rootfs::pivot_root_into()?;                           // (3) pivot_root + 旧根 MNT_DETACH
+    rootfs::mount_special_readonly()?;                    // (4) 只读 /proc /sys，最小 /dev
+    rootfs::mask_paths(&ctx.masked_paths)?;
+    close_all_fds_except(&[sync_fd])?;                    // (5) close_range(2)，保留 stdio 与握手 fd
+    set_no_new_privs()?;                                  // (6) PR_SET_NO_NEW_PRIVS = 1
+    clear_capabilities()?;                                // (7) capset 清零 + 清 ambient 集
+    landlock::apply(&ctx.fs_paths, &ctx.net_ports)?;      // (8) Landlock 文件/TCP 端口规则
+    let profile = seccomp::build_default_profile()?;
+    let listener_fd = seccomp::install(&profile, true)?.ok_or(...)?;
+    send_fd(sync_fd, listener_fd)?;                       // 经 SCM_RIGHTS 交给父进程监督
+    wait_ack(sync_fd)?;
+    std::env::set_current_dir(&ctx.cwd)?;                 // (9) chdir → execve
+    exec_target(ctx)
 }
-
-fn close_all_fds_except(keep: &[RawFd]) -> Result<(), std::io::Error> {
-    // 对 keep 之外的每段连续 fd 区间调用 close_range(2)：比遍历
-    // /proc/self/fd 更快，且不会在扫描与关闭之间发生 TOCTOU。
-    let mut keep: Vec<u32> = keep.iter().map(|f| *f as u32).filter(|f| *f >= 3).collect();
-    keep.sort_unstable();
-    let mut from: u32 = 3;
-    for &k in &keep {
-        if k > from { close_range(from, k - 1)?; }   // 关 [from, k)
-        from = k + 1;                                  // 跳过保留的 fd
-    }
-    close_range(from, u32::MAX)                        // 关尾部整段
-}
-
-// close_range(2)：Linux 5.9+。编号由 libc 导出（libc::SYS_close_range，x86_64 与 aarch64 均为 436），
-// 不像 clone3 那样需要自己定义常量。
-fn close_range(first: u32, last: u32) -> Result<(), std::io::Error> {
-    if first > last { return Ok(()); }
-    let rc = unsafe { libc::syscall(libc::SYS_close_range, first, last, 0u32) };
-    if rc != 0 { return Err(std::io::Error::last_os_error()); }
-    Ok(())
-}
+// close_all_fds_except：排序 keep 后逐段 close_range(from, k - 1)，最后 close_range(from, u32::MAX)
 ```
 
 第 (5) 步是全章的"顿悟点"：**`close_range(2)`（Linux 5.9+）在 `execve` 前清空 fd 表**。runc 那次逃逸的本质，是一个未设 `O_CLOEXEC` 的内部 fd 在 `exec` 容器 init 时把宿主机文件系统的引用作为"能力句柄"交进了沙箱——命名空间、`pivot_root`、seccomp 都拦不住它，因为它是一个**已经合法持有的引用**（`openat` 是合法系统调用，fd 是已授权能力）。`minisb` 从不在 exec 前多开 fd，且无条件 `close_range`，于是这一整类"fd 能力泄漏"在这台引擎里**结构性不存在**。这正是"不依赖单层"的具体含义：不是给 seccomp 再补一条规则，而是不让能力句柄有机会跨边界。
 
-`clone3` 之后，父进程做三件事：写用户命名空间的 `uid_map`/`gid_map`（先 `deny` 写 `setgroups`）、把子 pid 写入 cgroup、通过同步 socket 放行子进程继续。父侧启动与同步的时序如下：
+`clone3` 之后，父进程做三件事：写用户命名空间的 `uid_map`/`gid_map`（先 `deny` 写 `setgroups`）、把子 pid 写入 cgroup、通过同步 socket 放行子进程继续；随后从同一个 socket 接收子进程发来的 seccomp 监听 fd 并回一个确认字节。父侧启动与同步的时序如下：
 
 
 <figure class="diagram-card">
@@ -356,427 +200,313 @@ fn close_range(first: u32, last: u32) -> Result<(), std::io::Error> {
 
 第 4 章讲透了两者的分工：**seccomp 拦"能不能调这个 syscall、参数长什么样"，Landlock 拦"能对这个路径/这个端口做什么"**。前者是系统调用粒度的白名单，后者是能力叠加式的、随进程继承收紧的文件/网络访问控制。`minisb` 用 Landlock 表达策略里的 `mounts`/`network.egress`，用 seccomp 表达"只暴露最小 syscall 面"。
 
-Landlock 自 Linux 5.13 进入主线（ABI v1：基础文件系统规则），5.19 升到 ABI v2（新增 `REFER` 跨目录引用），6.2 的 ABI v3 加入 `TRUNCATE`，6.7 的 ABI v4 才引入网络 `LANDLOCK_ACCESS_NET_BIND_TCP`/`_CONNECT_TCP`（TCP 绑定/连接规则，与附录 B 一致）——**网络规则最低要 v4，v3 及以下根本没有网络能力位**。`minisb` 用 `landlock` crate 声明式装载：
+Landlock 自 Linux 5.13 进入主线（ABI v1：基础文件系统规则），5.19 升到 ABI v2（新增 `REFER` 跨目录引用），6.2 的 ABI v3 加入 `TRUNCATE`，6.7 的 ABI v4 才引入网络 `LANDLOCK_ACCESS_NET_BIND_TCP`/`_CONNECT_TCP`（TCP 绑定/连接规则，与附录 B 一致）——**网络规则最低要 v4，v3 及以下根本没有网络能力位**。真实实现位于 `labs/ch19-mini-sandbox/src/filters/landlock.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/filters/landlock.rs)），直接用 444/445/446 三个 syscall 装载：
 
 ```rust
-// src/filters/landlock.rs —— 读写路径 + TCP 端口，能力式收紧
-use landlock::{
-    ABI, Access, AccessFs, AccessNet, CompatLevel, PathBeneath, PathFd,
-    Ruleset, RulesetAttr, RulesetCreatedAttr,
-};
-
-pub fn apply(fs_paths: &[AllowPath], net_ports: &[u16]) -> std::io::Result<()> {
-    // 网络规则（BIND/CONNECT_TCP）自 ABI v4 = 6.7 起才有：在 v3 上 AccessNet::from_all 为空，
-    // NetTcpConnect 规则也不会生效，端口白名单形同虚设。故取 V4，并显式声明
-    // CompatLevel::BestEffort——landlock crate 据此在旧内核上自动降级到内核实际支持的最高
-    // ABI（见 landlock crate 文档），"自动降级"由此从注释变成真实行为。
-    let abi = ABI::V4;
-
-    let mut ruleset = landlock::Ruleset::default()
-        .set_compatibility(CompatLevel::BestEffort)
-        .handle_access(AccessFs::from_all(abi))
-        .and_then(|r| r.handle_access(AccessNet::from_all(abi)))
-        .map_err(|e| std::io::Error::other(e.to_string()))?
-        .create()
-        .map_err(|e| std::io::Error::other(e.to_string()))?;
-
-    // 只读路径给 READ_FILE|READ_DIR，可写路径再叠 WRITE_FILE|MAKE_* 等。
-    for p in fs_paths {
-        let access = if p.rw {
-            AccessFs::ReadFile | AccessFs::WriteFile | AccessFs::ReadDir
-                | AccessFs::MakeChar | AccessFs::MakeReg | AccessFs::RemoveDir
-                | AccessFs::RemoveReg | AccessFs::Refer
-        } else {
-            AccessFs::ReadFile | AccessFs::ReadDir
-        };
-        let fd = PathFd::new(&p.guest).map_err(std::io::Error::other)?;
-        ruleset = ruleset.add_rule(PathBeneath::new(fd, access))
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-        // PathFd 持有已打开目录的 fd，Landlock 以 fd 而非路径名授权，
-        // 从根上消除"按路径名授权"的 TOCTOU 与 symlink 竞争（见第 4 章）。
-    }
-
-    // egress 端口交给 Landlock 网络规则：连不在表里的端口直接被 EACCES。
-    for port in net_ports {
-        ruleset = ruleset
-            .add_rule(landlock::NetTcpConnect::new(*port))
-            .map_err(|e| std::io::Error::other(e.to_string()))?;
-    }
-
-    // restrict_self：此后不可逆收紧，子进程继承同一份能力集。
-    ruleset.restrict_self().map_err(|e| std::io::Error::other(e.to_string()))?;
-    Ok(())
+// src/filters/landlock.rs —— 原生 syscall 装载文件路径 + TCP 端口规则（节选）
+let abi = query_abi()?;                       // landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
+if !net_ports.is_empty() && abi < 4 {
+    return Err(SandboxError::BackendUnavailable(
+        "Landlock ABI >= 4 (Linux 6.7) is required to enforce TCP port rules".into()));
 }
+let attr = RulesetAttr { handled_access_fs: handled_fs(abi), handled_access_net };
+let ruleset_fd = syscall(SYS_LANDLOCK_CREATE_RULESET, &attr, attr_size, 0);
+for p in fs_paths {
+    // O_PATH|O_CLOEXEC 打开目录/文件，以 fd 而非路径名授权，消除 symlink/TOCTOU 竞争
+    let fd = open_path(&p.guest)?;
+    let access = if p.rw { rw_access } else { ro_access };
+    add_rule(ruleset_fd, LANDLOCK_RULE_PATH_BENEATH, &PathBeneathAttr { allowed_access: access, parent_fd: fd });
+}
+for port in net_ports {
+    add_rule(ruleset_fd, LANDLOCK_RULE_NET_PORT, &NetPortAttr {
+        allowed_access: NET_CONNECT_TCP, port: *port as u64,
+    });
+}
+syscall(SYS_LANDLOCK_RESTRICT_SELF, ruleset_fd, 0); // 此后不可逆收紧，子进程继承
 ```
 
-> 注：`landlock` crate 的 helper（`path_beneath_rules`、`net_tcp_connect_rules`）可把上面循环压成两行；此处展开以显式表达"每条 egress 端口都进入连接白名单"的意图。`Refer`（v2，`LANDLOCK_ACCESS_FS_REFER`）管的是**跨目录 rename/硬链接**：不开它，沙箱内进程不能把已授权目录里的文件 rename/link 到另一个授权目录（防止用改名把文件"搬"出授权域建立新引用）；它与 bind mount 的路径解析无关——挂载点后的文件权限判断靠的是规则绑定底层 inode 的语义。
+为什么不能"静默降级"：在 ABI v3 内核上 `AccessNet` 位不存在，端口白名单会形同虚设；因此实现里对 `net_ports` 非空且 ABI < 4 的情况直接返回 `BackendUnavailable`，让策略要求"连到不该连的端口"时宁可启动失败，也不退化成无端口过滤。`Refer`（v2，`LANDLOCK_ACCESS_FS_REFER`）管的是**跨目录 rename/硬链接**：不开它，沙箱内进程不能把已授权目录里的文件 rename/link 到另一个授权目录（防止用改名把文件"搬"出授权域建立新引用）；它与 bind mount 的路径解析无关——挂载点后的文件权限判断靠的是规则绑定底层 inode 的语义。另外，`PathBeneath` 以 `O_PATH` fd 为授权对象，同样消除了"按路径名授权"的 TOCTOU 与 symlink 竞争（见第 4 章）。
 
-seccomp 用 `seccompiler`（Firecracker 同款）编译白名单，默认动作 `KillProcess`（或 `Errno(EPERM)`，取决于策略激进度），命中才放行。关键在**安装时机**：过滤器必须在沙箱命令 `execve` 之前装好，否则命令一旦跑起来就不在管控之内；而某个调用要不要进白名单，取决于它在过滤器落地之前还是之后执行——回顾模块一顺序，我们在 (5) 就 `close_range`、在 (8) 才装 seccomp，`close_range` 执行时还没有过滤器，因此无需进白名单，`execve` 在装完后仍要放行：
+seccomp 用纯 Rust 构造经典 BPF 程序（`labs/ch19-mini-sandbox/src/filters/seccomp.rs`，[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/filters/seccomp.rs)），默认动作 `Errno(EPERM)`，命中白名单才放行；`build()` 是纯数据变换、在任意 OS 上都能单测，`install()` 才调用 Linux 的 `seccomp(2)`。关键在**安装时机**：过滤器必须在沙箱命令 `execve` 之前装好，否则命令一旦跑起来就不在管控之内；而某个调用要不要进白名单，取决于它在过滤器落地之前还是之后执行——回顾模块一顺序，我们在 (5) 就 `close_range`、在 (8) 才装 seccomp，`close_range` 执行时还没有过滤器，因此无需进白名单，`execve` 在装完后仍要放行（`chdir` 同理已列入白名单）：
 
 ```rust
-// src/filters/seccomp.rs —— seccompiler 白名单（x86_64 可编译）
-use seccompiler::{
-    BpfProgram, SeccompAction, SeccompCmpArgLen as ArgLen, SeccompCmpOp::Eq,
-    SeccompCondition as Cond, SeccompFilter, SeccompRule, TargetArch,
-};
-use std::collections::HashMap;
-
-pub fn build_profile() -> BpfProgram {
-    // 白名单：只列沙箱内命令运行所需的最小集。
-    let allow: &[i64] = &[
-        libc::SYS_read, libc::SYS_write, libc::SYS_openat, libc::SYS_close,
-        libc::SYS_getdents64, libc::SYS_lseek, libc::SYS_mmap, libc::SYS_munmap,
-        libc::SYS_mprotect, libc::SYS_brk, libc::SYS_rt_sigaction, libc::SYS_rt_sigprocmask,
-        libc::SYS_rt_sigreturn, libc::SYS_ioctl, libc::SYS_readv, libc::SYS_writev,
-        libc::SYS_execve, libc::SYS_exit, libc::SYS_exit_group, libc::SYS_futex,
-        libc::SYS_set_robust_list, libc::SYS_get_robust_list, libc::SYS_getrandom,
-        libc::SYS_clock_gettime, libc::SYS_gettimeofday, libc::SYS_uname, libc::SYS_getuid,
-        libc::SYS_getgid, libc::SYS_geteuid, libc::SYS_getegid, libc::SYS_getpid,
-        libc::SYS_getppid, libc::SYS_arch_prctl, libc::SYS_set_tid_address,
-        // 动态链接器/共享库加载与 shell 重定向所需：缺一项，动态编译的 curl/dd/ls 或
-        // `2>&1` 重定向就会在 execve 之前 EPERM——那不是"加固"，是"根本跑不起来"。
-        libc::SYS_newfstatat, libc::SYS_fstat, libc::SYS_faccessat, libc::SYS_readlink,
-        libc::SYS_fcntl, libc::SYS_dup, libc::SYS_dup2, libc::SYS_getcwd, libc::SYS_madvise,
-        libc::SYS_sigaltstack, libc::SYS_rseq, libc::SYS_ftruncate,
-        // 网络调用：模块三经 veth 连宿主代理，socket/connect/send/recv/poll 必须放行，
-        // 否则 T3 的 curl 连代理都建不起（只得 000，拿不到代理返回的 403）。
-        libc::SYS_socket, libc::SYS_connect, libc::SYS_sendto, libc::SYS_recvfrom,
-        libc::SYS_getsockname, libc::SYS_getpeername, libc::SYS_setsockopt,
-        libc::SYS_poll, libc::SYS_ppoll, libc::SYS_shutdown,
-        // 注意：故意不含 clone/fork/vfork/unshare/setns/mount/pivot_root/chroot/ptrace/reboot——
-        // 这些走第二条带 SECCOMP_FILTER_FLAG_NEW_LISTENER 的过滤器，由用户态监督进程记录
-        // SyscallBlocked 后回 EPERM（见下文 supervise），既拦住 fork bomb 又留下审计痕迹。
-        // 正因不放行 clone，19.4 的合法探测命令一律写成"单条、无管道、无子进程"，让 shell
-        // 直接 execve 目标；fork bomb 则是故意去踩这条线。
-    ];
-    let mut rules: HashMap<i64, Vec<SeccompRule>> = HashMap::new();
-    for &nr in allow {
-        // 空规则 = 该 syscall 无条件放行（命中即 match action = Allow）。
-        rules.entry(nr).or_default().push(SeccompRule::new(vec![]).unwrap());
-    }
-    // 示例收紧：ioctl 只放行 TIOCGWINSZ 一类终端查询，挡 FIONREAD 之外的滥用面。
-    rules.insert(libc::SYS_ioctl, vec![SeccompRule::new(vec![
-        Cond::new(1, ArgLen::Dword, Eq, libc::TIOCGWINSZ as u64).unwrap(),
-    ]).unwrap()]);
-
-    let arch = if cfg!(target_arch = "x86_64") { TargetArch::x86_64 }
-               else { TargetArch::aarch64 };
-    // default = 不在表里 → Errno(EPERM)；match = Allow。
-    SeccompFilter::new(
-        rules,
-        SeccompAction::Errno(libc::EPERM as u32),
-        SeccompAction::Allow,
-        arch,
-    )
-    .and_then(|f| f.try_into())
-    .expect("build seccomp filter")
+// src/filters/seccomp.rs —— 白名单 + 可审计的拒绝路径（节选）
+// BPF 布局：校验 arch → 载入 nr → allowed 逐个 JEQ 跳 ALLOW → notify 逐个 JEQ 跳 USER_NOTIF
+//          → ioctl 仅当 args[0] == TIOCGWINSZ 才 ALLOW → 其余 RET_ERRNO(EPERM)
+const SYS_CLONE3_GENERIC: i64 = 435; // x86_64/aarch64 均为 435
+pub fn default_notify_list() -> Vec<i64> {
+    vec![
+        libc::SYS_clone as i64, SYS_CLONE3_GENERIC, libc::SYS_unshare as i64,
+        libc::SYS_setns as i64, libc::SYS_mount as i64, libc::SYS_umount2 as i64,
+        libc::SYS_pivot_root as i64, libc::SYS_chroot as i64,
+        libc::SYS_ptrace as i64, libc::SYS_reboot as i64,
+        /* x86_64 额外含 fork/vfork */
+    ]
 }
-
-pub fn install(prog: &BpfProgram) -> Result<(), std::io::Error> {
-    // 前提：PR_SET_NO_NEW_PRIVS 已在模块一 (6) 设好（非 root 装 filter 的硬条件）。
-    let fprog = libc::sock_fprog {
-        len: prog.len() as u16,
-        filter: prog.as_ptr() as *mut libc::sock_filter,
-    };
-    let rc = unsafe {
-        libc::syscall(libc::SYS_seccomp, libc::SECCOMP_SET_MODE_FILTER, 0, &fprog)
-    };
-    if rc != 0 { return Err(std::io::Error::last_os_error()); }
-    Ok(())
-}
-
-/// 受监控的拒绝集（clone/fork/vfork/unshare/setns/mount/pivot_root/chroot/ptrace/reboot）
-/// 不走默认 Errno，而是另装一条带 SECCOMP_FILTER_FLAG_NEW_LISTENER 的过滤器，取回一个
-/// notify fd；回收侧（模块四）轮询它，把"被拦下的系统调用"如实写进审计，再让目标进程带
-/// EPERM 返回。这样 19.4 交叉验证里的 SyscallBlocked 才有真实来源，而非空断言。
-async fn supervise(notify_fd: i32, id: &str, log: &AuditLog) {
-    loop {
-        let (nr, req_id) = match notif_recv(notify_fd).await { Ok(x) => x, Err(_) => break };
-        log.emit(Audit::SyscallBlocked {
-            id: id.to_string(), syscall: syscall_name(nr).to_string(), errno: libc::EPERM,
-        });
-        notif_send(notify_fd, req_id, -(libc::EPERM as i64)); // 回 EPERM，等价于"不在白名单"
-    }
-}
+// 危险调用返回 SECCOMP_RET_USER_NOTIF，由父进程的 supervise() 记录 SyscallBlocked 后回 EPERM：
+let flags = if request_listener { SECCOMP_FILTER_FLAG_NEW_LISTENER } else { 0 };
+libc::syscall(libc::SYS_seccomp, SECCOMP_SET_MODE_FILTER, flags, &fprog);
 ```
 
-这里要特别体会**seccomp 与 Landlock 是正交的两刀**：fork bomb 由 seccomp 拦（`clone` 不在白名单，调用即 `EPERM`）+ `pids.max` 兜底（见模块四）；而"连到不该连的**端口**"由 Landlock 网络规则拦——它的规则对象只有端口号（`NetTcpConnect::new(port)`），不认主机名，表达不了 `pypi.org:80` 这种 host:port 组合；"连到不该连的**主机**"由模块三的代理按 host:port 核验。策略里 `egress` 写的是 `pypi.org:443`，落到 Landlock 的只是 443 这一个端口号。seccomp 层根本不管具体地址（`connect` 地址是用户态指针，BPF 看不见）。任何把"网络隔离"只交给 seccomp 的设计都是半空的——这正是第 15 章"出站即边界"反复强调的点，在 `minisb` 里由 Landlock + 模块三代理共同兑现。
+白名单覆盖动态链接器/共享库加载与 shell 重定向所需的基础调用（`read`/`write`/`openat`/`mmap`/`newfstatat`/`readlink`/`dup2`/`ftruncate`/`rseq` 等）、以及经 veth 连宿主代理所需的 `socket`/`connect`/`sendto`/`recvfrom`/`sendmsg`/`recvmsg`/`poll`/`shutdown`——缺一项，动态编译的 `curl`/`dd`/`ls` 或 `2>&1` 重定向就会在 `execve` 之前 EPERM，那不是"加固"，是"根本跑不起来"。注意：故意**不**放行 `clone/fork/vfork/clone3/unshare/setns/mount/umount2/pivot_root/chroot/ptrace/reboot`，而是把它们放进 `default_notify_list()`：过滤器以 `SECCOMP_RET_USER_NOTIF` 返回这些调用，子进程在 `install(&profile, true)` 拿到监听 fd 后经 `SCM_RIGHTS` 交给父进程；父进程的 `seccomp::supervise` 循环 `SECCOMP_IOCTL_NOTIF_RECV`/`_SEND`，每收到一次就写一条 `SyscallBlocked{syscall, errno}`，再回 `-EPERM`。这样 19.4 交叉验证里的 `SyscallBlocked` 才有真实来源，而非空断言；`ProcessDriver` 会在启动沙箱后自动运行这个 supervisor。
+
+这里要特别体会**seccomp 与 Landlock 是正交的两刀**：fork bomb 由 seccomp 拦（`clone` 返回 `EPERM` 并留审计）+ `pids.max` 兜底（见模块四）；而"连到不该连的**端口**"由 Landlock 网络规则拦——它的规则对象只有端口号（`NetPortAttr { allowed_access: NET_CONNECT_TCP, port }`），不认主机名，表达不了 `pypi.org:80` 这种 host:port 组合；"连到不该连的**主机**"由模块三的代理按 host:port 核验。策略里 `egress` 写的是 `pypi.org:443`，落到 Landlock 的只是 443 这一个端口号。seccomp 层根本不管具体地址（`connect` 地址是用户态指针，BPF 看不见）。任何把"网络隔离"只交给 seccomp 的设计都是半空的——这正是第 15 章"出站即边界"反复强调的点，在 `minisb` 里由 Landlock + 模块三代理共同兑现。
 
 ### 模块三：占位符凭据代理
 
-第 15 章给出了"密钥永不进沙箱"的范式：沙箱只见占位符 `__PYPI_TOKEN__`，真密钥由本地代理在出站时替换，且只对命中 `match` 规则的请求替换。`minisb` 的代理监听策略里的 `proxyListen`，做两件事：**CONNECT 白名单校验**（不在 `egress` 的 host:port 一律 `403`）与 **HTTP header 占位符替换**（真值从上游凭据保管者经 mTLS 取回）。
+第 15 章给出了"密钥永不进沙箱"的范式：沙箱只见占位符 `__PYPI_TOKEN__`，真密钥由本地代理在出站时替换，且只对命中 `match` 规则的请求替换。`minisb` 的代理监听策略里的 `proxyListen`，做两件事：**出站白名单校验**（不在 `egress` 的 host:port 一律 `403`；`CONNECT` 是整条隧道）与 **HTTP header 占位符替换**（真值从 `CredentialVault` 取回）。实现拆成四个文件：`labs/ch19-mini-sandbox/src/proxy/` 下的 `cred_proxy.rs`（连接处理/替换/转发）、[egress.rs](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/proxy/egress.rs)（白名单/SSRF/URL 解析/重定向校验）、[http.rs](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/proxy/http.rs)（请求/状态行、头部、framing 与 body 中继）、[vault.rs](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/proxy/vault.rs)（占位符→真值，带 TTL 与 `Debug` 脱敏；离线实验由环境变量 `MINISB_CRED_<PLACEHOLDER>` 装载，生产对应 `credentials.upstream` 的 mTLS 保管者）。
+
+连接处理严格做读写分离：`client.into_split()` 后，请求行/头部只在 `BufReader<OwnedReadHalf>` 上解析，`403`/`502`/`503` 与 `CONNECT` 的 `200 Connection Established` 只写 `OwnedWriteHalf`，两个半部不再互相借用（这也是旧版示意片段会遇到的借用冲突，真实文件已用 `into_split` 解决）：
 
 ```rust
-// src/proxy/cred_proxy.rs —— 透明代理核心逻辑（tokio）
-// 注：为聚焦"校验→放行/替换"的控制流，此处省略 client.split() 读写分离与
-// 逐跳错误处理，属"说明调用顺序"的示意片段，非逐行可直接编译版本。
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
-
-// creds：19.1 的 credentials 条目（CredRule { placeholder, header, format, host_suffix }），
-// 注入只对命中 match 规则的请求生效，见 substitute_placeholders。
-pub async fn serve(listen: &str, egress: EgressSet, creds: Vec<CredRule>, vault: CredentialVault)
-    -> std::io::Result<()>
-{
-    let listener = TcpListener::bind(listen).await?;
-    loop {
-        let (mut client, _) = listener.accept().await?;
-        let egress = egress.clone();
-        let creds = creds.clone();
-        let vault = vault.clone();
-        tokio::spawn(async move {
-            let mut buf = BufReader::new(&mut client);
-            // 解析首行请求（CONNECT host:port HTTP/1.1 或绝对 URI GET）
-            let mut line = String::new();
-            if buf.read_line(&mut line).await.unwrap_or(0) == 0 { return; }
-            let (method, target, _) = parse_request_line(&line);
-
-            // —— 1) 出站白名单校验（默认拒绝）——
-            let hostport = match resolve_target(&method, &target) { Some(t) => t, None => {
-                let _ = respond(&mut client, 403, "blocked by minisb egress policy").await;
-                return;
-            }};
-            if !egress.allows(&hostport) {
-                // denyMetadata=true 时 169.254.169.254 等落在 allows()=false，被显式拦。
-                let _ = respond(&mut client, 403, "target not in egress allowlist").await;
-                return;
-            }
-
-            // —— 2) 占位符替换（仅 HTTP 明文可改 header）——
-            if method == "CONNECT" {
-                // HTTPS 隧道：代理只做 TCP 打通 + 审计，header 注入交由
-                // 上游 mTLS 凭据保管者或 TLS 终结层完成（见下"生产级要点"）。
-                let upstream = TcpStream::connect((hostport.host.as_str(), hostport.port)).await;
-                match upstream {
-                    Ok(mut up) => {
-                        client.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n").await.ok();
-                        let _ = tokio::io::copy_bidirectional(&mut client, &mut up).await;
-                    }
-                    Err(_) => { let _ = respond(&mut client, 502, "upstream unreachable").await; }
-                }
-            } else {
-                // 明文：读完头，把 __PLACEHOLDER__ 换成真值（真值经 mTLS 从 vault 取）。
-                let mut headers = Vec::new();
-                read_headers(&mut buf, &mut headers).await;
-                let rewritten = substitute_placeholders(&headers, &hostport, &creds, &vault).await;
-                // …把 rewritten + 原 body 转发到 upstream，回填响应并写审计…
-            }
-        });
+// src/proxy/cred_proxy.rs —— 连接入口：读写分离 + 目标解析（节选，与源文件一致）
+let (read_half, mut write_half) = client.into_split();
+let mut reader = BufReader::new(read_half);
+let (request_line, headers) = match timeout(io_timeout, read_request_head(&mut reader, MAX_HEAD_BYTES)).await {
+    Ok(Ok(h)) => h,
+    Ok(Err(e)) => { /* 400/413 + 错误响应 */ return; }
+    Err(_) => { /* 408 request header timeout */ return; }
+};
+let resolved = match resolve_request_target(&request_line, &headers) {
+    Ok(t) => t,
+    Err(e) => { /* 400/403（带 EgressBlocked 审计） */ return; }
+};
+match resolved {
+    ResolvedTarget::Connect(host_port) => handle_connect(reader, write_half, host_port, state).await,
+    ResolvedTarget::Http { host_port, origin_form } => {
+        handle_http(reader, write_half, request_line, headers, host_port, origin_form, state).await
     }
-}
-
-/// 占位符→真值：真密钥只在代理/保管者之间流动，绝不写回客户端连接。
-/// 替换按 19.1 的 credentials 规则做三重匹配：占位符、inject.header、match.hostSuffix
-/// 全部对上当前请求才注入——否则"任何主机都能拿到真 token"，19.1 的 match 就白写了。
-async fn substitute_placeholders(h: &[Header], target: &HostPort, creds: &[CredRule],
-                                 vault: &CredentialVault) -> Vec<Header> {
-    let mut out = Vec::with_capacity(h.len());
-    for hdr in h {
-        let rule = find_placeholder(&hdr.value).and_then(|ph| creds.iter().find(|c|
-            c.placeholder == ph                                        // 命中的是这条凭据
-            && hdr.name.eq_ignore_ascii_case(&c.header)                // 头名 = inject.header
-            && target.host.ends_with(c.host_suffix.as_str())));        // 目标 = match.hostSuffix
-        match rule {
-            Some(rule) => {
-                let cred = vault.fetch(&rule.placeholder).await;       // mTLS 拉真 token（带缓存/租约）
-                out.push(Header { name: hdr.name.clone(),
-                    value: rule.format.replace("{token}", &cred.token) });  // inject.format
-            }
-            None => out.push(hdr.clone()),          // 目标不在该凭据的 match 范围：原样转发，不注入
-        }
-    }
-    out
 }
 ```
 
-> 编译提示：上面的 `buf` 借用了 `client`，又在分支里直接 `client.write_all(..)`——真实代码要先 `let (mut rd, mut wr) = client.split();`，用 `rd` 读请求行/头、用 `wr` 写 `200`/`403` 响应，二者不再冲突。控制流不变，故省略。
+`resolve_request_target` 支持 `CONNECT host:port`（端口必填）、绝对 URI（仅 `http://`，`https` 必须走 CONNECT；带 `@` userinfo 的 URL/Host 直接 403 并记 `EgressBlocked`）与 origin-form（取唯一 `Host` 头，拒绝互相冲突的多个 `Host`）。之后无论 CONNECT 还是明文 HTTP 都走同一套出站校验：
+
+```rust
+// src/proxy/egress.rs —— 默认拒绝 + 解析后 IP 二次校验（节选）
+if !state.config.egress.allows(host_port) { /* 403 "target not in egress allowlist" + 审计 */ }
+match state.config.egress.resolve_and_check(host_port).await {
+    Ok(addrs) => addrs, // 每一个 A/AAAA 都通过 is_forbidden_ip；之后只连接这些 IP
+    Err(EgressError::ForbiddenIp { reason, .. }) => { /* 403 + EgressBlocked */ }
+    Err(EgressError::DnsFailure { .. }) | Err(EgressError::EmptyResolution(_)) => { /* 502 */ }
+    Err(other) => { /* 400 */ }
+}
+```
+
+`is_forbidden_ip` 拒绝 metadata/链路本地（`169.254.0.0/16` 与 IPv4-mapped IPv6 形式）、回环、RFC1918 私网、CGNAT（`100.64.0.0/10`）、IPv6 ULA/链路本地、未指定、多播/广播；`denyMetadata: true` 还会把 `169.254.169.254` 显式标记为 `metadata`（即使关闭该开关，链路本地仍因更一般的 SSRF 规则被拒）。`resolve_and_check` 只解析一次，校验**全部**返回地址后把 `SocketAddr` 列表交给 `connect_any` 直接连接，绝不二次解析，因此 TTL=0 的 DNS 重绑定无法在校验后把目标换成内网地址。
+
+占位符替换按三重匹配执行——占位符出现在值里、头名等于 `inject.header`、目标主机按**标签边界**匹配 `match.hostSuffix`（`pypi.org` 匹配 `pypi.org` 与 `files.pypi.org`，不匹配 `evilpypi.org`），三者同时成立才把整个头值改写为 `inject.format` 并用真值替换 `{token}`：
+
+```rust
+// src/proxy/cred_proxy.rs —— 占位符替换（与源文件一致）
+pub async fn substitute_placeholders(
+    headers: &[Header], target: &HostPort, creds: &[CredRule], vault: &CredentialVault,
+) -> Result<(Vec<Header>, Vec<String>), VaultError> {
+    let mut out = Vec::with_capacity(headers.len());
+    let mut hits = Vec::new();
+    for hdr in headers {
+        let mut value = hdr.value.clone();
+        for rule in creds {
+            if !hdr.name.eq_ignore_ascii_case(&rule.inject.header) { continue; }
+            if !host_matches_suffix(&target.host, &rule.match_rule.host_suffix) { continue; }
+            if !value.contains(&rule.placeholder) { continue; }
+            let token = vault.fetch(&rule.placeholder).await?;
+            value = rule.inject.format.replace("{token}", &token);
+            hits.push(rule.placeholder.clone());
+            break;
+        }
+        out.push(Header { name: hdr.name.clone(), value });
+    }
+    Ok((out, hits))
+}
+```
+
+向上游转发时，`handle_http` 逐跳执行完整校验与错误映射：先用 `request_framing` 判定请求体（同时出现 `Content-Length` 与 `Transfer-Encoding`、或多条冲突的 `Content-Length` 直接 400，防请求走私），清理逐跳头（`Connection`/`Proxy-*`/`Keep-Alive`/`TE`/`Trailer`/`Upgrade`），重写 `Host`，替换占位符并在 vault 缺失/过期时回 `503`（绝不把占位符原样转发），再按 `Content-Length` 精确拷贝或按 chunked 逐块中继请求体（读写超时分别回 `408`/`502`）。响应侧读状态行与头部后，若为 `3xx` 则对每个 `Location` 调 `check_redirect`：相对路径允许（仍落在已校验主机上），绝对 URL/协议相对引用/非 `http(s)` 协议/带 userinfo/指向白名单外或禁止 IP 的目标一律拒绝，代理不跟随重定向，直接回 `403` 并写 `EgressBlocked`；随后按 `HEAD`/`1xx`/`204`/`304` 无 body、`Content-Length`、`chunked`、读到 EOF 四种 framing 中继响应体。CONNECT 分支校验通过后连接已校验 IP、回 `200 Connection Established`，再用 `tokio::io::copy` 在两个半部间双向拷贝——**隧道是端到端 TLS，代理不做也不能做 header 改写**。
 
 **生产级要点（面试/评审必问，也是 `minisb` 与玩具的分界）**：
 
 1. **HTTPS 无法在 TCP 隧道里改 header**。CONNECT 之后是端到端 TLS，代理看不到明文 header，自然改不了 `Authorization`。真实系统三条路：(a) 代理做 TLS 终结再对上游重新加密（即受控 MITM，见第 15 章的 SNI/信任边界讨论）；(b) 上游凭据保管者本身是被调服务信任的 mTLS 客户端，沙箱连保管者、保管者代持真密钥连真实上游（`credentials.upstream` 的 mTLS 就是这个角色）；(c) 只对能塞进 URL 查询/可被重定向的凭据生效。`minisb` 默认走 (b)：沙箱的 CONNECT 目标其实是凭据保管者的 mTLS 端点，保管者持有真 token 后再连 pypi——**真密钥连代理内存都不进**。
-2. **凭据租约与审计**：每次替换写一条审计事件（哪个占位符、命中哪条 egress、第几次调用），绝不记录真值。这是第 18 章"审计不能成为泄漏点"的直接应用。
-3. **防 DNS 重绑定**：白名单校验必须在 `connect()` 时对**解析后的 IP** 再查一次，否则 `pypi.org` 解析到 `169.254.169.254` 会绕过 host 级白名单（经典云元数据 SSRF 手法）。
+2. **凭据租约与审计**：每次替换写一条审计事件（哪个占位符、命中哪条 egress、第几次调用），绝不记录真值；`CredentialVault` 的 `Secret` 类型 `Debug` 输出为 `Secret(***)`。这是第 18 章"审计不能成为泄漏点"的直接应用。
+3. **防 DNS 重绑定**：白名单校验必须在 `connect()` 时对**解析后的 IP** 再查一次，否则 `pypi.org` 解析到 `169.254.169.254` 会绕过 host 级白名单（经典云元数据 SSRF 手法）。`egress.rs` 的 `resolve_and_check` 把"校验哪些 IP"与"连接哪个 IP"绑定在同一份解析结果上，`connect_any` 只接受已校验的 `SocketAddr`。
 
 ### 模块四：审计+回收（PSI→JSONL）
 
-第 18 章立论"宿主机侧独立观测"。`minisb` 用两条腿回收与审计：cgroup v2 的事件与压力失速信息（Pressure Stall Information, PSI）做**主动熔断**，JSONL 做**证据留存**。相比自研 eBPF 采集器（`execsnoop` 集成思路见下），cgroup 接口零特权、语义清晰，是 3000 行预算内的正确取舍。
+第 18 章立论"宿主机侧独立观测"。`minisb` 用两条腿回收与审计：cgroup v2 的事件与压力失速信息（Pressure Stall Information, PSI）做**主动熔断**，JSONL 做**证据留存**。相比自研 eBPF 采集器（`execsnoop` 集成思路见下），cgroup 接口零特权、语义清晰，是 3000 行预算内的正确取舍。真实实现位于 `labs/ch19-mini-sandbox/src/auditor/auditlog.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/auditor/auditlog.rs)）与同目录 [reaper.rs](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/auditor/reaper.rs)。
+
+审计 JSONL 每行是 `{"seq":N,"prev":"<hex>","event":"...",...,"hash":"<hex>"}`，其中 `hash = SHA-256(seq | prev | canonical_event_json)`。`emit()` 先写文件并 `flush`，成功后才推进 `seq`/`prev`；`verify_lines`/`verify-audit` 逐行重算并核对 `seq`、`prev` 与 `hash`，篡改字段、改写 hash、删除或重排记录都会在首个不匹配处报 `ChainBroken{line}`。`AuditEvent::Exit` 的 `receipt` 字段可填最后一条记录的链头（`recordExecReceipt: true`），即第 18 章的执行收据：
 
 ```rust
-// src/auditor/reaper.rs —— 超时/内存/PSI 熔断 + 审计 JSONL
-use serde::Serialize;
-use tokio::time::Instant;
-
-#[derive(Serialize)]
-#[serde(tag = "event")]
-enum Audit {
-    Start { id: String, ts: u64, backend: String },
-    EgressBlocked { id: String, target: String, reason: &'static str },
-    SyscallBlocked { id: String, syscall: String, errno: i32 },        // seccomp 监督进程记录
-    CredentialHit { id: String, placeholder: String, target: String }, // 不含真值
-    MemoryPressure { id: String, some_avg10: f32 },
-    Killed { id: String, cause: &'static str },        // "timeout" | "oom" | "pids" | "psi"
-    Exit { id: String, code: i32, receipt: Option<String> }, // receipt = 执行收据哈希链（第 18 章）
+// src/auditor/auditlog.rs —— 哈希链（节选，与源文件一致）
+#[derive(Serialize, Deserialize)]
+pub struct AuditRecord {
+    pub seq: u64, pub prev: String,
+    #[serde(flatten)] pub event: AuditEvent,
+    pub hash: String,
 }
-
-async fn watch(policy: &Policy, pidfd: i32, log: &AuditLog) -> KillReason {
-    const PSI_SOME_MAX: f32 = 80.0;   // memory.pressure 的 some avg10 阈值
-    const PSI_STREAK: u32 = 5;        // 连续这么多轮（轮询间隔 100ms）超阈才升级为回收
-    let mut over = 0u32;
-    // 注意 metadata 与 spec 在策略里同级（见 19.1），名字取 policy.metadata.name。
-    let cg = format!("/sys/fs/cgroup/minisb/{}", policy.metadata.name);
-    let deadline = Instant::now() + std::time::Duration::from_secs(policy.spec.runtime.timeout_seconds);
-
-    loop {
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-
-        // 墙钟超时：优先信任 cgroup.freeze 再 SIGKILL 整棵树。
-        if Instant::now() >= deadline { return KillReason::Timeout; }
-
-        // memory.events：oom_kill 计数一旦自增即回收（比读 memory.current 更可靠）。
-        if read_counter(&format!("{cg}/memory.events"), "oom_kill") > 0 { return KillReason::Oom; }
-        // pids.events：fork bomb 撞 pids.max → "max" 计数自增。
-        if read_counter(&format!("{cg}/pids.events"), "max") > 0 { return KillReason::Pids; }
-
-        // PSI：memory.pressure 的 some avg10 超阈值说明已在颠簸（thrashing）。滞回（hysteresis）：
-        // 连续 PSI_STREAK 轮超阈才升级为回收，单轮冲高只如实记一条事件，避免瞬时抖动误杀。
-        let avg10 = psi_some_avg10(&format!("{cg}/memory.pressure"));
-        over = if avg10 > PSI_SOME_MAX { over + 1 } else { 0 };
-        if over > 0 {
-            log.emit(Audit::MemoryPressure { id: policy.metadata.name.clone(), some_avg10: avg10 });
-        }
-        if over >= PSI_STREAK { return KillReason::Psi; }
-    }
+fn compute_hash(seq: u64, prev: &str, event: &AuditEvent) -> Result<String, AuditError> {
+    let event_json = serde_json::to_string(event)?;
+    Ok(sha256_hex(format!("{seq}|{prev}|{event_json}").as_bytes()))
 }
+// emit(): 写 line + '\n' 并 flush 后才 state.seq += 1; state.prev = hash
+```
 
-/// 杀进程树：经由 pidfd + cgroup 广播，彻底且无竞态（见第 3 章 pidfd）。
-fn kill_tree(pidfd: i32, cg: &str) {
-    // (a) 先冻结整个 cgroup，杜绝 kill 与 fork 竞态产生的孤儿。
-    std::fs::write(format!("{cg}/cgroup.freeze"), b"1").ok();
-    // (b) 对 cgroup 内所有 pid 发 SIGKILL（读 cgroup.procs 逐个 kill），
-    //     或对整组用 cgroup.kill（5.14+）一步到位。
-    let _ = std::fs::write(format!("{cg}/cgroup.kill"), b"1");
-    // (c) 兜底：若持有 pidfd，对其发信号可无视 pid 复用（见第 3 章）。
-    unsafe { libc::syscall(libc::SYS_pidfd_send_signal, pidfd, libc::SIGKILL,
-                           std::ptr::null::<libc::siginfo_t>(), 0); }
+回收侧的判定逻辑被抽成可移植的状态机（在 macOS 上也能单测），Linux 的 `watch` 每 100ms 读 `memory.events` 的 `oom_kill`、`pids.events` 的 `max` 与 `memory.pressure` 的 `some avg10` 喂给它；`parse_psi_some_avg10` 与 `parse_cgroup_events` 是纯文本解析：
+
+```rust
+// src/auditor/reaper.rs —— 超时/OOM/pids/PSI 滞回状态机（与源文件一致）
+pub fn step(&mut self, elapsed: Duration, sample: &CgroupSample) -> ReaperAction {
+    if elapsed >= self.timeout { return ReaperAction::Kill(KillReason::Timeout); }
+    if sample.oom_kill > 0 { return ReaperAction::Kill(KillReason::Oom); }
+    if sample.pids_max > 0 { return ReaperAction::Kill(KillReason::Pids); }
+    if sample.psi_some_avg10 > self.psi_some_max {
+        self.over_streak = self.over_streak.saturating_add(1);
+        if self.over_streak >= self.psi_streak_limit { ReaperAction::Kill(KillReason::Psi) }
+        else { ReaperAction::RecordPressure(sample.psi_some_avg10) }
+    } else { self.over_streak = 0; ReaperAction::Continue }
 }
 ```
 
-审计输出是**每行一个 JSON 的 JSONL**，天然可追加、可 `jq` 流式分析、可拼进哈希链。若需要进程级 exec 证据（"到底跑了哪条命令、参数是什么"），可集成 `execsnoop` 思路——挂载一个 `tracepoint:sched:sched_process_exec` 的 eBPF 程序，把 `comm/filename/argv` 写进同一 `audit.jsonl`（eBPF 采集器细节主责第 18 章，`minisb` 留作可选 sidecar，保持自身无特权运行）。
+熔断时 `watch` 先写 `Killed{cause}` 审计事件，再调 `kill_tree`：写 `cgroup.freeze=1` 冻结、优先写 `cgroup.kill=1`（Linux 5.14+；失败则读 `cgroup.procs` 逐个 `SIGKILL` 回落）、最后对 pidfd 发 `pidfd_send_signal(SIGKILL)` 兜底，保证杀的是整棵进程树且不会误伤被复用的 PID。`MemoryPressure` 事件只在连续超阈但尚未达到 5 轮时记录，第 5 轮直接升级为 `KillReason::Psi`。
 
-回收这条线上还有两个容易被忽略的边界。**其一是 cgroup 的"无内部进程约束"**：如果 `minisbd` 把子进程写进一个自身也挂着进程的父 cgroup，`cgroup.procs` 会写失败（v2 要求线程只挂在叶子节点），所以引擎总是先 `mkdir` 一个专用叶子组（`/sys/fs/cgroup/minisb/j42`）再迁移。**其二是 `cgroup.kill` 的版本门槛**：整组一步 SIGKILL 的 `cgroup.kill` 自 Linux 5.14 起才有，更旧内核得回落到"读 `cgroup.procs` 逐个 kill + 冻结"，这段回落逻辑在完整实现里按 `uname` 探测选择。PSI 阈值也不是越低越好——`memory.pressure` 的 `some avg10` 短暂冲高往往只是页缓存回收的正常抖动，`minisb` 用"连续 N 轮超阈才升级"的滞回（hysteresis）避免把一个即将自己恢复的任务误杀，这也是第 16 章高密度调度里"PSI 既做准入也做熔断"的一个微缩版。
+若需要进程级 exec 证据（"到底跑了哪条命令、参数是什么"），可集成 `execsnoop` 思路——挂载一个 `tracepoint:sched:sched_process_exec` 的 eBPF 程序，把 `comm/filename/argv` 写进同一 `audit.jsonl`（eBPF 采集器细节主责第 18 章，`minisb` 留作可选 sidecar，保持自身无特权运行）。
+
+回收这条线上还有两个容易被忽略的边界。**其一是 cgroup 的"无内部进程约束"**：如果 `minisbd` 把子进程写进一个自身也挂着进程的父 cgroup，`cgroup.procs` 会写失败（v2 要求线程只挂在叶子节点），所以引擎总是先 `mkdir` 一个专用叶子组（`/sys/fs/cgroup/minisb/j42`）再迁移。**其二是 `cgroup.kill` 的版本门槛**：整组一步 SIGKILL 的 `cgroup.kill` 自 Linux 5.14 起才有，更旧内核得回落到"读 `cgroup.procs` 逐个 kill + 冻结"，这段回落逻辑已在 `kill_tree` 里按写入失败自动选择。PSI 阈值也不是越低越好——`memory.pressure` 的 `some avg10` 短暂冲高往往只是页缓存回收的正常抖动，`minisb` 用"连续 N 轮超阈才升级"的滞回（hysteresis）避免把一个即将自己恢复的任务误杀，这也是第 16 章高密度调度里"PSI 既做准入也做熔断"的一个微缩版。另外，`limits.diskQuota` 在本工程中只做格式与上限校验；真正的磁盘配额需要部署侧对 rw 挂载启用文件系统 project quota（本实验不直接调用 `quotactl`）。
 
 ### 引擎代码树与模块边界
 
-四个模块不是四个平行函数，而是有明确边界的子系统：策略类型与校验在 `policy/`，被所有模块只读共享；隔离器分父侧（`clone.rs`）与子侧（`child.rs`），二者通过一个匿名 socket 同步；过滤器与代理彼此独立；审计器只依赖 cgroup 文件系统接口，不反向依赖任何模块。正是这种"策略为根、模块单向依赖"的拓扑，让 19.4 的红队脚本能在不改引擎的前提下只替换策略文件。完整代码树如下（约 3000 行预算的落点）：
+四个模块不是四个平行函数，而是有明确边界的子系统：策略类型与校验在 `policy/`，被所有模块只读共享；隔离器分父侧（`clone.rs`）与子侧（`child.rs`），二者通过一个匿名 socket 同步；过滤器与代理彼此独立；审计器只依赖 cgroup 文件系统接口，不反向依赖任何模块。正是这种"策略为根、模块单向依赖"的拓扑，让 19.4 的红队脚本能在不改引擎的前提下只替换策略文件。完整代码树如下（真实文件均在 `labs/ch19-mini-sandbox/`，[GitHub 源码](https://github.com/noexcs/sandbox/tree/main/labs/ch19-mini-sandbox)）：
 
 ```text
-minisb/
+labs/ch19-mini-sandbox/
+├── Cargo.toml / Cargo.lock
+├── README.md                     # 依赖、构建、运行、清理、安全说明与非 Linux 提醒
+├── policies/code-agent.yaml      # 19.1 策略样例
 ├── src/
-│   ├── main.rs               # CLI：run/exec/snapshot，解析 policy 后调度
+│   ├── main.rs                   # CLI：validate / run / proxy / verify-audit
+│   ├── lib.rs / error.rs
 │   ├── policy/
-│   │   ├── mod.rs            # Policy/Mounts/Limits/Egress 等类型（serde 派生）
-│   │   └── validate.rs       # 19.1 校验器：路径绝对化/重叠挂载/能力上限/凭据可达
+│   │   ├── mod.rs                # Policy/Mounts/Limits/Egress/CredRule 等类型（serde）
+│   │   └── validate.rs           # 19.1 校验器：路径/重叠/上限/凭据可达
 │   ├── isolator/
-│   │   ├── clone.rs          # CloneArgs3 + 一次 clone3（NS_FLAGS 复用 nix 位定义）
-│   │   ├── child.rs          # child_entry：pivot_root→close_range→caps→filters→execve
-│   │   ├── rootfs.rs         # mount_bind/mount_tmpfs/pivot_root/mask_paths 等 helper
-│   │   └── cgroup.rs         # 建叶子组、写 memory.max/cpu.max/pids.max、迁移 pid
+│   │   ├── clone.rs              # CloneArgs3 + 一次 clone3 + SCM_RIGHTS 握手
+│   │   ├── child.rs              # child_entry：pivot_root→close_range→caps→filters→execve
+│   │   ├── rootfs.rs             # bind mount/tmpfs/pivot_root/mask_paths
+│   │   └── cgroup.rs             # 建叶子组、写 memory.max/cpu.max/pids.max、freeze、迁移 pid
 │   ├── filters/
-│   │   ├── landlock.rs       # 模块二：读写路径 + TCP 端口（PathFd 以 fd 授权）
-│   │   └── seccomp.rs        # 模块二：seccompiler 白名单 + seccomp(2) 安装
+│   │   ├── landlock.rs           # 模块二：文件路径 + TCP 端口（O_PATH fd 授权）
+│   │   └── seccomp.rs            # 模块二：BPF 白名单 + USER_NOTIF 监督 + 审计
 │   ├── proxy/
-│   │   ├── cred_proxy.rs     # 模块三：CONNECT 白名单 + header 占位符替换
-│   │   ├── egress.rs         # EgressSet：host:port 白名单 + 解析后 IP 二次校验
-│   │   └── vault.rs          # CredentialVault：mTLS 拉真值（带租约/缓存）
+│   │   ├── cred_proxy.rs         # 模块三：CONNECT 白名单 + header 占位符替换 + 转发
+│   │   ├── egress.rs             # EgressSet：host:port + 解析后 IP 复核/SSRF/重定向
+│   │   ├── http.rs               # HTTP 解析、framing 防走私、body 中继
+│   │   └── vault.rs              # CredentialVault：env 装载/租约/TTL/Debug 脱敏
 │   ├── auditor/
-│   │   ├── reaper.rs         # 模块四：cgroup events/PSI 轮询 + kill_tree
-│   │   └── auditlog.rs       # AuditLog：JSONL 追加 + 执行收据哈希链（见第 18 章）
+│   │   ├── reaper.rs             # 模块四：events/PSI 解析 + 滞回 + kill_tree + watch
+│   │   └── auditlog.rs           # AuditLog：JSONL 哈希链/校验/执行收据
 │   └── driver/
-│       ├── mod.rs            # SandboxDriver trait + BackendCaps
-│       ├── schedule.rs       # 19.3 策略→能力匹配，拒绝静默降级
-│       ├── process.rs        # 后端一：进程级（复用 isolator）
-│       ├── firecracker.rs    # 后端二：HTTP-over-unix-socket 调用表
-│       └── wasmtime.rs       # 后端三：fuel + epoch + WASI 预打开目录
-├── test/redteam/escape.sh    # 19.4 六用例
-└── examples/code-agent.yaml  # 19.1 策略样例
+│       ├── mod.rs                # SandboxDriver trait + BackendCaps
+│       ├── schedule.rs           # 19.3 策略→能力匹配，拒绝静默降级
+│       ├── process.rs            # 后端一：进程级（复用 isolator/filters）
+│       ├── firecracker.rs        # 后端二：HTTP-over-unix-socket API
+│       └── wasmtime.rs           # 后端三：wasmtime run + WASI 预打开目录
+└── tests/
+    ├── portable.rs               # 27 个跨平台非特权测试
+    └── privileged.rs             # 3 个 Linux 特权测试（#[ignore]）
 ```
 
-`main.rs` 里被省略的 `env_for_sandbox`、`ChildCtx` 装配、同步 socket 握手，以及各 `*.rs` 里 `mount_bind`、`read_counter`、`resolve_target`、`find_placeholder` 等 helper，都按上面这张图就近放在对应模块里——它们机械但无悬念，本章正文只保留能体现设计取舍的关键片段。读者若把这棵树补全，就能得到一个真正能跑通 19.4 红队套件的引擎：遏制由 isolator+filters+proxy 提供，可证明性由 auditor 独立旁路提供，二者刻意解耦，正如全书主线三所强调——**产生隔离的组件，不应该同时是自己是否被绕过的唯一裁判**。
+在实验工程里可以一键运行可移植测试与策略校验：
+
+```bash
+cd labs/ch19-mini-sandbox
+cargo test                                  # 33 个非特权测试通过；3 个特权测试标记 #[ignore]
+cargo clippy -- -D warnings                 # 零警告
+cargo run -- validate --policy policies/code-agent.yaml
+# 输出：policy 'code-agent-run-42' valid (backend=auto, egress=2, credentials=1)
+cargo run -- run --policy policies/code-agent.yaml --audit /tmp/audit.jsonl -- /bin/true
+# Linux 上：exit code: 0；macOS 上：unsupported platform 错误（非零退出）
+```
+
+> 说明：`test/redteam/escape.sh`（19.4 的六用例脚本）在章节中给出；实验工程的跨平台可移植测试在 `tests/portable.rs`，需要 root/命名空间/KVM 的用例集中在 `tests/privileged.rs` 并用 `#[ignore]` 分离，避免非特权 CI 漂移。`main.rs` 的 `validate`/`verify-audit` 在 macOS 上即可运行，`run`/`proxy` 的 Linux 专属部分在非 Linux 上返回明确错误。遏制由 isolator+filters+proxy 提供，可证明性由 auditor 独立旁路提供，二者刻意解耦，正如全书主线三所强调——**产生隔离的组件，不应该同时是自己是否被绕过的唯一裁判**。
 
 ## 19.3 可插拔后端：SandboxDriver
 
 隔离光谱（见第 1 章）告诉我们：进程原语、MicroVM、Wasm 各有冷启动、隔离强度与兼容性的甜点区。`minisb` 用 `SandboxDriver` trait 把三者收进同一入口，让**同一条策略**根据负载被派到最合适的后端——这就是"策略驱动的混合隔离调度"。
 
 ```rust
-// src/driver/mod.rs —— 统一后端契约
+// src/driver/mod.rs —— 统一后端契约（与实验工程源文件一致）
 #[async_trait::async_trait]
 pub trait SandboxDriver: Send + Sync {
+    fn kind(&self) -> Backend;                                      // 显式 backend 固定时的匹配依据
     fn capabilities(&self) -> BackendCaps;                          // 后端能兑现哪些策略字段
-    async fn create(&self, id: &str, policy: &Policy) -> Result<Handle>;
-    async fn start(&self, h: &Handle) -> Result<()>;
-    async fn pause(&self, h: &Handle) -> Result<()>;                // cgroup.freeze=1 / PATCH /vm Paused
-    async fn resume(&self, h: &Handle) -> Result<()>;               // pause 的反向：cgroup.freeze=0 / PATCH /vm Resumed
-    async fn snapshot(&self, h: &Handle, dst: &Path) -> Result<()>; // CRIU / Firecracker snapshot / Wasm 无
+    async fn create(&self, id: &str, policy: &Policy) -> anyhow::Result<Handle>;
+    async fn start(&self, h: &Handle) -> anyhow::Result<()>;
+    async fn pause(&self, h: &Handle) -> anyhow::Result<()>;        // cgroup.freeze=1 / PATCH /vm Paused
+    async fn resume(&self, h: &Handle) -> anyhow::Result<()>;       // cgroup.freeze=0 / PATCH /vm Resumed
+    async fn snapshot(&self, h: &Handle, dst: &Path) -> anyhow::Result<()>; // CRIU / PUT /snapshot/create / Wasm 无
     // 快照恢复出一个新的 Created 句柄（等 start() 再跑），与生命周期状态机的 Snapshot → Created 对应。
-    async fn restore(&self, id: &str, src: &Path) -> Result<Handle>;
-    async fn exec(&self, h: &Handle, cmd: &ExecReq) -> Result<ExecOut>;
-    async fn destroy(&self, h: &Handle) -> Result<()>;
+    async fn restore(&self, id: &str, src: &Path) -> anyhow::Result<Handle>;
+    async fn exec(&self, h: &Handle, cmd: &ExecReq) -> anyhow::Result<ExecOut>;
+    async fn destroy(&self, h: &Handle) -> anyhow::Result<()>;
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BackendCaps {
     pub arbitrary_binary: bool,   // 能否跑任意 ELF（Firecracker/process:true, Wasm:false）
     pub kernel_isolation: bool,   // 是否独立 Guest 内核（仅 Firecracker:true）
     pub memory_snapshot: bool,    // 内存级快照恢复（Firecracker:true；process 需 CRIU）
     pub gpu: bool,
-    pub cold_start_us: u64,       // 官方公开量级，非自测，见下
+    pub cold_start_us: u64,       // 官方/公开量级，非自测，见下
 }
 ```
 
-三个后端的实现思路（进程级给出实现骨架，Firecracker/Wasm 给契约要点）：
+真实文件：`labs/ch19-mini-sandbox/src/driver/mod.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/driver/mod.rs)）。三个后端的实现思路：
 
-**进程级后端（完整实现，即 19.2 的引擎）**：`create` 组装 rootfs+cgroup，`start` 走 `clone3`+`child_entry`，`pause`/`resume` 写 `cgroup.freeze` 的 `1`/`0`，`snapshot`/`restore` 在装了 CRIU 时调 `criu dump`/`criu restore`（否则返回 `Unsupported`），`destroy` 走 `kill_tree`+删 cgroup。`capabilities()` 报告 `{arbitrary_binary: true, kernel_isolation: false, memory_snapshot: false（无 CRIU 时）}`，`cold_start_us` 取全书附录 A 给出的 OS 进程原语 `< 10 ms` 量级（引用值，非本章自测）。
+**进程级后端（完整实现，即 19.2 的引擎）**：真实实现在 `labs/ch19-mini-sandbox/src/driver/process.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/driver/process.rs)）。`create` 校验策略并创建 cgroup 叶子组（写 `memory.max`/`cpu.max`/`pids.max`），`start` 按策略 `runtime.command` 走 `clone3`+`child_entry` 并自动启动 seccomp supervisor，`exec` 用显式命令 spawn 一个受同样策略约束的沙箱进程并等待退出（子进程继承父进程 stdio，故 `ExecOut.stdout/stderr` 为空），`pause`/`resume` 写 `cgroup.freeze` 的 `1`/`0`，`snapshot`/`restore` 需要 `PATH` 中有 `criu`（否则返回明确错误）并调用 `criu dump`/`criu restore`，`destroy` 走 `kill_tree`+删 cgroup。`capabilities()` 报告 `{arbitrary_binary: true, kernel_isolation: false, memory_snapshot: false, gpu: false, cold_start_us: 10_000}`，其中 10ms 取全书附录 A 给出的 OS 进程原语 `< 10 ms` 量级（引用值，非本章自测）；非 Linux 上这些生命周期调用返回 `UnsupportedPlatform`。
 
-**Firecracker 后端**：分工是 **jailer 管进程级加固、Firecracker API 管设备与生命周期**（见第 9 章）。jailer 用 chroot、cgroup、dropped caps、seccomp 把 Firecracker 进程本身包起来；`minisb` 通过 Unix socket 上的 HTTP API 驱动 VM，调用表如下：
+**Firecracker 后端**：真实实现在 `labs/ch19-mini-sandbox/src/driver/firecracker.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/driver/firecracker.rs)），需要 `firecracker` 在 `PATH`、`/dev/kvm` 可访问、`MINISB_FC_KERNEL` 指向内核镜像，以及策略 `image.rootfs` 是磁盘镜像文件——缺任何一项都在 `create` 时返回明确错误，绝不静默降级。生产部署里分工是 **jailer 管进程级加固、Firecracker API 管设备与生命周期**（见第 9 章）：jailer 用 chroot、cgroup、dropped caps、seccomp 把 Firecracker 进程本身包起来；本实验工程为保持可读性直接以 `firecracker --api-sock <sock> --config-file <cfg.json>` 拉起进程（未包 jailer），再通过 Unix socket 上的 HTTP/1.1 API 驱动 VM。调用映射表如下（“jailer 分工”列是生产加固时应由 jailer 承担的职责）：
 
-| `SandboxDriver` 方法 | Firecracker API 调用 | jailer 分工 |
+| `SandboxDriver` 方法 | 本工程实际调用 | 生产 jailer 分工 |
 | --- | --- | --- |
-| `create` | `PUT /machine-config`、`PUT /boot-source`、`PUT /drives/{id}`、`PUT /network-interfaces/{id}` | 建 chroot 目录、把 rootfs/devices 拷入、`mknod` API socket |
+| `create` | 生成 config.json（`boot-source`/`drives`/`machine-config`），spawn `firecracker --api-sock ... --config-file ...` | 建 chroot、拷入 rootfs/devices、`mknod` API socket |
 | `start` | `PUT /actions {"action_type":"InstanceStart"}` | 以无 root、`CLONE_INTO_CGROUP` 拉起 firecracker |
 | `pause` | `PATCH /vm {"state":"Paused"}` | —（进程冻结由 API 落 Guest） |
 | `resume` | `PATCH /vm {"state":"Resumed"}` | — |
-| `snapshot` | `PATCH /vm {"state":"Paused"}` → `PUT /snapshot/create`（`mem_file_path`+`snap_file_path`） | 快照文件落在 jailer chroot 内、属主受控 |
-| `restore` | `PUT /snapshot/load`（`mem_file_path`+`snap_file_path`，`resume_vm:false`→ 载入后仍是 Created，等 `start`） | 快照文件已在 chroot 内，属主受控 |
-| `exec` | vsock（`vsock.uds`）上的 agent 转发 | 与宿主机 vsock 打通 |
-| `destroy` | 关闭 API socket，SIGTERM firecracker | 删 chroot/cgroup |
+| `snapshot` | `PATCH /vm {"state":"Paused"}` → `PUT /snapshot/create`（`snapshot_type: Full`，写 `snap.file`/`mem.file` 并收紧为 `0600`） | 快照文件落在 jailer chroot 内、属主受控 |
+| `restore` | 另起 `firecracker --api-sock` → `PUT /snapshot/load`（`resume_vm: false` → 仍为 Created，等 `start`） | 快照文件已在 chroot 内，属主受控 |
+| `exec` | 返回明确错误：未配置 vsock agent；需要 Guest 内 agent 时再实现 vsock 转发 | 与宿主机 vsock 打通 |
+| `destroy` | `SIGTERM` firecracker 进程，删除工作目录 | 删 chroot/cgroup |
 
-冷启动/内存开销直接引用 Firecracker 官方公开量级（**非自测**）：官方报告启动 `< 125 ms`、每实例内存开销 `< 5 MiB`、单机数千实例（每宿主机每秒创建 150 个）；`snapshot/restore` 恢复通常 `< 100 ms`。这些数字是 `BackendCaps::cold_start_us` 的取值来源，也是隔离光谱上"强隔离 + 快冷启动"甜点位的依据。
+冷启动/内存开销直接引用 Firecracker 官方公开量级（**非自测**）：官方报告启动 `< 125 ms`、每实例内存开销 `< 5 MiB`、单机数千实例（每宿主机每秒创建 150 个）；`snapshot/restore` 恢复通常 `< 100 ms`。这些数字是 `BackendCaps::cold_start_us = 125_000` 的取值来源，也是隔离光谱上"强隔离 + 快冷启动"甜点位的依据。
 
-**Wasmtime 后端**：策略被翻译成 Wasm 能力而非内核能力。`arbitrary_binary=false`——只能跑编译到 Wasm 的目标。`create` 构造 `Config::new().consume_fuel(true).epoch_interruption(true)`，`Store` 用 `add_fuel` 把 `limits.cpu` 映射为燃料、用一个每 10ms 打点的 `epoch` 线程兜死循环；文件系统能力经 WASI p1 的 `WasiCtxBuilder::add_preopened_dir(dir, guest_path)?` 交付（wasmtime ≥ 22 的签名；更早版本是 `preopened_dir(dir, guest_path, DirPerms::all(), FilePerms::all())?`，两者都返回 `Result`，装不上目录就直接让 `create` 失败，不退化成"少一层限制照样跑"）——**只有策略里点名的目录进得了 Guest**（见第 13 章"WASI 预打开目录 = 能力导入"），这恰是占位符/最小授权范式在语言运行时的同构。`network.egress` 在无 `wasi-sockets` 时天然为"无网络"，`snapshot`/`restore` 返回 `Unsupported`。
+**Wasmtime 后端**：真实实现在 `labs/ch19-mini-sandbox/src/driver/wasmtime.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/driver/wasmtime.rs)），策略被翻译成 Wasm 能力而非内核能力。`arbitrary_binary=false`——只能跑编译到 Wasm 的目标。`create` 要求 `wasmtime` 在 `PATH` 且策略 `runtime.command[0]` 指向存在的 `.wasm` 模块（缺 binary 或模块直接失败，不退化成"少一层限制照样跑"）；启动通过 CLI `wasmtime run --dir host::guest ... <module>` 把策略 `mounts` 逐条翻译成 WASI 预打开目录（`--dir`）——**只有策略里点名的目录进得了 Guest**（见第 13 章"WASI 预打开目录 = 能力导入"），这恰是占位符/最小授权范式在语言运行时的同构。`network.egress` 在无 `wasi-sockets` 时天然为"无网络"；`exec` 用 `timeoutSeconds` 限时并捕获 stdout/stderr，`pause`/`resume` 与 `snapshot`/`restore` 返回明确错误（`capabilities()` 报 `memory_snapshot: false`、`cold_start_us = 1_000` 引用量级）。Wasmtime CLI 本身跨平台，因此在装了 `wasmtime` 的 macOS 上该后端也可运行。
 
-**策略 → 后端能力匹配校验**：把 19.1 校验器的"否决权"延伸到后端。调度器读取 `policy.backend`，若为 `auto` 则按能力集挑选；任何"策略要求了后端兑现不了的能力"必须显式失败，而非静默降级成更弱的隔离：
+**策略 → 后端能力匹配校验**：把 19.1 校验器的"否决权"延伸到后端。调度器读取 `runtime.backend`，若为 `auto` 则按能力集挑选；任何"策略要求了后端兑现不了的能力"必须显式失败，而非静默降级成更弱的隔离。真实实现在 `labs/ch19-mini-sandbox/src/driver/schedule.rs`（[GitHub 源码](https://github.com/noexcs/sandbox/blob/main/labs/ch19-mini-sandbox/src/driver/schedule.rs)）：
 
 ```rust
-// src/driver/schedule.rs —— 匹配校验：宁可失败，不可悄悄降级
-pub fn choose(policy: &Policy, drivers: &[Box<dyn SandboxDriver>]) -> Result<Box<dyn SandboxDriver>> {
-    let need = policy.required_caps();   // 例如 snapshot=true → 需要 memory_snapshot
-    for d in drivers {                   // 顺序：process → firecracker → wasmtime（按能力匹配，非隔离递增：wasmtime 强在可证内存隔离，弱在 POSIX 兼容性）
-        let caps = d.capabilities();
-        if let Some(miss) = need.missing_in(&caps) {
-            // 关键：不"退而求其次"跑在能力不足的后端上，避免"看似加固实为降级"。
-            continue;
+// src/driver/schedule.rs —— 匹配校验：宁可失败，不可悄悄降级（与源文件一致）
+pub fn choose<'a>(policy: &Policy, drivers: &'a [Box<dyn SandboxDriver>]) -> anyhow::Result<&'a dyn SandboxDriver> {
+    let need = policy.required_caps();
+    let explicit: Option<Backend> = match policy.spec.runtime.backend {
+        Backend::Auto => None,
+        ref other => Some(other.clone()),
+    };
+    let needs_native = policy.requires_native_binary();
+    for d in drivers {
+        if let Some(requested) = &explicit {
+            if &d.kind() != requested { continue; }   // 显式 backend 固定：不换后端
         }
+        let caps = d.capabilities();
+        if !need.missing_in(&caps).is_empty() { continue; }
         // Wasm 后端跑不了任意 ELF；若目标是原生二进制则直接排除。
-        if !caps.arbitrary_binary && policy.target.is_native_binary() { continue; }
-        return Ok(d);
+        if needs_native && !caps.arbitrary_binary { continue; }
+        return Ok(d.as_ref());
     }
-    // 输出策略实际要求的能力集本身：拿"必要条件"去和"全部能力"求差没有意义，
-    // 只会报出一串与失败无关的缺失项。
     Err(anyhow::anyhow!(
-        "no backend satisfies policy (required: {:?}); \
-         refusing to silently downgrade isolation", need))
+        "no backend satisfies policy (required: {:?}, backend: {}); refusing to silently downgrade isolation",
+        need, policy.spec.runtime.backend.as_str()))
 }
 ```
+
+`need` 来自 `Policy::required_caps()`：`auto`/`process` 要求 `arbitrary_binary`，显式 `firecracker` 额外要求 `kernel_isolation`，显式 `wasmtime` 不要求任意 ELF（`requires_native_binary()` 为 false）。`schedule::choose` 的输出只含“要求的能力”而非“与能力的差集”，报错信息因此直接可行动。测试 `backend_selection_refuses_silent_downgrade` 覆盖了“只有 wasmtime 驱动却要求 native”和“显式 firecracker 但无 firecracker 驱动”两条拒绝路径。
 
 生命周期在三类后端间共享同一状态机，差异只在箭头落到哪次 API：
 
