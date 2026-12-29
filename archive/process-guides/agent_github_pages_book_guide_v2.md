@@ -115,7 +115,7 @@ sandbox-systems-book/
 │   ├── index.md                    # 书本极简封面首页
 │   ├── preface.md                  # 前言与阅读指南
 │   ├── chapters/                   # 清洗后的正文各章（01-*.md ~ 21-*.md）
-│   └── appendix/                   # 清洗后的附录（appendix-a.md ~ appendix-e.md）
+│   └── appendix/                   # 清洗后的附录（appendix-a.md ~ appendix-d.md）
 ├── scripts/
 │   ├── build_content.py            # 核心流水线：编译 D2 双主题 SVG + 清洗 Markdown 书稿
 │   └── visual_qa.mjs               # Playwright 桌面/移动端 + 亮/暗模式自动截图验收脚本
@@ -316,7 +316,6 @@ export default defineConfig({
           { text: '附录 B Linux 沙箱核心系统调用速查', link: '/appendix/appendix-b' },
           { text: '附录 C AI Agent 沙箱安全检查清单', link: '/appendix/appendix-c' },
           { text: '附录 D 经典论文与开源项目路线图', link: '/appendix/appendix-d' },
-          { text: '附录 E 本书协作与校验规范', link: '/appendix/appendix-e' },
         ],
       },
     ],

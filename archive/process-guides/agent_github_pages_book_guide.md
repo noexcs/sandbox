@@ -49,7 +49,7 @@ sandbox-systems-book/
 │   ├── index.md                    # 书本极简封面首页
 │   ├── preface.md                  # 前言与阅读指南
 │   ├── chapters/                   # 正文各章（01-*.md ~ 21-*.md）
-│   └── appendix/                   # 附录（appendix-a.md ~ appendix-e.md）
+│   └── appendix/                   # 附录（appendix-a.md ~ appendix-d.md）
 ├── scripts/
 │   └── migrate_chapters.py         # 书稿清洗与迁移脚本（兼容之前为 PDF 写的 Markdown）
 ├── package.json
@@ -254,7 +254,6 @@ export default withMermaid(
             { text: '附录 B Linux 沙箱核心系统调用速查', link: '/appendix/appendix-b' },
             { text: '附录 C AI Agent 沙箱安全检查清单', link: '/appendix/appendix-c' },
             { text: '附录 D 经典论文与开源项目路线图', link: '/appendix/appendix-d' },
-            { text: '附录 E 本书协作与校验规范', link: '/appendix/appendix-e' },
           ],
         },
       ],
@@ -679,4 +678,4 @@ npm run docs:preview
 | 5 | **数学公式渲染** | 行内 `$...$` 与行间 `$$...$$` 均渲染为矢量数学排版，无原始 LaTeX 源码残留 |
 | 6 | **离线中文搜索** | 点击顶部搜索框输入“Firecracker”“Landlock”“困惑的代理人”，能精准命中对应小节 |
 | 7 | **表格与代码块** | 宽对比表与长代码块在桌面端和手机端（390px 宽度）均支持平滑横向滚动，不撑破整页布局 |
-| 8 | **章节顺序完整** | 左侧边栏完整涵盖序言、8 篇 21 章与 5 个附录，文末“上一章 / 下一章”连续贯通 |
+| 8 | **章节顺序完整** | 左侧边栏完整涵盖序言、8 篇 21 章与 4 个附录，文末“上一章 / 下一章”连续贯通 |

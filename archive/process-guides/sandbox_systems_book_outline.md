@@ -461,11 +461,3 @@
   - Alexandru Agache et al. (2020), *Firecracker: Lightweight Virtualization for Serverless Applications*（NSDI 2020）
 - **核心规范与开源项目**：OCI Runtime Spec、Linux Kernel Landlock / seccomp 文档、WASI & WebAssembly Component Model、Firecracker、Cloud Hypervisor、gVisor、Kata Containers、`kubernetes-sigs/agent-sandbox`、Bubblewrap。
 
-### 附录 E：AI Agent 逐章补写工作流与质量验收指南
-
-为了让 Agent 稳定产出一本达到出版级水准的经典技术书籍，建议采用“大纲驱动 + 分章上下文注入 + 独立审校”的流水线：
-
-1. **前置上下文锁定**：每次让写作 Agent 撰写某一章时，向其提供本大纲的“全书总览与写作元规范”、当前章节大纲、以及上一章的“本章小结”（确保前后文概念衔接而不重复）。
-2. **分节生成策略**：单章建议按小节（如每 2 个小节为一次生成单元）逐步撰写，避免单次长输出导致后半章细节缩水或实验代码被敷衍省略。
-3. **代码与实验独立验证**：将每章生成的 Lab 代码直接交给具备执行环境的 Coding Agent 在真实 Linux/Docker/VM 环境中编译运行，确保命令与输出 100% 可复现。
-4. **红队/审校 Agent 交叉评审**：每完成一篇（Part），启动一个独立的“技术审校 Agent”核查以下四项：是否存在编造的内核参数/CVE/基准数据、术语是否与前文冲突、是否漏掉关键边界条件与失效模式、章节深度是否保持一致。

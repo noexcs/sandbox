@@ -27,7 +27,7 @@ Reading prerequisites: you can write C or have used any systems language, and yo
 
 ## Structure of the Book
 
-The book spans eight parts and twenty-one chapters, plus five appendices. Parts one and two build the case (the nature of sandboxes and threat models; Linux primitives and access control); parts three and four are the two steps up the "isolation strength" ladder (the truth about containers, user-space kernels, hardware virtualization and MicroVMs, confidential computing); part five turns to language runtimes (SFI and the browser, V8 isolates, WebAssembly); part six takes the subsystems apart (storage, networking, scheduling); part seven returns to AI agents (the selection framework, observability, implementing a Mini-Sandbox from scratch); and part eight closes with offense-defense retrospectives and forward-looking views.
+The book spans eight parts and twenty-one chapters, plus four appendices. Parts one and two build the case (the nature of sandboxes and threat models; Linux primitives and access control); parts three and four are the two steps up the "isolation strength" ladder (the truth about containers, user-space kernels, hardware virtualization and MicroVMs, confidential computing); part five turns to language runtimes (SFI and the browser, V8 isolates, WebAssembly); part six takes the subsystems apart (storage, networking, scheduling); part seven returns to AI agents (the selection framework, observability, implementing a Mini-Sandbox from scratch); and part eight closes with offense-defense retrospectives and forward-looking views.
 
 - To **solve the problem at hand fastest**: read the chapter-17 selection framework plus the Appendix C checklist, then jump back to the relevant chapters based on your choice.
 - To **build a solid foundation systematically**: read from chapter 1 in order, and run every experiment by hand.
@@ -44,6 +44,8 @@ The book spans eight parts and twenty-one chapters, plus five appendices. Parts 
 ## How This Book Was Written
 
 This book was produced by one lead orchestrator agent collaborating with more than twenty "chapter author" sub-agents: each writer received only the writing specification, the glossary, and its own chapter outline, writing in parallel environments invisible to one another; after each chapter was submitted it went through fact self-checks, cross-review, and experiment re-verification, and experiments that could not be reproduced on the local machine were honestly marked rather than passed off as passing. This production process is itself a field application of part seven's methodology — minimal context, explicit boundaries, centralized review outside the sandbox. You may notice in some paragraphs the neatness and density left over from machine writing, but every CVE number, every kernel-parameter line, and every call direction in every diagram has been repeatedly interrogated against the baseline of "traceable to a source." If you find anything that conflicts with conditions in the field, defer to the field, and treat an erratum report as the finest tribute you could pay this book.
+
+Model credits for this book's production: Gemini Neon (outline design and final review), DeepSeek-V4.1-Flash-1214 (content writing), and Qwen3.8-Flash-Next (research, verification, and related work).
 
 ## Acknowledgments and Feedback
 

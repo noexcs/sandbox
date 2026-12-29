@@ -30,7 +30,7 @@ sandbox-book/
 │   ├── 01-essence-of-sandboxing.md
 │   ├── ...
 │   ├── 21-future-of-sandboxing.md
-│   └── appendix-a.md ... appendix-e.md
+│   └── appendix-a.md ... appendix-d.md
 ├── templates/
 │   ├── book-template.typ           # 出版级 Typst 书籍排版模板
 │   ├── mermaid-config.json         # Mermaid 统一出版级配色与字体配置
@@ -187,7 +187,6 @@ appendices:
   - "chapters/appendix-b.md"
   - "chapters/appendix-c.md"
   - "chapters/appendix-d.md"
-  - "chapters/appendix-e.md"
 ```
 
 ### 5.2 Mermaid 出版级配色与无头配置

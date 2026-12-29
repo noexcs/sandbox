@@ -2,7 +2,7 @@
 
 > 一部面向系统工程师、云原生与安全架构师、AI Agent 平台开发者的沙箱技术专著：
 > 从 Linux 内核原语讲到 MicroVM 与机密计算，从 1975 年的最小权限原则讲到自主智能体的执行环境治理。
-> 全书 21 章 + 5 附录，约 20 万中文字符，每章含可复现实验、真实 CVE 复盘与选型结论。
+> 全书 21 章 + 4 附录，约 20 万中文字符，每章含可复现实验、真实 CVE 复盘与选型结论。
 
 ## 三条主线
 
@@ -54,7 +54,6 @@
 - [附录 B Linux 沙箱开发核心系统调用与内核接口速查](chapters/appendix-b-syscall-reference.md)
 - [附录 C 生产环境 AI Agent 沙箱安全检查清单](chapters/appendix-c-production-checklist.md)
 - [附录 D 经典论文、规范与开源项目阅读路线图](chapters/appendix-d-reading-roadmap.md)
-- [后记：制作与审校手记](chapters/appendix-e-writing-workflow.md)
 
 ## 阅读路线
 
@@ -69,7 +68,7 @@
 
 ```
 ├── book.yaml               # 出版装配清单（篇/章顺序）
-├── chapters/               # 全书 Markdown 源稿（前言 + 21 章 + 附录 A–E）
+├── chapters/               # 全书 Markdown 源稿（前言 + 21 章 + 附录 A–D）
 ├── docs/                   # 写作契约：WRITING_GUIDE / GLOSSARY / BOOK_OVERVIEW
 ├── templates/              # Typst 模板 + Mermaid/Puppeteer 配置
 ├── scripts/                # build_book.py / verify_pdf.py / check_mermaid.py
@@ -91,4 +90,4 @@ python3 scripts/verify_pdf.py          # 字体嵌入/开本/残留源符/抽样
 
 ## 写作方式说明
 
-本书采用「大纲驱动 + 契约锁定 + 分章并行 + 独立审校」的 Agent 协作流水线生产，方法细节与诚实性约定见[后记：制作与审校手记](chapters/appendix-e-writing-workflow.md)与[前言](chapters/00-preface.md)。
+本书采用「大纲驱动 + 契约锁定 + 分章并行 + 独立审校」的 Agent 协作流水线生产，方法细节与诚实性约定见[前言](chapters/00-preface.md)。
