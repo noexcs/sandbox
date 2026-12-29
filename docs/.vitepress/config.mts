@@ -195,6 +195,25 @@ export default defineConfig({
     },
   },
 
+  // VitePress 本地搜索插件只从顶层 themeConfig.search 读取 provider：
+  // 若只放在 locales.*.themeConfig，__VP_LOCAL_SEARCH__ 为 false，按钮不渲染且索引为空。
+  // 这里作为默认（中文）配置；英文 locale 在 locales.en.themeConfig.search 覆盖文案。
+  themeConfig: {
+    search: {
+      provider: 'local',
+      options: {
+        translations: {
+          button: { buttonText: '搜索全书内容', buttonAriaLabel: '搜索全书内容' },
+          modal: {
+            noResultsText: '未找到相关章节或术语',
+            resetButtonTitle: '清除查询',
+            footer: { selectText: '跳转', navigateText: '切换', closeText: '关闭' },
+          },
+        },
+      },
+    },
+  },
+
   locales: {
     root: {
       label: '简体中文',
@@ -206,19 +225,6 @@ export default defineConfig({
           { text: '全书目录', link: '/chapters/ch01-nature-of-sandbox' },
           { text: '附录速查', link: '/appendix/appendix-a-comparison' },
         ],
-        search: {
-          provider: 'local',
-          options: {
-            translations: {
-              button: { buttonText: '搜索全书内容', buttonAriaLabel: '搜索全书内容' },
-              modal: {
-                noResultsText: '未找到相关章节或术语',
-                resetButtonTitle: '清除查询',
-                footer: { selectText: '跳转', navigateText: '切换', closeText: '关闭' },
-              },
-            },
-          },
-        },
         outline: { level: [2, 3], label: '本页目录' },
         docFooter: { prev: '上一章', next: '下一章' },
         lastUpdated: { text: '最后更新' },
