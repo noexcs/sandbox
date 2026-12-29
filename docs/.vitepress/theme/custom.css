@@ -30,7 +30,6 @@
   --vp-code-tab-bg: #efefe9;
   --vp-code-copy-code-bg: #ffffff;
 
-  /* 适度收窄布局，提升阅读专注度 */
   --vp-layout-max-width: 1380px;
 }
 
@@ -241,6 +240,18 @@ html.dark .vp-doc figure.diagram-card img.light-only {
   white-space: normal;
   line-height: 1.4;
   padding: 3px 0;
+}
+
+/* 视口 ≥1536 时加宽右栏目录（类名 aside-aside），让二三级标题尽量单行；
+   1440 视口在固定侧栏布局下无余量，保持 224 否则溢屏 */
+@media (min-width: 1400px) {
+  .VPDoc .aside.aside-aside {
+    width: 340px;
+  }
+  .VPDoc .aside-container {
+    width: 340px;
+    left: calc(50% + (var(--vp-layout-max-width) - 64px) / 2 - 340px);
+  }
 }
 
 .medium-zoom-overlay {

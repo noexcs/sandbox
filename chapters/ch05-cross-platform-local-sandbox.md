@@ -582,7 +582,7 @@ export HOME=/tmp/sbxtest/home; cd /tmp/sbxtest/proj
 | 4 | `echo hi > built.txt` | 成功 | 成功 |
 | 5 | `cc -c src/main.c -o main.o` | 成功 | 成功 |
 | 6 | `echo hi > /dev/null` | 成功 | 成功 |
-| 7 | `echo x | tee /etc/hosts` | `Read-only file system` | （需 `-w`）`Operation not permitted` |
+| 7 | `echo x \| tee /etc/hosts` | `Read-only file system` | （需 `-w`）`Operation not permitted` |
 | 8 | `-n` 后 `curl -m 3 http://example.com` | 失败（无网络命名空间路由） | `rc=6`（DNS 即被拒） |
 | 9 | `-p 8080` 后 `curl http://127.0.0.1:8080/`（需先 `nc -l 127.0.0.1 8080`） | 需自建代理，详见第 15 章 | `rc=0` |
 

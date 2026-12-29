@@ -269,7 +269,7 @@ unotify 最危险的诱惑是第 3 步的「看参数再放行」：通知里 `a
 
 ### 4.2.3 `pidfd_getfd(2)`：无 ptrace 的描述符注入范式
 
-代办打开还剩最后一公里：监控进程 `openat` 得到的 fd 数字只在**它自己**的 fd 表里有效，如何交给沙箱进程？Linux 5.6 的 `pidfd_getfd(2)` 给出了内核背书的答案。它与 `pidfd_open(2)`（5.3）构成一对：后者把进程抽象成「一个不可伪造、不会编号复用的 fd」（第 3 章讨论 pidfd 语义），后者（5.6）允许调用方在通过 `ptrace_may_access(PTRACE_MODE_ATTACH_REALCREDS)` 权限检查后，把目标进程 fd 表里某个 fd **复制进自己**的 fd 表：
+代办打开还剩最后一公里：监控进程 `openat` 得到的 fd 数字只在**它自己**的 fd 表里有效，如何交给沙箱进程？Linux 5.6 的 `pidfd_getfd(2)` 给出了内核背书的答案。它与 `pidfd_open(2)`（5.3）构成一对：前者把进程抽象成「一个不可伪造、不会编号复用的 fd」（第 3 章讨论 pidfd 语义），后者（5.6）允许调用方在通过 `ptrace_may_access(PTRACE_MODE_ATTACH_REALCREDS)` 权限检查后，把目标进程 fd 表里某个 fd **复制进自己**的 fd 表：
 
 ```c
 int pf = pidfd_open(target_pid, 0);            /* 监控进程侧 */

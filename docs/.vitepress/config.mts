@@ -45,8 +45,8 @@ const zhSidebar = [
     text: '第二篇：操作系统级沙箱原语',
     collapsed: false,
     items: [
-      { text: '第 3 章 Namespaces、Cgroups 与 Capabilities', link: '/chapters/ch03-namespaces-cgroups-capabilities' },
-      { text: '第 4 章 seccomp、Landlock 与 LSM', link: '/chapters/ch04-seccomp-landlock-lsm' },
+      { text: '第 3 章 Namespaces 与 Cgroups', link: '/chapters/ch03-namespaces-cgroups-capabilities' },
+      { text: '第 4 章 seccomp 与 Landlock', link: '/chapters/ch04-seccomp-landlock-lsm' },
       { text: '第 5 章 跨平台本地进程沙箱', link: '/chapters/ch05-cross-platform-local-sandbox' },
     ],
   },
@@ -54,8 +54,8 @@ const zhSidebar = [
     text: '第三篇：容器与用户态内核沙箱',
     collapsed: false,
     items: [
-      { text: '第 6 章 OCI 容器的隔离真相与加固', link: '/chapters/ch06-oci-container-hardening' },
-      { text: '第 7 章 用户态内核 gVisor 深度剖析', link: '/chapters/ch07-gvisor-userspace-kernel' },
+      { text: '第 6 章 OCI 容器加固', link: '/chapters/ch06-oci-container-hardening' },
+      { text: '第 7 章 gVisor 用户态内核', link: '/chapters/ch07-gvisor-userspace-kernel' },
     ],
   },
   {
@@ -63,8 +63,8 @@ const zhSidebar = [
     collapsed: false,
     items: [
       { text: '第 8 章 硬件虚拟化与精简 VMM', link: '/chapters/ch08-hardware-virtualization-kvm' },
-      { text: '第 9 章 Firecracker、Cloud Hypervisor 与 Kata', link: '/chapters/ch09-microvm-firecracker-kata' },
-      { text: '第 10 章 机密计算与硬件级可信沙箱', link: '/chapters/ch10-tee-confidential-computing' },
+      { text: '第 9 章 Firecracker 与 Kata', link: '/chapters/ch09-microvm-firecracker-kata' },
+      { text: '第 10 章 机密计算 TEE', link: '/chapters/ch10-tee-confidential-computing' },
     ],
   },
   {
@@ -72,8 +72,8 @@ const zhSidebar = [
     collapsed: false,
     items: [
       { text: '第 11 章 SFI 与浏览器多进程沙箱', link: '/chapters/ch11-sfi-chromium-sandbox' },
-      { text: '第 12 章 V8 Isolates 与边缘函数沙箱', link: '/chapters/ch12-v8-isolates-edge-sandbox' },
-      { text: '第 13 章 WebAssembly、WASI 与组件模型', link: '/chapters/ch13-wasm-wasi-component-model' },
+      { text: '第 12 章 V8 Isolates', link: '/chapters/ch12-v8-isolates-edge-sandbox' },
+      { text: '第 13 章 Wasm 与 WASI', link: '/chapters/ch13-wasm-wasi-component-model' },
     ],
   },
   {
@@ -81,25 +81,25 @@ const zhSidebar = [
     collapsed: false,
     items: [
       { text: '第 14 章 文件系统、快照与持久化', link: '/chapters/ch14-filesystem-snapshots' },
-      { text: '第 15 章 网络隔离、出站控制与零信任代理', link: '/chapters/ch15-network-egress-zero-trust' },
-      { text: '第 16 章 性能、调度与 K8s 多租户编排', link: '/chapters/ch16-density-scheduling-k8s' },
+      { text: '第 15 章 出站控制与零信任', link: '/chapters/ch15-network-egress-zero-trust' },
+      { text: '第 16 章 密度调度与 K8s', link: '/chapters/ch16-density-scheduling-k8s' },
     ],
   },
   {
     text: '第七篇：AI Agent 沙箱架构与实战',
     collapsed: false,
     items: [
-      { text: '第 17 章 AI Agent 沙箱全景与选型框架', link: '/chapters/ch17-agent-sandbox-architecture' },
-      { text: '第 18 章 可观测性、审计取证与行为证明', link: '/chapters/ch18-observability-audit-proof' },
-      { text: '第 19 章 从零手写生产级 Mini-Sandbox', link: '/chapters/ch19-mini-sandbox' },
+      { text: '第 17 章 Agent 沙箱选型', link: '/chapters/ch17-agent-sandbox-architecture' },
+      { text: '第 18 章 审计取证与证明', link: '/chapters/ch18-observability-audit-proof' },
+      { text: '第 19 章 手写 Mini-Sandbox', link: '/chapters/ch19-mini-sandbox' },
     ],
   },
   {
     text: '第八篇：攻防对抗与未来演进',
     collapsed: false,
     items: [
-      { text: '第 20 章 沙箱攻防与经典逃逸案例复盘', link: '/chapters/ch20-offense-defense-escapes' },
-      { text: '第 21 章 硬件演进、形式化验证与未来', link: '/chapters/ch21-future-directions' },
+      { text: '第 20 章 攻防与逃逸复盘', link: '/chapters/ch20-offense-defense-escapes' },
+      { text: '第 21 章 形式化与未来', link: '/chapters/ch21-future-directions' },
     ],
   },
   {
@@ -107,9 +107,9 @@ const zhSidebar = [
     collapsed: true,
     items: [
       { text: '附录 A 主流沙箱技术全景对比表', link: '/appendix/appendix-a-comparison' },
-      { text: '附录 B Linux 沙箱核心系统调用速查', link: '/appendix/appendix-b-syscall-reference' },
-      { text: '附录 C AI Agent 沙箱安全检查清单', link: '/appendix/appendix-c-production-checklist' },
-      { text: '附录 D 经典论文与开源项目路线图', link: '/appendix/appendix-d-reading-roadmap' },
+      { text: '附录 B 系统调用速查', link: '/appendix/appendix-b-syscall-reference' },
+      { text: '附录 C 安全检查清单', link: '/appendix/appendix-c-production-checklist' },
+      { text: '附录 D 论文与项目路线', link: '/appendix/appendix-d-reading-roadmap' },
       { text: '附录 E 本书协作与校验规范', link: '/appendix/appendix-e-writing-workflow' },
     ],
   },
@@ -134,20 +134,20 @@ const enSidebar = JSON.parse(
     ][gi]
     const enItems = [
       ['Preface & Reader\u2019s Guide'],
-      ['Ch 1 The Nature of Sandboxing', 'Ch 2 Threat Models & Attack-Surface Modeling'],
-      ['Ch 3 Namespaces, Cgroups & Capabilities', 'Ch 4 seccomp, Landlock & LSM', 'Ch 5 Cross-Platform Local Process Sandboxes'],
-      ['Ch 6 OCI Containers: Isolation Truth & Hardening', 'Ch 7 gVisor: The User-Space Kernel, Deep Dive'],
-      ['Ch 8 Hardware Virtualization & Minimal VMMs', 'Ch 9 Firecracker, Cloud Hypervisor & Kata', 'Ch 10 Confidential Computing & Hardware-Rooted Trust'],
-      ['Ch 11 SFI & Chromium\u2019s Multi-Process Sandbox', 'Ch 12 V8 Isolates & Edge Function Sandboxes', 'Ch 13 WebAssembly, WASI & the Component Model'],
-      ['Ch 14 Filesystems, Snapshots & Persistence', 'Ch 15 Network Isolation, Egress Control & Zero-Trust Proxies', 'Ch 16 Density, Scheduling & Multi-Tenant Kubernetes'],
-      ['Ch 17 The AI Agent Sandbox Landscape & Selection', 'Ch 18 Observability, Audit Forensics & Behavioral Proofs', 'Ch 19 Building a Production Mini-Sandbox from Scratch'],
-      ['Ch 20 Sandbox Offense/Defense & Classic Escape Retrospectives', 'Ch 21 Hardware Evolution, Formal Verification & the Future'],
+      ['Ch 1 The Nature of Sandboxing', 'Ch 2 Threat Modeling'],
+      ['Ch 3 Namespaces & Cgroups', 'Ch 4 seccomp & Landlock', 'Ch 5 Cross-Platform Sandboxes'],
+      ['Ch 6 OCI Container Hardening', 'Ch 7 gVisor Deep Dive'],
+      ['Ch 8 KVM & Minimal VMMs', 'Ch 9 Firecracker & Kata', 'Ch 10 Confidential Computing'],
+      ['Ch 11 Chromium\u2019s Sandbox', 'Ch 12 V8 Isolates', 'Ch 13 Wasm & WASI'],
+      ['Ch 14 Filesystems & Snapshots', 'Ch 15 Egress & Zero-Trust', 'Ch 16 Density & Kubernetes'],
+      ['Ch 17 Agent Sandbox Selection', 'Ch 18 Forensics & Proofs', 'Ch 19 Build a Mini-Sandbox'],
+      ['Ch 20 Attacks & Escapes', 'Ch 21 Formal Methods & Future'],
       [
-        'Appendix A Sandbox Technology Comparison Matrix',
-        'Appendix B Linux Sandbox Syscall Cheat Sheet',
-        'Appendix C AI Agent Sandbox Security Checklist',
-        'Appendix D Seminal Papers & Open-Source Roadmap',
-        'Appendix E Editorial & Verification Conventions',
+        'Appendix A Comparison Matrix',
+        'Appendix B Syscall Cheat Sheet',
+        'Appendix C Security Checklist',
+        'Appendix D Papers & Roadmap',
+        'Appendix E Editorial Conventions',
       ],
     ]
     return { ...group, text: enText, items: group.items.map((it: any, ii: number) => ({ ...it, text: enItems[gi][ii] })) }
