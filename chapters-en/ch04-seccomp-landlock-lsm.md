@@ -318,7 +318,7 @@ int abi = landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
 
 | ABI | Kernel | New capabilities |
 | --- | --- | --- |
-| v1 | 5.13 | filesystem access: the whole initial `LANDLOCK_ACCESS_FS_*` set, preceding `EXECUTE`, `READ_FILE`/`WRITE_FILE`/`READ_DIR`/`WRITE_DIR`/`MAKE_*`/`REMOVE_*`/`REFER`/`TRUNCATE` |
+| v1 | 5.13 | filesystem access: `EXECUTE`, `READ_FILE`/`WRITE_FILE`/`READ_DIR`, `MAKE_*`, `REMOVE_*` and the initial `LANDLOCK_ACCESS_FS_*` set (there is no standalone `WRITE_DIR` bit; creating/removing entries inside a directory is expressed by `MAKE_*`/`REMOVE_*`) |
 | v2 | 5.19 | cross-directory linking `LANDLOCK_ACCESS_FS_REFER` (the rename/link path-reinterpretation surface) |
 | v3 | 6.2 | file truncation `FS_TRUNCATE` split out from write access |
 | v4 | 6.7 | networking: TCP **listening** and **egress connections** `NET_BIND_TCP`/`NET_CONNECT_TCP` (rule type `LANDLOCK_RULE_NET_PORT`) |
@@ -379,7 +379,13 @@ int main(void)
     __u64 handled = LANDLOCK_ACCESS_FS_READ_FILE  |
                     LANDLOCK_ACCESS_FS_READ_DIR   |
                     LANDLOCK_ACCESS_FS_WRITE_FILE |
-                    LANDLOCK_ACCESS_FS_WRITE_DIR;
+                    LANDLOCK_ACCESS_FS_MAKE_REG   |
+                    LANDLOCK_ACCESS_FS_MAKE_DIR   |
+                    LANDLOCK_ACCESS_FS_MAKE_SYM   |
+                    LANDLOCK_ACCESS_FS_REMOVE_FILE |
+                    LANDLOCK_ACCESS_FS_REMOVE_DIR;
+    if (abi >= 2)                          /* REFER from ABI v2 (5.19): cross-directory rename/link */
+        handled |= LANDLOCK_ACCESS_FS_REFER;
     if (abi >= 3)                          /* TRUNCATE since ABI v3 (6.2) */
         handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
     /* network permissions for ABI >= 4 (NET_BIND/CONNECT) are not needed in this example; see the ABI table in 4.3.1 */
@@ -555,7 +561,13 @@ static void landlock_setup(void)
     printf("[landlock] kernel ABI v%ld: /usr /etc read-only, cwd read-write, ~/.ssh out of domain\n", abi);
 
     const __u64 ro = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_WRITE_DIR;
+    /* Landlock has no WRITE_DIR bit: creating/removing inside a directory is expressed by MAKE_*/REMOVE_* */
+    const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE
+                        | LANDLOCK_ACCESS_FS_MAKE_REG
+                        | LANDLOCK_ACCESS_FS_MAKE_DIR
+                        | LANDLOCK_ACCESS_FS_MAKE_SYM
+                        | LANDLOCK_ACCESS_FS_REMOVE_FILE
+                        | LANDLOCK_ACCESS_FS_REMOVE_DIR;
     struct landlock_ruleset_attr rs = { .handled_access_fs = rw };
     int ruleset = syscall(SYS_landlock_create_ruleset, &rs, sizeof rs, 0);
     if (ruleset < 0)

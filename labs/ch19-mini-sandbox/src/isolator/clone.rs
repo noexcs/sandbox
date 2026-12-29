@@ -239,13 +239,15 @@ mod imp {
         let child_sock = fds[1];
 
         let mut pidfd: i32 = -1;
-        let mut args = CloneArgs3::default();
-        args.flags = NS_FLAGS | (libc::CLONE_PIDFD as u64);
-        args.exit_signal = libc::SIGCHLD as u64;
-        args.pidfd = &mut pidfd as *mut i32 as u64;
-        // stack = 0: child runs on a COW copy of the parent's stack.
-        args.stack = 0;
-        args.stack_size = 0;
+        let args = CloneArgs3 {
+            flags: NS_FLAGS | (libc::CLONE_PIDFD as u64),
+            exit_signal: libc::SIGCHLD as u64,
+            pidfd: &mut pidfd as *mut i32 as u64,
+            // stack = 0: child runs on a COW copy of the parent's stack.
+            stack: 0,
+            stack_size: 0,
+            ..CloneArgs3::default()
+        };
 
         let raw_pid = unsafe {
             libc::syscall(

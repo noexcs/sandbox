@@ -5,6 +5,8 @@
 
 use crate::error::SandboxError;
 use crate::policy::Policy;
+#[cfg(target_os = "linux")]
+use std::path::Path;
 use std::path::PathBuf;
 
 /// Parent directory under the cgroup v2 hierarchy.
@@ -20,7 +22,7 @@ mod imp {
     use super::*;
     use crate::policy::validate::{parse_cpu_millis, parse_size};
 
-    fn write_cgroup_file(dir: &PathBuf, name: &str, value: &str) -> Result<(), SandboxError> {
+    fn write_cgroup_file(dir: &Path, name: &str, value: &str) -> Result<(), SandboxError> {
         std::fs::write(dir.join(name), value).map_err(SandboxError::Io)
     }
 
@@ -47,7 +49,7 @@ mod imp {
     }
 
     /// Move a pid into the leaf cgroup.
-    pub fn move_pid(dir: &PathBuf, pid: i32) -> Result<(), SandboxError> {
+    pub fn move_pid(dir: &Path, pid: i32) -> Result<(), SandboxError> {
         write_cgroup_file(dir, "cgroup.procs", &pid.to_string())
     }
 
@@ -59,12 +61,12 @@ mod imp {
     }
 
     /// Freeze (`true`) or thaw (`false`) every process in the cgroup.
-    pub fn freeze(dir: &PathBuf, frozen: bool) -> Result<(), SandboxError> {
+    pub fn freeze(dir: &Path, frozen: bool) -> Result<(), SandboxError> {
         write_cgroup_file(dir, "cgroup.freeze", if frozen { "1" } else { "0" })
     }
 
     /// Remove the (now empty) leaf cgroup directory.
-    pub fn remove_cgroup(dir: &PathBuf) -> Result<(), SandboxError> {
+    pub fn remove_cgroup(dir: &Path) -> Result<(), SandboxError> {
         match std::fs::remove_dir(dir) {
             Ok(()) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

@@ -318,7 +318,7 @@ int abi = landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
 
 | ABI | 内核 | 新增能力 |
 | --- | --- | --- |
-| v1 | 5.13 | 文件系统访问：`EXECUTE`、`READ_FILE`/`WRITE_FILE`/`READ_DIR`/`WRITE_DIR`/`MAKE_*`/`REMOVE_*`/`REFER`/`TRUNCATE` 前的一整套 `LANDLOCK_ACCESS_FS_*` |
+| v1 | 5.13 | 文件系统访问：`EXECUTE`、`READ_FILE`/`WRITE_FILE`/`READ_DIR`、`MAKE_*`、`REMOVE_*` 等一整套 `LANDLOCK_ACCESS_FS_*`（没有独立的 `WRITE_DIR` 位，目录内创建/删除分别由 `MAKE_*`/`REMOVE_*` 表达） |
 | v2 | 5.19 | 跨目录链接 `LANDLOCK_ACCESS_FS_REFER`（rename/link 的路径重解析面） |
 | v3 | 6.2 | 文件截断 `FS_TRUNCATE` 从写权限中独立出来 |
 | v4 | 6.7 | 网络：TCP **监听**与**出站连接** `NET_BIND_TCP`/`NET_CONNECT_TCP`（规则类型 `LANDLOCK_RULE_NET_PORT`） |
@@ -379,7 +379,13 @@ int main(void)
     __u64 handled = LANDLOCK_ACCESS_FS_READ_FILE  |
                     LANDLOCK_ACCESS_FS_READ_DIR   |
                     LANDLOCK_ACCESS_FS_WRITE_FILE |
-                    LANDLOCK_ACCESS_FS_WRITE_DIR;
+                    LANDLOCK_ACCESS_FS_MAKE_REG   |
+                    LANDLOCK_ACCESS_FS_MAKE_DIR   |
+                    LANDLOCK_ACCESS_FS_MAKE_SYM   |
+                    LANDLOCK_ACCESS_FS_REMOVE_FILE |
+                    LANDLOCK_ACCESS_FS_REMOVE_DIR;
+    if (abi >= 2)                          /* REFER 自 ABI v2（5.19）：跨目录 rename/link */
+        handled |= LANDLOCK_ACCESS_FS_REFER;
     if (abi >= 3)                          /* TRUNCATE 自 ABI v3（6.2） */
         handled |= LANDLOCK_ACCESS_FS_TRUNCATE;
     /* ABI >= 4 的网络权限（NET_BIND/CONNECT）本例不需要，见 4.3.1 的 ABI 表 */
@@ -528,7 +534,13 @@ static void landlock_setup(void)
     printf("[landlock] 内核 ABI v%ld：/usr /etc 只读，当前目录读写，~/.ssh 不在域内\n", abi);
 
     const __u64 ro = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_WRITE_DIR;
+    /* Landlock 没有 WRITE_DIR 位：在目录内创建/删除由 MAKE_*/REMOVE_* 权限表达 */
+    const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE
+                        | LANDLOCK_ACCESS_FS_MAKE_REG
+                        | LANDLOCK_ACCESS_FS_MAKE_DIR
+                        | LANDLOCK_ACCESS_FS_MAKE_SYM
+                        | LANDLOCK_ACCESS_FS_REMOVE_FILE
+                        | LANDLOCK_ACCESS_FS_REMOVE_DIR;
     struct landlock_ruleset_attr rs = { .handled_access_fs = rw };
     int ruleset = syscall(SYS_landlock_create_ruleset, &rs, sizeof rs, 0);
     if (ruleset < 0)

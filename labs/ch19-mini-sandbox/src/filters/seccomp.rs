@@ -3,6 +3,10 @@
 //! The BPF program builder is portable (pure data) and unit-tested on every OS.
 //! Installation and the `SECCOMP_IOCTL_NOTIF_*` supervisor are Linux-only.
 
+// `libc::SYS_*` is `c_long`: `i32` on macOS vs `i64` on 64-bit Linux. The
+// explicit `as i64` casts keep the same source compiling on both hosts.
+#![allow(clippy::unnecessary_cast)]
+
 use crate::error::SandboxError;
 
 #[cfg(target_os = "linux")]
@@ -205,6 +209,7 @@ pub fn build(
 /// linked binary, file reads/writes on declared mounts, and sockets toward the
 /// proxy. `clone`/`fork`/`mount`/`chroot` are deliberately absent.
 #[cfg(target_os = "linux")]
+#[allow(clippy::unnecessary_cast)] // libc SYS_* is i32 on macOS, i64 on Linux; cast is needed for portability
 pub fn default_allowlist() -> Vec<i64> {
     vec![
         libc::SYS_read as i64,

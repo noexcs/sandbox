@@ -53,7 +53,13 @@ static void landlock_setup(void)
     printf("[landlock] 内核 ABI v%ld：/usr /etc 只读，当前目录读写，~/.ssh 不在域内\n", abi);
 
     const __u64 ro = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_READ_DIR;
-    const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE | LANDLOCK_ACCESS_FS_WRITE_DIR;
+    /* Landlock 没有 WRITE_DIR 位：在目录内创建/删除由 MAKE_*/REMOVE_* 权限表达 */
+    const __u64 rw = ro | LANDLOCK_ACCESS_FS_WRITE_FILE
+                        | LANDLOCK_ACCESS_FS_MAKE_REG
+                        | LANDLOCK_ACCESS_FS_MAKE_DIR
+                        | LANDLOCK_ACCESS_FS_MAKE_SYM
+                        | LANDLOCK_ACCESS_FS_REMOVE_FILE
+                        | LANDLOCK_ACCESS_FS_REMOVE_DIR;
     struct landlock_ruleset_attr rs = { .handled_access_fs = rw };
     int ruleset = syscall(SYS_landlock_create_ruleset, &rs, sizeof rs, 0);
     if (ruleset < 0)
