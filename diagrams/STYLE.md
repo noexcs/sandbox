@@ -3,7 +3,7 @@
 目标：为《沙箱系统设计与实现》网页版手绘 73 张 `.drawio` 图，替代 mermaid 运行时渲染。
 渲染方式：viewer.min.js 内联 SVG 导出，`adaptiveColors=auto` 使颜色自动适配站点亮/暗双模式。
 内容来源：`/tmp/mmdlist/<name>.mmd`（原 mermaid 源，语义必须完整复现：节点集合、方向、分组、边含义、标签措辞）。
-输出：`diagrams/drawio/<name>.drawio`（与 mmd 文件同名，name 形如 `ch01-nature-00-a1b2c3d4e5f6`）。
+输出：`archive/diagrams/drawio/<name>.drawio`（与 mmd 文件同名，name 形如 `ch01-nature-00-a1b2c3d4e5f6`）。
 
 ## 1. 骨架
 
@@ -59,6 +59,6 @@
 ## 6. 自检（交稿前每图必跑）
 
 ```bash
-xmllint --noout diagrams/drawio/<name>.drawio
-python3 scripts/check_drawio_geom.py diagrams/drawio/   # 全目录审计，你负责的图 0 违规
+xmllint --noout archive/diagrams/drawio/<name>.drawio
+python3 scripts/check_drawio_geom.py archive/diagrams/drawio/   # 全目录审计，你负责的图 0 违规
 ```

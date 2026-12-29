@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-出版级技术书籍自动化构建脚本（按 agent_pdf_publishing_guide.md 落地并适配本仓库）：
+出版级技术书籍自动化构建脚本（按 archive/process-guides/agent_pdf_publishing_guide.md 落地并适配本仓库）：
 Markdown -> Mermaid SVG 增量渲染 -> Callout 预处理 -> Pandoc 转 Typst -> Typst 编译整书 PDF
 适配点：
   - book.yaml 使用本仓库真实章节文件名

@@ -84,7 +84,7 @@ def audit(path):
     return errs
 
 def main():
-    target = Path(sys.argv[1] if len(sys.argv) > 1 else "diagrams/drawio")
+    target = Path(sys.argv[1] if len(sys.argv) > 1 else "archive/diagrams/drawio")
     files = sorted(target.glob("*.drawio")) if target.is_dir() else [target]
     bad = 0
     for f in files:

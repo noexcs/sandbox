@@ -54,7 +54,7 @@
 - [附录 B Linux 沙箱开发核心系统调用与内核接口速查](chapters/appendix-b-syscall-reference.md)
 - [附录 C 生产环境 AI Agent 沙箱安全检查清单](chapters/appendix-c-production-checklist.md)
 - [附录 D 经典论文、规范与开源项目阅读路线图](chapters/appendix-d-reading-roadmap.md)
-- [附录 E AI Agent 逐章补写工作流与质量验收指南](chapters/appendix-e-writing-workflow.md)
+- [后记：制作与审校手记](chapters/appendix-e-writing-workflow.md)
 
 ## 阅读路线
 
@@ -91,4 +91,4 @@ python3 scripts/verify_pdf.py          # 字体嵌入/开本/残留源符/抽样
 
 ## 写作方式说明
 
-本书采用「大纲驱动 + 契约锁定 + 分章并行 + 独立审校」的 Agent 协作流水线生产，方法细节与诚实性约定见[附录 E](chapters/appendix-e-writing-workflow.md)与[前言](chapters/00-preface.md)。
+本书采用「大纲驱动 + 契约锁定 + 分章并行 + 独立审校」的 Agent 协作流水线生产，方法细节与诚实性约定见[后记：制作与审校手记](chapters/appendix-e-writing-workflow.md)与[前言](chapters/00-preface.md)。

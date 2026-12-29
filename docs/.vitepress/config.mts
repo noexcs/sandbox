@@ -110,7 +110,13 @@ const zhSidebar = [
       { text: '附录 B 系统调用速查', link: '/appendix/appendix-b-syscall-reference' },
       { text: '附录 C 安全检查清单', link: '/appendix/appendix-c-production-checklist' },
       { text: '附录 D 论文与项目路线', link: '/appendix/appendix-d-reading-roadmap' },
-      { text: '附录 E 本书协作与校验规范', link: '/appendix/appendix-e-writing-workflow' },
+    ],
+  },
+  {
+    text: '后记',
+    collapsed: false,
+    items: [
+      { text: '后记：制作与审校手记', link: '/appendix/appendix-e-writing-workflow' },
     ],
   },
 ]
@@ -131,6 +137,7 @@ const enSidebar = JSON.parse(
       'Part VII: AI Agent Sandbox Architecture in Practice',
       'Part VIII: Offense, Defense & the Road Ahead',
       'Appendix',
+      'Afterword',
     ][gi]
     const enItems = [
       ['Preface & Reader\u2019s Guide'],
@@ -147,8 +154,8 @@ const enSidebar = JSON.parse(
         'Appendix B Syscall Cheat Sheet',
         'Appendix C Security Checklist',
         'Appendix D Papers & Roadmap',
-        'Appendix E Editorial Conventions',
       ],
+      ['Afterword: Production & Review Notes'],
     ]
     return { ...group, text: enText, items: group.items.map((it: any, ii: number) => ({ ...it, text: enItems[gi][ii] })) }
   })
