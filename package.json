@@ -4,9 +4,9 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "content:build": "python3 scripts/build_d2.py && python3 scripts/migrate_chapters.py",
+    "content:build": "python3 scripts/build_d2.py && python3 scripts/migrate_chapters.py && python3 scripts/build_en.py",
     "docs:dev": "vitepress dev docs",
-    "docs:build": "python3 scripts/build_d2.py && python3 scripts/migrate_chapters.py && vitepress build docs",
+    "docs:build": "python3 scripts/build_d2.py && python3 scripts/migrate_chapters.py && python3 scripts/build_en.py && vitepress build docs",
     "docs:preview": "vitepress preview docs --port 4173",
     "qa:screenshots": "node scripts/visual_qa.mjs"
   },

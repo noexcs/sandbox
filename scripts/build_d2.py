@@ -17,15 +17,14 @@ OUT_DIR = ROOT / "docs" / "public" / "diagrams"
 THEMES = [("0", "light"), ("200", "dark")]
 
 
-def compile_one(src: Path) -> bool:
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
-    outs = [OUT_DIR / f"{src.stem}.{kind}.svg" for _, kind in THEMES]
-    if all(o.exists() and o.stat().st_mtime >= src.stat().st_mtime for o in outs):
-        return True
+def compile_text(code: str, out_dir: Path, name: str) -> bool:
+    """编译一段 D2 源码为 <out_dir>/<name>.{light,dark}.svg，返回成败。"""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    outs = [out_dir / f"{name}.{kind}.svg" for _, kind in THEMES]
     # 全局排版注入：图内字号 13px，与 16px 正文成书卷比例（源文件保持干净）
     with tempfile.NamedTemporaryFile("w", suffix=".d2", delete=False, encoding="utf-8") as tf:
         tf.write("**.style.font-size: 13\n")
-        tf.write(src.read_text(encoding="utf-8"))
+        tf.write(code)
         tmp = Path(tf.name)
     ok = True
     try:
@@ -42,6 +41,19 @@ def compile_one(src: Path) -> bool:
     finally:
         tmp.unlink(missing_ok=True)
     return ok
+
+
+def compile_one(src: Path) -> bool:
+    outs = [OUT_DIR / f"{src.stem}.{kind}.svg" for _, kind in THEMES]
+    if all(o.exists() and o.stat().st_mtime >= src.stat().st_mtime for o in outs):
+        return True
+    return compile_text(src.read_text(encoding="utf-8"), OUT_DIR, src.stem)
+
+
+def svg_dims(svg: Path) -> tuple[float, float]:
+    text = svg.read_text(encoding="utf-8")
+    vb = re.search(r'viewBox="[-\d. ]*? ([\d.]+) ([\d.]+)"', text)
+    return (float(vb.group(1)), float(vb.group(2))) if vb else (0, 0)
 
 
 def transparentize_background(svg: Path) -> None:
