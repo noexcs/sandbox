@@ -427,7 +427,7 @@ spec:
 
 最后一句泼冷水的实话：把 200 个/秒的**沙箱实例创建**直接压到 API 服务器上是错的，etcd 写入与 watch 风暴会让控制面自己成为 P99 瓶颈。可行的分工是——K8s 管"宿主机池 + 暖池 + 模板"这类低频对象，逐请求的绑定/回收走自建数据面（或把暖池做得足够大，使逐请求路径基本不产生新的 API 对象）。agent-sandbox 为此提供了控制器吞吐基准、批量与持续两种压测档位、多池分片以及 APF 隔离清单（见仓库 `docs/performance-tuning.md` 与 `docs/apf-insulation.md`），这个文档结构本身就说明了瓶颈在哪里。
 
-## 16.4 动手实验（Lab）
+## 16.4 实验（Lab）：cgroup 限额见 PSI，kind 集群挂 runsc
 
 ### Lab A：systemd-run 造 cgroup 沙箱
 
