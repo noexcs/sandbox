@@ -6,7 +6,7 @@
 > - Declare a component's capability manifest with a WIT (Wasm Interface Type) interface, and explain why "imports are capabilities, undeclared means none" ends the Confused Deputy at tool granularity.
 > - Make an objective judgment about Wasm's real shortcomings on existing-Linux-binary compatibility and thread/POSIX completeness, and choose between Wasmtime, WasmEdge, and wasmCloud.
 
-## 13.0 Opening: A Plugin System That Installs No Packages
+## 13.0 Plugins, No Packages
 
 Almost every engineer who has written plugins for an LLM agent has been gripped by the same fear: once the plugin ecosystem is opened up, you have brought "third-party code running inside your process" into the product. The last time an npm `postinstall` script read away `~/.aws/credentials`, some poisoned transitive dependency stuffed exfiltration logic into `os.environ` — a supply chain attack never picks its language; it picks the premise that "code can touch everything by default." Python's `pip install`, Node's `npm install`, Go's `go get`: whatever you install has, by default, **exactly the same** system visibility as your own code — the same process, the same environment variables, the same set of file descriptors. Isolation is left to you to bolt on afterwards with an extra process or container, and most plugin projects never have that much discipline.
 
@@ -19,11 +19,11 @@ This "default-deny + explicit wiring" security model is exactly the question tha
 
 One mental model is worth nailing down up front: **the security of the Wasm sandbox = min(the boundary-enforcement mechanism, the host-function surface the host exposes)**. The boundary mechanism (linear memory, CFI) guarantees that "no matter how badly the guest code corrupts memory, it cannot reach the host's address space," but if the host hands it a host function with an ambient-authority interface like "take a path and `open()` it," all the hard guarantees above are pierced by that single interface. Sections 13.3 and 13.4 return to this again and again — **the real escape surface has never been in linear memory; it is in the capability wiring.**
 
-## 13.1 The Low-Level Security Guarantees of the Wasm Sandbox
+## 13.1 Wasm Sandbox Guarantees
 
 Wasm's security guarantees are not "we added a lot of checks"; they are that **the instruction-set design removes the semantic precondition of a whole class of vulnerabilities**. Traditional native sandboxes (runc in Chapters 5 and 6, and the software fault isolation SFI in Chapter 11) **bolt** checks onto the premise of "allow arbitrary jumps, arbitrary pointers." Wasm's approach is to make "arbitrary pointer / arbitrary jump" have no corresponding instruction at the bytecode level at all. The four guarantees below each answer one class of classic escape.
 
-### 13.1.1 Linear Memory and Guard Pages: The Physical Fate of Out-of-Bounds Access
+### 13.1.1 Memory & Guard Pages
 
 This chapter's examples default to a wasm32 single-memory core module: each instance owns a **Linear Memory** — a contiguous array of `u8` that starts at 0 and grows in pages (64 KiB each). (Wasm 3.0 has already standardized multiple memories and 64-bit linear memory, Memory64; once that is in play an instance can have several memories and offsets can reach 64 bits, so the premise of the guard-page argument below changes — see the end of this section.) A "pointer" inside the guest is not a host virtual address but a **32-bit offset relative to the start of linear memory**. This is the foundation: a native C pointer can point to any reachable object in the process's address space — libc's data, the code of `system` — and only the kernel stack is off-limits because page tables and KPTI stand in the way; in Wasm, a so-called pointer can reach at most somewhere inside linear memory or a short span just past it.
 
@@ -67,13 +67,13 @@ h -> safe
 
 A failure mode worth calling out: the guard-page trick of "backstopped by one reservation" depends on the premise that "offsets are 32-bit and the addressable span reserves ≥ 4 GiB." Wasm 3.0 has already standardized **Memory64** (64-bit linear memory) and **multiple memories** — they are long past being "proposals." Under Memory64 offsets can reach 64 bits and can no longer be cupped by a fixed reservation, so the compiler falls back to **per-access explicit bounds checking**; multiple memories turn the guard layout of "one base per instance" into a separate base / reservation / guard per memory (Wasmtime's support and enabling versions are per its documentation). This guarantee is not unconditionally free; keep an eye on version evolution.
 
-### 13.1.2 Call Stack Separate from Linear Memory: Stack Overflow Has No Target
+### 13.1.2 Stack Outside Memory
 
 A native program smashed by a `strcpy` overflow relies on "the return address sits on the stack, which the same overflowing buffer can reach, and the stack is reachable by any pointer in the process's linear address space." Wasm simply removes that target: **the call stack / frame stack and linear memory are two separate regions**. A guest function's return address and saved register frames, once compiled to host machine code, land in a runtime-private **native stack region** that is not inside any linear memory, and the guest cannot index it with a linear-memory offset **at all**.
 
 So the attack of "write a long string into a linear-memory buffer and overflow it onto the adjacent return address" has no counterpart in Wasm — there is no return address in linear memory and no function pointer either (indirect calls go through the funcref table below, not raw addresses). The worst outcome of a buffer overflow inside a guest is a guard-page trap; it can never reach control-flow data. This is the significance of "separate stacks" as an independent security guarantee: it is not a performance optimization, it changes the stack-smashing attack surface from "addressable" to "unaddressable."
 
-### 13.1.3 Structured Control Flow and the Typed Indirect Call Table: CFI for Free
+### 13.1.3 Structured Control Flow
 
 The precondition of control-flow hijacking (ROP/JOP, overwriting a function pointer to jump to `one_gadget`) is that "there exists an instruction whose target address an attacker can tamper with using data." Wasm restricts the target of every control-flow instruction to a set that is **enumerable at compile time and constrained by type**, satisfying Control-Flow Integrity (CFI) right at the instruction-set level:
 
@@ -84,7 +84,7 @@ The precondition of control-flow hijacking (ROP/JOP, overwriting a function poin
 
 Contrast with Chromium/SFI in Chapter 11: SFI approximates CFI within a system that still allows native instructions by "aligning module bases + masking every indirect call through a check"; Wasm, by "having no native jumps at all and checking indirect calls against a typed table," gets a stronger invariant for free and needs no armory of check stubs stuffed into the compiled artifact. The cost is expressiveness — you cannot write code that "computes an address and jumps to it" (and precisely for this reason, some programs that lean heavily on function-pointer tables or JIT-generated machine code cannot be compiled to Wasm directly).
 
-### 13.1.4 Resource Metering: Two Ways to Stop Infinite Loops, Fuel and Epoch Interruption
+### 13.1.4 Fuel & Epoch Metering
 
 Bounds checking handles "space"; you also have to handle "time": a `while(true){}` would spin the host thread forever, which is denial of service rather than an escape. Wasmtime offers two orthogonal preemption mechanisms that engineering usually uses together:
 
@@ -99,7 +99,7 @@ Bounds checking handles "space"; you also have to handle "time": a `while(true){
 
 One-line selection: **use fuel for "budget and reproducibility," use epoch for "preemption on a clock"**; the two are not mutually exclusive. A multi-tenant agent runtime usually gives each instance two gates at once — a "fuel cap (stop compute abuse) + epoch deadline (stop one instance hogging)."
 
-### 13.1.5 Microsecond Instantiation: AOT + Pooling Allocator
+### 13.1.5 Init: AOT + Pooling
 
 Beyond security, Wasm's second card is **cold start**. Compared with the `<125 ms` boot and `<5 MiB` per instance that Firecracker reports in Chapter 9, creating a Wasm instance is several orders of magnitude faster; it is on par with, or lighter than, the sub-millisecond V8 Isolate of Chapter 12, because the instantiation path is extremely short:
 
@@ -108,11 +108,11 @@ Beyond security, Wasm's second card is **cold start**. Compared with the `<125 m
 
 One honesty label is required: "microsecond range" is the official figure for the instantiation step alone; it **does not include the time your actual business function runs to completion**, nor the first-page-fault cost of cold data pages. Treat it as grounds for "you can lavishly create a new instance per call," not the misconception that "the whole plugin call costs only a few microseconds."
 
-## 13.2 WASI: Turning System Calls into Declarable, Wireable Capabilities
+## 13.2 WASI: Syscalls as Caps
 
 "Just can't touch host memory" is not enough — a sandbox that can touch nothing and therefore do nothing has no practical value, and the moment you want to give it files or network, the ghost of ambient authority returns. The mission of WASI (WebAssembly System Interface) is to design a set of system interfaces that are **ambient-authority-free by construction**. It went through a paradigm-level rewrite: from the POSIX-oriented Preview1 to the capability-through, component-model-based 0.2.
 
-### 13.2.1 Default Zero Privilege: No Files, No Network, No Clock, No Random Numbers
+### 13.2.1 Default Zero Privilege
 
 A freshly loaded Wasm module, if it **imports no WASI interface, cannot touch a single system resource**. This is Default-Deny — not a runtime denial, but that the **symbol simply does not exist**: there is no import of `fd_write` in the module's binary, so it cannot be linked at link time and has no call entrypoint at runtime. This is isomorphic with Landlock's "default-deny + stacking explicit allow rules" in Chapter 4 and with "eliminate ambient authority" from throughline two of Chapter 1; the only difference is that WASI makes "allow" a **deploy-time explicit wiring** rather than an in-process `prctl`.
 
@@ -124,7 +124,7 @@ WASI 0.2 in particular brings even "seemingly harmless" resources under explicit
 
 Turning the clock and random numbers into "declare it or you don't have it" means that for every ambient-authority default WASI 0.2 asks "do you really need this?" first — the most literal implementation of POLA (Principle of Least Authority) from Chapter 1.
 
-### 13.2.2 Preopened Directories and Path-Traversal Defense
+### 13.2.2 Preopens & Traversal
 
 The carrier of file capability is the **preopened directory**: at instance creation the host calls `WasiCtxBuilder::preopened_dir(real host path, path visible in the guest, read-only|read-write)`, injecting a **directory file descriptor that has already been `open()`ed** into the instance. At runtime the module enumerates which directory handles it has via `wasi:filesystem/preopens` (0.2) or `fd_prestat_get`/`fd_prestat_dir_name` (Preview1). Note the four words "already opened" — the capability flows with the **descriptor**, not with a "path string"; this is the root of traversal defense.
 
@@ -136,7 +136,7 @@ The classic line of defense against path traversal (`../../etc/passwd`) lands he
 
 In the Rust ecosystem, the **cap-std** library turns this idea into a type-system-level constraint: its `Dir` is a **capability handle**, you cannot construct an implicit root like "the current directory" or "a path from an environment variable," and every open is written as `dir.open("relative")` — the moment you do not hold some `Dir`, the type system gives you no entrypoint to start I/O at all. The design slogan of cap-std's author is literally "eliminate Ambient Authority," perfectly in tune with throughline two of Chapter 1. WASI host implementations (including the WASI built into Wasmtime) use cap-std internally to enforce "paths resolve only within preopened fds," so this traversal defense is not a convention but a hard constraint of type + fd chaining.
 
-### 13.2.3 Preview1 → 0.2: From "A POSIX Subset" to "Capability Interfaces"
+### 13.2.3 Preview1 → 0.2
 
 | Dimension | WASI Preview1 (`wasi_snapshot_preview1`) | WASI 0.2 (component-model based) |
 | --- | --- | --- |
@@ -149,11 +149,11 @@ In the Rust ecosystem, the **cap-std** library turns this idea into a type-syste
 
 The direction of evolution is clear: **rewrite "a set of system calls" into "a set of capability interfaces," and change every implicit default into an explicit declaration."** Preview1 looks more like "a Wasm port of POSIX," while 0.2 is "capability-safety as a first-class design." The book's Lab uses a Preview1-target artifact for demonstrability (the most mature existing ecosystem), but the architectural judgment follows 0.2/the component model.
 
-## 13.3 The Component Model and WIT: A Future Aimed at Capability Composition
+## 13.3 The Component Model and WIT
 
 The substrate of WASI 0.2 is the **Component Model**. It upgrades Wasm from "a self-contained module that can only pass arguments through raw linear memory" into "a **component that declares which capabilities it wants, which interfaces it exports, and can be type-safely assembled into larger programs.**" This section is this volume's most concrete answer to "AI agent tools default-deny."
 
-### 13.3.1 WIT: Writing Interfaces as Verifiable Contracts
+### 13.3.1 WIT: Contracts
 
 WIT is the component model's interface description language, declaring "what is imported, what is exported, and which resource types there are." A typical declaration for a plugin world:
 
@@ -183,13 +183,13 @@ world sandbox-plugin {
 
 Both the `imports` and the `exports` sides are **strongly typed**: the host and the component are implemented in their own languages, with `wit-bindgen` generating bindings for each; the interface is the contract, and whoever changes a signature breaks at compile time — there is no "aligning memory layouts by documentation."
 
-### 13.3.2 Canonical ABI: lift / lower and Resource Handles
+### 13.3.2 Canonical ABI
 
 Components do not share linear memory; across the boundary they can only pass **flat integers/floats**. "Flattening" higher-level types like `string`, `list`, `record` into flat arguments on one side of the boundary is called **lower**, and "reconstituting them into high-level types" on the other side is called **lift**; together they are the Canonical ABI. Lists and strings are passed via **the sender's linear memory + a length argument**, and the host copies or borrows on demand; the memory is returned when the call ends. This guarantees "components don't peek into each other's memory" while sparing you hand-written codec.
 
 The **resource handle** is the key primitive in 0.2 for expressing "stateful capability." Declare `resource tcp-socket { ... }` in WIT, and what crosses the boundary is a **typed i32 handle**; method calls use `method` syntax. The host maintains a typed table per handle; a handle can only be operated on by methods of the type it declares, and `drop` releases it. **This is exactly where "capability" is encoded into the type** — you cannot misuse a `tcp-socket` handle as a file descriptor; the type system nails the capability's scope for you.
 
-### 13.3.3 Imports Are the Capability Manifest: Undeclared Means None
+### 13.3.3 Imports = Capabilities
 
 This is the chapter's pivot. A component's `imports` section is its **capability manifest**, and moreover one that is **machine-readable and enforced at deploy time**:
 
@@ -222,7 +222,7 @@ host -> tools.toolB: "③ Wire fs read-only /data\n④ No http"
 tools.toolA -> note: { style.stroke-width: 0; style.stroke: transparent }
 ```
 
-### 13.3.4 Wrapping MCP Tools as Components: Ending the Confused Deputy at Tool Granularity
+### 13.3.4 MCP Tools as Components
 
 Take the Confused Deputy from Chapter 1 (a program acts on the caller's behalf but misuses **its own** higher privileges) and apply it to the MCP (Model Context Protocol) tool ecosystem: an LLM agent exposes several tools through MCP; if each tool is a function inside the host's process, then inside each tool it holds the host process's full `fs`/`net` — a single Indirect Prompt Injection (Chapter 2's threat model) that merely tricks it into "reading tool A" may let "tool A" use **the host's** identity to read files it should not. The deputy has more privileges than it should represent, and the confusion begins.
 
@@ -233,25 +233,25 @@ The component-based redesign, as an architectural proposal: **each tool is an in
 
 This is turning the "Confused Deputy" from a **discipline problem** (asking every function to refrain from over-reaching on its own) into a **structural problem** (the capability needed to over-reach simply does not exist in the binary). Each tool's "privileges" and its "responsibilities" are locked together one-to-one by the import section, and tool A cannot impersonate tool B's identity. The cold water to throw: making a component's capability precise down to the URL scheme still relies on the **host-side egress proxy implementation** (a scheme + host + path policy) being correct; the component model only guarantees "unwired means uncallable," and whether the wiring itself is right is still the host's job (see 13.4 and this chapter's case review).
 
-## 13.4 Real Limitations and the Cutting-Edge Ecosystem
+## 13.4 Real Limits and the Frontier
 
 Wasm is not a silver bullet. Its security model is elegant, but running today's real workloads is a batch of hard bones. Listing them honestly is what keeps a selection decision from falling into a pit.
 
-### 13.4.1 Cannot Run Existing Linux Binaries
+### 13.4.1 No Linux Binaries
 
 This is the most fundamental limitation: **Wasm is a different ABI, not Linux ELF**. You cannot drop an existing `/bin/bash`, any `.so` shared library, or a program that depends on `fork`/`execve`/`ioctl`/raw sockets into Wasm and run it. To use Wasm, the code must be recompiled to `wasm32-wasip1` (or a component target) with the **WASI SDK** or **Emscripten**: C/C++ via wasi-sdk, Rust via the `wasm32-wasip1` toolchain, Go via `GOOS=wasip1 GOARCH=wasm`, and JS/Python/Ruby by compiling the interpreter itself into Wasm (the size and performance cost is significant). **"Compile to Wasm" and "run on Wasm" are two separate acts** — the former requires source availability and portable dependencies. For a scenario that only wants to isolate "an existing binary / a pip package," a container/MicroVM (Chapters 6/9) remains the more realistic choice.
 
-### 13.4.2 POSIX Completeness, Threads, and fork/exec
+### 13.4.2 POSIX/Threads/fork/exec
 
 - **Threads.** The core Wasm spec's multithreading capability has been long in the making. Preview1-era `wasi-threads` (`wasi_thread_spawn` + shared memory) is a transitional scheme incompatible with the component model; what is being advanced is the **shared-everything-threads** proposal — letting multiple instances/components cooperate through shared linear memory, semantically more complete but still evolving. Today, multi-core parallelism in Wasm is still "evaluate per workload" rather than "out of the box."
 - **fork/exec.** There is no mature POSIX `fork(2)`/`execve(2)` semantics. The Wasm process model is "one instance per (wasm32 defaults to a single) linear memory," with no concept of "copy the address space and then exec another executable." `wasi:cli` gives a `run` entrypoint and there is a `wasi-process` proposal exploring "launching a child component," but it is far from a native process tree — software stacks that lean on "spawning subprocesses" are hard to port.
 - **Sockets/network.** `wasi:sockets` offers a BSD-socket-style interface, but its maturity, async model, and fit with real TCP/UDP are still being refined; component-based egress (`wasi:http`) is actually more commonly used.
 
-### 13.4.3 GPU / WebGPU Are Early-Stage
+### 13.4.3 GPU/WebGPU Early-Stage
 
 Graphics and some inference go through `wasi:webgpu` (the WASI port of WebGPU) and `wasi:nn` (the neural-network inference interface), both via host proxies. Both are early: `wasi-nn` often forwards calls to host backends such as GGML/llama.cpp (WasmEdge provides such plugins), and wrapping "AI inference" as a component is one pattern (see below), but for **performance-sensitive / CUDA-proprietary-feature-dependent** workloads the Wasm path cannot yet beat native or MicroVM passthrough (for the mature GPU-passthrough path, see nvproxy in Chapter 7 and confidential GPU in Chapter 10).
 
-### 13.4.4 A Comparison of the Three Runtimes
+### 13.4.4 Three Runtimes Compared
 
 | Dimension | Wasmtime | WasmEdge | wasmCloud |
 | --- | --- | --- | --- |
@@ -264,7 +264,7 @@ Graphics and some inference go through `wasi:webgpu` (the WASI port of WebGPU) a
 
 `wascap` is wasmCloud **v1**'s mechanism and deserves its own mention: it embeds "who this component claims to be, who signed it, which capabilities it was granted" as a **signed JWT** into a `.wasm` custom section; at runtime it verifies the signature first and wires according to the declared capabilities — this put "capability proof" (throughline three, "provability," of Chapter 1) into the artifact itself, and combined with remote attestation it serves scenarios like "on an untrusted host, verify the plugin was truly signed by some party" (compare remote attestation in Chapter 10). **To note: wasmCloud v2.0 (released 2026) migrated this JWT capability-claim scheme to OCI artifact signing + attestation, with identity now handled by SPIFFE/SPIRE**, so wascap is a historical mechanism; when selecting, confirm the identity/proof scheme against the target cluster's wasmCloud major version.
 
-## 13.5 Hands-On Lab: Fuel Cap + Read-Only Preopen + Three Failures
+## 13.5 Fuel + Read-Only Preopen
 
 This lab uses a Wasm plugin written in Rust, with Wasmtime (a Rust embedder) as the host. The plugin exposes four exported functions; the host sets a **fuel cap** and **grants only one read-only preopened directory**, then triggers three kinds of "should-fail" scenarios in turn, observing the form in which each is blocked:
 
@@ -498,7 +498,7 @@ printf 'hello from host, this dir is mounted READ-ONLY into guest at /sandbox\n'
 
 The `errno = -63` is **WASI Preview1's `Errno::Perm`**: wasmtime routes a create request on a `DirPerms::READ` preopened directory through an internal `NotPermitted`, which preview1 maps to `Perm` (63). Note that the guest returns a **negative WASI errno, not a Linux errno** — if the underlying implementation returns read-only-filesystem/permission-denied, it maps to WASI `ROFS`(69)/`ACCES`(2); do not confuse these with Linux's `EROFS`(-30)/`EACCES`(-13). **The key is that it is negative** — I/O was rejected at the WASI capability layer, and the guest's write call never reached the host's filesystem. The backtrace wording at the end of line C differs by version; **the key is that it is a Wasm Trap rather than a host `SIGSEGV` crash**: the guard page confined the malicious access into a trap, and the host process is unharmed. The `not enough fuel remaining in store` on line D is direct evidence of fuel metering. The three failures land on three orthogonal defensive lines — **capability wiring, hardware boundary, resource metering** — which is exactly the "defense in depth" this chapter stresses repeatedly.
 
-## 13.6 Case Review: The Escape Surface Is Not in Memory, It Is in the Capability Wiring
+## 13.6 Case: Capability Wiring
 
 **First, an honest premise.** As of writing (late 2026), in mainstream Wasm deployments there is **no publicly known, in-the-wild "pure linear-memory out-of-bounds escape to the host" case**. Wasmtime has, through its repository's `SECURITY.md` and GitHub Security Advisories, disclosed a number of security advisories about the runtime **itself** (touching corners such as compiler bounds checks, signal handling, and the pooling allocator), but these are "implementation bugs causing runtime memory-safety problems" that need a specific trigger, and are a different thing from "the guest can run host code just by going out of bounds." Being clear about this layer matters: **the instruction-level guarantees of linear memory + guard pages + separate stacks + a typed call table have so far held up under real use**; no one has crawled out of Wasm via a single array overflow.
 
@@ -520,7 +520,7 @@ This is the textbook **Confused Deputy** (Norm Hardy 1988, Chapter 1): the host 
 - Treat pointers/lengths passed in from the guest as **untrusted** in every host function; verify before access that they lie within the guest's linear memory (check via `caller.get_export("memory")`), and **never** accept a file path/URL given by the guest to directly `open`/`connect` — the capability should be chosen by the host, not specified by the guest.
 - Prefer to carry I/O over **standard** WASI/component-model interfaces (the capability semantics are built in); the fewer and narrower the custom host functions, the smaller the attack surface.
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs & Selection
 
 | Your scenario | Recommend Wasm? | Reason / alternative |
 | --- | --- | --- |

@@ -6,7 +6,7 @@
 > 3. 能用 eStargz/Nydus 把「镜像全量解压」从冷启动关键路径上摘下来，说清 OCI Snapshotter 插件的挂载点。
 > 4. 能为 Agent 探索式执行搭建「时间旅行」式检查点树，并用 Project Quota 与 `io.max` 阻断磁盘与 I/O 上的 noisy neighbor。
 
-## 14.0 开篇：一次「回滚到三分钟前」与一个 2GB 的真问题
+## 14.0 开篇：回滚与 2GB 的真问题
 
 凌晨两点，一个负责「跑通这段 Python 数据处理脚本」的 Agent 在它的沙箱里连续执行了四十多次工具调用。它 `pip install` 了三个包、改写了仓库里两个文件、又不小心 `rm -rf` 掉了缓存目录，最后卡在一个 `ImportError` 上。人类审查者看着轨迹说了一句话：「回到它第一次改 `parser.py` 之前。」
 
@@ -45,7 +45,7 @@
 
 结论：容器 rootfs 用 OverlayFS（快、与镜像层模型同构）；MicroVM 磁盘快照与分叉用 dm-thin 或 qcow2 backing chain（粒度与 fs 无关）；作为「检查点归档池」长期保留历史时 ZFS/Btrfs 的低快照开销最舒服。三者常叠加使用——OverlayFS 负责镜像分层，dm-thin 负责 VM 磁盘的时间旅行。
 
-### 14.1.2 跨 VM 边界共享：virtio-fs、9P 与 FUSE
+### 14.1.2 VM 共享：virtio-fs/9P/FUSE
 
 MicroVM 沙箱要在客户机（Guest）里读写宿主机（Host）准备的目录（代码仓库、上传文件、Agent 输出）。共享文件系统方案主要有三：
 
@@ -119,13 +119,13 @@ PY
 
 ## 14.2 镜像极速分发与按需加载
 
-### 14.2.1 全量解压为什么是冷启动真瓶颈
+### 14.2.1 全量解压为何是冷启动真瓶颈
 
 `docker pull` 一条镜像的时间线大致是：**fetch（网络下载各层 blob）→ 解层（每层是 `tar` 或 `tar.gz`，解成目录树）→ 合并（作为 OverlayFS 的 lower 层挂上）**。传统流程强制「全部三层都完成」才让容器可用。对一个 2GB、压缩后 800MB 的 ML 镜像，网络 fetch 几秒到几十秒，解层还要 CPU 单线程把所有文件从 gzip 流里吐出并逐个 `write` 到磁盘，往往比 fetch 还慢。可容器真正需要的可能只是 `/usr/bin/python` 和几个 `.so`——我们为了 5% 的文件下载并解压了 100% 的数据。
 
 这就是**按需加载（Lazy Pulling）**的动机：让镜像「在 registry 里」却「在本地已就绪」，容器立刻可 `exec`，被真正 `read()` 到的那些字节才按需拉取。衡量它有一个反直觉的指标：冷启动里真正致命的往往不是总字节数，而是**从 `exec` 到第一条有意义输出之间被同步阻塞的那几个文件的读取延迟**——一个 Python 镜像启动只要 `/usr/bin/python`、`ld.so.cache` 和几个 `.so` 到位就能跑起来，剩下的几万个 site-packages 文件可以等到真的 `import` 时再说。所以按需加载的收益大小，强相关于「工作集」与「镜像全量」的比例：解释器/编译器类镜像工作集小、收益大；一上来就 `import torch` 加载几 GB 权重的镜像工作集接近全量、按需加载反而不如顺序预取。
 
-### 14.2.2 OCI Snapshotter 插件模型：挂载点在哪
+### 14.2.2 OCI Snapshotter 插件模型
 
 containerd 把「怎么准备容器的根文件系统」抽象成一个接口叫 snapshotter，实现者提供 `Prepare`/`View`/`Mounts` 等方法，返回一组要挂到容器 rootfs 的 mount。**这个抽象正是按需加载能插进来的缝隙**：一个按需 snapshotter 的 `Mounts` 不返回 OverlayFS，而返回一个 FUSE 挂载点或 virtio-fs/EROFS 后端，指向「数据还在远端、按需拉取」的视图。你不需要改 containerd 一行代码，只在 `config.toml` 注册一个代理插件（proxy plugin）。
 
@@ -148,7 +148,7 @@ sequenceDiagram
 
 **Nydus** 走得更远：不保留 tar 结构，而是把文件切成内容寻址（content-addressed）的 chunk，组织成一个只读的、为顺序读优化的自定义格式（RAFS）。好处是相同 chunk 跨镜像去重、按 chunk 精确拉取。Nydus 的数据面有两条后端：一条是 FUSE（`nydusd` 直接做 FUSE 服务端），一条是把镜像做成 **EROFS（Enhanced Read-Only File System）经 fscache 的 on-demand 读**——把 Nydus blob 呈现为一个只读块设备，缺的块由守护进程按需填充，完全在内核 EROFS + cachefiles 里闭环，省掉 FUSE 上下文切换。EROFS 的 fscache 按需读模式自 Linux 5.19 起进入主线。对追求极致冷启动与安全边界的 MicroVM，EROFS-over-virtio-fs 是当下最激进的一条路：Guest 挂 virtio-fs 后端，缺页时触发宿主机侧 Nydus 拉 chunk。
 
-### 14.2.3 切换到 stargz-snapshotter：配置片段
+### 14.2.3 stargz-snapshotter 配置
 
 ```toml
 # /etc/containerd/config.toml —— 在保留默认 overlay snapshotter 的同时注册 stargz 代理插件
@@ -178,7 +178,7 @@ ctr run --snapshotter stargz --rm \
 
 ## 14.3 沙箱状态分支、回滚与磁盘配额
 
-### 14.3.1 给探索式执行一棵「检查点树」
+### 14.3.1 探索式执行的检查点树
 
 把一次 Agent 会话的沙箱文件系统看成 git 提交树：每个检查点（checkpoint）是一个不可变节点，从任一节点继续执行会长出子节点，`回滚到三分钟前` = 回到某个祖先节点，`我想同时试两个方案` = 从同一节点分叉（fork）。三种实现对应三种 CoW：
 
@@ -200,7 +200,7 @@ stateDiagram-v2
   CP1 --> [*]: 检查点保留为不可变节点
 ```
 
-### 14.3.2 配额与 I/O 干扰：让邻居互不打扰
+### 14.3.2 I/O 干扰与磁盘配额
 
 高密度沙箱里，一个失控 Agent `while true; do dd ...; done` 能同时**填满磁盘**和**吃光 I/O 带宽**。两类资源要分开治理。
 
@@ -247,9 +247,9 @@ sudo cat "$CG/io.stat"
 
 这样任一沙箱都无法用 I/O 洪泛拖慢同宿主机的其他沙箱——与第 16 章的高密度调度配套：调度器决定谁在哪跑，配额与 `io.max` 决定它们彼此能否真正互不干扰。
 
-## 14.4 动手实验：dm-thin 时间旅行与 OverlayFS 回滚
+## 14.4 动手实验：dm-thin/OverlayFS
 
-### Lab A：dm-thin 快照 + 克隆，验证两个快照彼此独立
+### Lab A：dm-thin 快照与克隆
 
 环境：Ubuntu 24.04 / Linux 6.8+，需要 root 与 `device-mapper`、`e2fsprogs`。
 
@@ -306,7 +306,7 @@ echo "snap1 看到: $(cat /mnt/v2/marker.txt)"
 
 预期输出关键在最后两行不同，证明 pre-write 复制把两个卷的数据块分裂开了；而 `create_snap` 那步耗时几乎为零，证明分叉是 O(元数据)。
 
-### Lab B：OverlayFS 版「时间旅行」最小实现
+### Lab B：OverlayFS 时间旅行最小实现
 
 环境：Ubuntu 24.04，需要 root 或可用的 `user.map`（演示用 root 更直观）。
 
@@ -340,7 +340,7 @@ echo "前滚到CP1: $(cat "$B/mnt/hello.txt")"        # 预期: v2 edited
 
 两个 Lab 分别演示了**块级**与**文件级**两套时间旅行，前者秒级分叉、后者检查点可搬运可哈希，正是 14.3.1 讲的取舍。
 
-## 14.5 事故复盘：`/proc` 也是文件系统——runc CVE-2019-5736 的权限混淆
+## 14.5 事故复盘：runc CVE-2019-5736
 
 第 6 章从「文件描述符泄漏」角度剖析了 CVE-2024-21626；本节换一个纯**文件系统视角**的经典案例，看 procfs 如何把「路径」变成攻击面。
 

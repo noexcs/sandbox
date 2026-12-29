@@ -22,9 +22,9 @@ echo "ssh-ed25519 AAAA... red@laptop" >> /mnt/host/root/.ssh/authorized_keys
 
 但真正的坏消息是：即便把 `--privileged` 拿掉，结论也不会翻盘。标准 OCI 容器共享宿主机内核，一次内核提权漏洞、一次运行时的文件描述符泄漏、一个被挂进来的 `/var/run/docker.sock`，都能替代 `--privileged`（完整逃逸链详见第 20 章）。本章把「共享内核」这四个字翻译成可验证的事实，再回答两个问题：加固到底能买到什么，以及买到的是不是你以为的那样。放到第 1 章的隔离光谱（Isolation Spectrum）上，容器位于「共享最多、启动最快、边界最弱」那一端，本章就是把这个位置量化到字段与系统调用级别。
 
-## 6.1 共享内核的宿命：为什么标准容器不是强沙箱
+## 6.1 共享内核的宿命：容器不是强沙箱
 
-### 6.1.1 容器进程就是宿主机上的普通进程
+### 6.1.1 容器进程就是普通宿主机进程
 
 先破除「容器是小黑盒」的直觉。启动一个容器：
 
@@ -55,7 +55,7 @@ pid -> pid:[4026532694]   cgroup -> cgroup:[4026532695]   uts -> ...
 
 前者是控制组路径（第 3 章），后者是它引用的一组命名空间 inode 号。也就是说：**容器 = 普通进程 + 若干命名空间引用 + cgroup 标签 + 一棵被 `pivot_root(2)` 换掉的根目录**，它的指令与系统调用全部跑在与宿主机进程完全相同的内核代码路径上。
 
-### 6.1.2 命名空间只隔视野，不隔内核代码路径
+### 6.1.2 命名空间只隔视野，不隔内核
 
 命名空间做的是「换一张查找表」：同一个 `getpid(2)` 换一个返回值，同一个 `/` 换一个根 dentry，同一个 `bind(2)` 换一张端口表；它没有替换**解释执行这些请求的实现**。第 3 章从 `task_struct->nsproxy` 讲过机制，这里给出安全侧推论：
 
@@ -164,7 +164,7 @@ CapBnd: 00000000a80425fb          # bounding set 仍然完整保留默认能力�
 
 两点提醒。第一，`process.cwd` 长期被当成「方便性字段」，6.6 节会看到它如何变成逃逸入口。第二，Kubernetes 的 `securityContext` 与这张表一一对应（`allowPrivilegeEscalation` → `noNewPrivileges`、`capabilities.drop` → `process.capabilities`、`readOnlyRootFilesystem` → `root.readonly`），Pod Security Standards 的 `restricted` 档就是本章 6.4 清单的声明式版本。
 
-### 6.2.2 从 `containerd` 到 `runc`：进程拉起链路
+### 6.2.2 `containerd` 到 `runc`：拉起链路
 
 先看实测的进程树（Docker Desktop 的 LinuxKit 虚拟机内，用 `--pid=host` 观察）：
 
@@ -193,7 +193,7 @@ $ ps -eo pid,ppid,args | grep -E 'containerd|sleep 3600'
 
 **（3）PID 复用竞态。** shim 需要知道「我盯着的那个 pid 是不是原来那个容器进程」。传统做法是 pid + `/proc/<pid>` 启动时间戳双重校验，仍有窗口。runc 1.2 起提供 `--pidfd-socket`，让管理进程在创建时直接拿到容器 init 的 pidfd（第 4 章讲过 pidfd 与 TOCTOU 的关系），从机制上消除歧义。
 
-### 6.2.3 OverlayFS：写时复制、白出文件与真实的隔离边界
+### 6.2.3 OverlayFS：写时复制与边界
 
 镜像层是只读目录，容器可写层是另一个目录，二者用联合文件系统（OverlayFS）叠起来。从宿主机的 `/proc/mounts` 里能看到真实参数（已截断）：
 
@@ -238,7 +238,7 @@ drwxr-xr-x 2 root root 4096 ... periodic                 # opaque 目录，只�
 
 Rootless（无根）的意义常被误述为「更安全，因为不是 root」。更准确的说法是：**Rootless 不减少容器内的能力，它改变的是逃逸后的爆炸半径（Blast Radius）**——逃逸者得到的是宿主机上的一个普通用户身份，而不是 uid 0。
 
-### 6.3.1 RootlessKit：父子双进程 + 用户态网络
+### 6.3.1 RootlessKit：双进程+用户网络
 
 Docker 的 rootless 模式与 nerdctl rootless 都建立在 RootlessKit 上。它的骨架是父子双进程：
 
@@ -249,7 +249,7 @@ Docker 的 rootless 模式与 nerdctl rootless 都建立在 RootlessKit 上。�
 
 三个高频坑：`/etc/subuid`+`/etc/subgid` 缺条目（映射直接失败）；`user.max_user_namespaces` 被调成 0；Ubuntu 23.10/24.04 默认开启 `kernel.apparmor_restrict_unprivileged_userns=1`，未授权程序连 `unshare(CLONE_NEWUSER)` 都会被拒。
 
-### 6.3.2 Podman：没有 daemon 的双进程模型
+### 6.3.2 Podman：无 daemon 的双进程
 
 Podman 官方手册的说法是「Podman 启动容器时其实先执行 conmon，再由 conmon 执行 OCI runtime」。这个双进程模型是它与传统架构最大的结构差异：
 
@@ -264,7 +264,7 @@ $ ps -eo pid,ppid,args | grep -E 'conmon|crun'
 
 **Rootless 的代价**必须说清楚：低端口要 RootlessKit 的 port driver 或调 `net.ipv4.ip_unprivileged_port_start`；`tc`、`iptables` 直改、`AF_PACKET` 这类网络配置能力不在 user namespace 作用域内；CNI/bridge 与 `--privileged` 类需求基本无法满足；`/proc`、`/sys` 的许多文件变为只读或不可见。
 
-### 6.3.3 Sysbox：让容器里跑 systemd 与 Docker-in-Docker
+### 6.3.3 Sysbox：跑 systemd 与 DinD
 
 `systemd`、Docker-in-Docker、K3s 这类负载在标准容器里跑不起来，原因不是能力位不够，而是它们要读写**没有命名空间化**的内核接口：`/proc/sys`、`/sys/fs/cgroup`。传统解法是 `--privileged`（放弃隔离）。Sysbox 的解法是在容器与真实 procfs/sysfs 之间插一个 FUSE 代理。
 
@@ -280,7 +280,7 @@ $ ps -eo pid,ppid,args | grep -E 'conmon|crun'
 
 ## 6.4 容器深度加固清单与决策边界
 
-### 6.4.1 清单：每个开关对应的机制与验证方法
+### 6.4.1 清单：每个开关的机制与验证
 
 | 加固开关 | 内核机制 | 实测验证 | 挡不住什么 |
 | --- | --- | --- | --- |
@@ -297,7 +297,7 @@ $ ps -eo pid,ppid,args | grep -E 'conmon|crun'
 
 Kubernetes 侧对应 `securityContext`（见 6.2.1 末段）与 Pod Security Standards `restricted`；把这张表变成准入策略（OPA Gatekeeper / Kyverno）比贴在 wiki 里有效。
 
-### 6.4.2 自定义 seccomp：从 `builtin` 做减法，而不是从空集做加法
+### 6.4.2 自定义 seccomp：`builtin` 减法
 
 直接从零写白名单会立刻在兼容性上塌方（第 4 章讲过这条曲线）。可操作的工程路径是：**以 `builtin` 为基线，删掉不需要的例外**。最有价值的一刀就是删掉 `CAP_SYS_ADMIN` 例外组——很多团队的 `--cap-add SYS_ADMIN` 是被某个 Dockerfile 带出来的，而 seccomp 里那条规则把「加了 SYS_ADMIN」放大成「mount/setns/open_tree 全通」。
 
@@ -343,7 +343,7 @@ unshare(CLONE_NEWUSER)     FAIL errno=1 (Operation not permitted)
 | **LLM 生成的代码 / Agent 工具执行** | 不可信（可能被提示词驱动） | 强制 gVisor / MicroVM，容器不作为唯一边界 | 代码不可静态审计，且提示注入使其行为等价于攻击者控制（第 2 章） |
 | 多租户同宿主机 + 完全不可信 + 需抵御内核 0day | 敌手级 | MicroVM + Jailer + seccomp + 零信任出站（第 9、15 章） | 需要独立内核这条边界 |
 
-## 6.5 动手实验：同一份恶意样本，三种配置
+## 6.5 实验：同一份样本，三种配置
 
 **环境要求**：Linux 5.15+，Docker 24+ 或 Podman 4.9+；构建镜像需 root 或 rootless Podman。本文实测环境是 Docker Desktop 的 LinuxKit 虚拟机（内核 7.0.14-linuxkit、aarch64、Docker 29.9.2、runc 1.5.2），字段语义与 `errno` 数值同 Ubuntu 24.04 + Docker 27 一致。
 
@@ -545,7 +545,7 @@ podman run --rm \
   ch06/probe:latest
 ```
 
-## 6.6 事故复盘：CVE-2024-21626（Leaky Vessels）
+## 6.6 CVE-2024-21626：Leaky Vessels
 
 ### 时间线与影响面
 
@@ -558,7 +558,7 @@ podman run --rm \
 
 它的特殊之处是**同一根因导出四种攻击**，而最高分的那个反而不是最危险的。
 
-### 机制：一个 fd 如何变成宿主机文件系统
+### 机制：一个 fd 变成宿主机文件系统
 
 
 <figure class="diagram-card">
@@ -576,7 +576,7 @@ podman run --rm \
 
 `runc` 自己的分析明确指出：真正从容器内突破的两种变体比 CVSS 最高的那个更危险，因为它们不需要用户去跑恶意镜像。
 
-### 修复：四件事，三件与这个具体泄漏无关
+### 修复：四件事，三件与本泄漏无关
 
 `runc` 1.1.12 的补丁是分层防御的教科书样本——**先补洞，再让同类洞无法被利用**：
 

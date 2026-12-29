@@ -6,7 +6,7 @@
 > 3. 能在 Cgroups v2 统一层级上施加 CPU、内存、PID、I/O 硬限，并用压力失速信息（PSI）检测拥塞。
 > 4. 理解五大能力集合的流转规则与 `PR_SET_NO_NEW_PRIVS` 的"前置锁"语义，能把手电筒式的 `root` 收窄成几枚能力位。
 
-## 3.0 开篇：一行命令关进"假"沙箱，然后追问它差在哪
+## 3.0 开篇：一行命令的"假"沙箱
 
 假设你接到一个任务：把一段来历不明的脚本关进一个隔离环境里跑，但不许装 Docker——既要轻，又要能在用户自己的机器上不依赖守护进程。你想起内核早就提供了命名空间（Namespace），于是打开终端敲下一行：
 
@@ -51,7 +51,7 @@ unshare --user --map-root-user --mount --uts --ipc --net --pid --fork --mount-pr
 - **Time 命名空间只平移相对时钟。** 它给 `CLOCK_MONOTONIC` 与 `CLOCK_BOOTTIME`（以及由此派生的 `CLOCK_MONOTONIC_COARSE/RAW`、`CLOCK_BOOTTIME_ALARM`）设置偏移，但**不碰 `CLOCK_REALTIME`**——墙钟一旦可被随意改写，TLS 证书校验、日志时序、cron 都会失序，内核刻意留了这一道口子。
 - **`CLONE_NEWTIME` 用不了 `clone(2)`，只能用 `clone3(2)`。** 原因是 `clone(2)` 把 `flags` 参数的低字节当作 `exit_signal`（信号号），而 `CLONE_NEWTIME` 的位值恰好落在低字节里，二者冲突。`clone3(2)`（Linux 5.3 引入）把 `flags` 与 `exit_signal` 拆成两个独立的 64 位字段（`struct clone_args` 所有字段均为 `__aligned_u64`，不再共用低字节），才腾出空间表达它。
 
-### 3.1.2 内核数据结构视图：`task_struct → nsproxy`
+### 3.1.2 `task_struct` → `nsproxy`
 
 隔离不是魔法，落到内核里就是每个进程的任务结构体 `task_struct` 里挂着一个 `nsproxy` 指针，它是该进程"此刻所处世界"的唯一真相来源：
 
@@ -76,7 +76,7 @@ struct nsproxy {
 2. **`nsproxy` 被引用计数保护，且 `mnt_ns`/`pid_ns` 的切换是"换指针"而非"拷贝数据"。** `unshare(2)` 把某个字段替换为新对象，`setns(2)` 把字段指向已有对象，代价极低，这也是命名空间能做到亚毫秒级启动的原因。
 3. **PID 命名空间是链表嵌套的。** `pid_namespace->parent` 指向上层，`level` 记录深度，因此一个进程在宿主机主机看是 PID `40012`，在容器里看是 `1`——同一 `struct pid` 在不同 level 上有多套编号。
 
-### 3.1.3 四个系统调用：`clone(2)`、`unshare(2)`、`setns(2)`、`clone3(2)`
+### 3.1.3 `clone`/`unshare`/`setns`/`clone3`
 
 | 调用 | 语义 | 典型场景 |
 | --- | --- | --- |
@@ -99,7 +99,7 @@ flowchart TD
     H --> I["后续 socket<br/>bind/listen<br/>全部落在共享<br/>netns 内"]
 ```
 
-### 3.1.4 User Namespace：Rootless 的引擎，也是攻击面的放大器
+### 3.1.4 User Namespace：Rootless
 
 User namespace 是最微妙的一块。它做的事情很简单：维护一张 UID/GID 映射表，把容器内的编号翻译到宿主机主机的编号。`uid_map` 每行三个数 `inside outside count`，意思是"容器内从 `inside` 起的 `count` 个 UID，映射到宿主机的 `outside` 起"。手动建立映射的完整过程如下（**需要 root**，因为 `nsenter` 加入他者 user ns 要求特权）：
 
@@ -137,9 +137,9 @@ wait "$PID" 2>/dev/null || true
 
 正因为这条链反复被利用，Debian 长期用 `kernel.unprivileged_userns_clone` sysctl 控制非特权用户能否创建 user namespace，Ubuntu 24.04 起则默认启用 AppArmor 的 `kernel.apparmor_restrict_unprivileged_userns`，对未授权程序收紧非特权 user namespace 的创建。代价是 Rootless Docker/Podman/Flatpak 等需要管理员显式放行。这是一个典型的"安全默认 vs 功能默认"权衡：内核把"是否把这条放大攻击面暴露给本地任意用户"的决定权交给了发行版策略，而非硬编码。
 
-## 3.2 文件系统根切换：从 `chroot` 到 `pivot_root`
+## 3.2 根切换：`chroot` 到 `pivot_root`
 
-### 3.2.1 `chroot` 从设计之初就不是安全边界
+### 3.2.1 `chroot` 从来不是安全边界
 
 1979 年的 `chroot(2)` 只做一件事：把进程的"根目录指针"换掉，于是路径解析里的 `/` 改指向新根。但它**不改当前工作目录、不关文件描述符、不切挂载、不降权限**。`chroot(2)` 的 man page 明确写着它不是安全防御手段。三类经典逃逸全部因此而来（以下均**需要 root**——逃逸一/二需 `CAP_SYS_CHROOT`，逃逸三靠 `CAP_MKNOD` 等而非 `CAP_SYS_CHROOT`；仅供加固后理解风险，请勿用于未授权系统）。
 
@@ -181,7 +181,7 @@ grep -a "PRIVATE KEY" /tmp/dump.bin    # 磁盘上的明文密钥被捞出
 
 这三条的根因是同一句话：**`chroot` 只改了一个指针**。它没有 `pivot_root` 换根、没有 `MS_PRIVATE` 隔离挂载传播、没有 `mknod` 拦截、没有能力收窄，所以它从来只是"目录可见性"工具，而非沙箱。
 
-### 3.2.2 `pivot_root` 的正确姿势与挂载传播
+### 3.2.2 `pivot_root` 用法与挂载传播
 
 真正切根要用 `pivot_root(2)`：它把新根提升为系统根，把旧根移动到指定子目录后整体卸载，从而让旧根从挂载树里彻底消失。`runc` 等 runtime 的标准三步是：
 
@@ -208,7 +208,7 @@ rmdir /.oldroot                            # 延迟卸载后该目录已空，�
 | `private` | 完全不传播 | `mount --make-private` |
 | `unbindable` | 私有，且不允许再被 bind | `mount --make-unbindable` |
 
-### 3.2.3 屏蔽路径（Masked Paths）与只读保护
+### 3.2.3 屏蔽路径与只读保护
 
 切了根不等于安全——`/proc/kcore`（内存镜像）、`/proc/sysrq-trigger`、`/sys/kernel/debug` 这些路径即便在新根下也可能因为 bind mount 或 proc 暴露而可读可写，读 `kcore` 能捞内核内存，写 `sysrq-trigger` 能直接让机器重启。`runc` 的做法是 **Masked Paths**：用一个空 tmpfs 或 `/dev/null` 把该路径盖住——文件被 `/dev/null` 覆盖后读出来是空内容（立即 EOF），目录被空 tmpfs 覆盖后其下的路径不再可见（访问得到 `ENOENT`），且**对目录必须盖一个空目录**（盖 `/dev/null` 只挡文件）。
 
@@ -232,7 +232,7 @@ mount -o remount,bind,ro /proc
 | 只读 bind | `mount --bind -o ro` | 写篡改 | 读取敏感内容 |
 | Masked Paths | 空 tmpfs / `/dev/null` 覆盖 | 读取与写入（内容不可见） | 需正确选文件/目录覆盖物 |
 
-## 3.3 Cgroups v2 资源治理与防 DoS 攻击
+## 3.3 Cgroups v2 资源治理与防 DoS
 
 ### 3.3.1 从 v1 多棵层级到 v2 统一层级
 
@@ -292,7 +292,7 @@ exec bash    # 在受限 cgroup 中重开一个交互 shell
 | pids | `pids.max` | 任务/线程数上限 | `fork` 返回 `EAGAIN` |
 | io | `io.max` | 按设备限速 | I/O 排队变慢 |
 
-### 3.3.3 `memory.high` vs `memory.max`，以及 OOM 行为
+### 3.3.3 `memory.max` 与 OOM
 
 这两个文件是理解 v2 内存治理的关键分野：
 
@@ -395,7 +395,7 @@ setpriv --reuid=nobody --regid=nogroup --clear-groups \
 
 Ambient 集合解决的痛点很具体：一个守护进程要**先以 root 绑定 80 端口，再把身份降到普通用户并 `execve` 子进程，同时保留 `CAP_NET_BIND_SERVICE`**。在没有 Ambient 的年代，一旦 `setuid` 到非 root，Effective 会被清空；而 Ambient 让指定的能力位"粘"在进程上，跨过这次降权与 `execve` 依然留在 Effective——这正是 systemd 的 `AmbientCapabilities=` 指令背后的内核支持，也是给服务"按需给一枚能力"的标准手段。
 
-### 3.4.3 `PR_SET_NO_NEW_PRIVS`：切断提权的前置锁
+### 3.4.3 `NO_NEW_PRIVS` 提权前置锁
 
 `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` 给进程及其全部后代设一个**单向、不可清除、跨 `fork`/`execve` 继承**的标志。设上之后：
 
@@ -653,7 +653,7 @@ cat /sys/fs/cgroup/miniso-*/pids.events    # max <计数> 表明命中上限次�
 
 预期：`pids.current` 卡在 64、`pids.events` 出现 `max N`，炸弹无法无限增殖，宿主机主机 `nproc`/负载平稳。这正是"命名空间给了视野、cgroup 兜住了 DoS"的最直观演示。
 
-## 3.6 事故复盘：CVE-2022-0492，一个被遗忘的能力检查
+## 3.6 复盘：CVE-2022-0492 能力检查
 
 **时间线**
 

@@ -6,7 +6,7 @@
 > - Use Landlock to impose a default-deny policy on paths and ports on a process without root, and articulate the division of labor between it, seccomp, and AppArmor/SELinux;
 > - Build judgment about the two paradigms of "intercepting by syscall number" versus "intercepting at semantic hooks," as the foundation for composing usable multi-layer sandboxes.
 
-## 4.0 Opening: The Permissions Were Right — So Why Was the SSH Key Still Stolen?
+## 4.0 Permissions Right, Key Stolen
 
 A company's CI pipeline runs a self-hosted runner that builds an internal web application. The runner runs under a dedicated account, `ci-runner`; directory ownership, file modes, and firewall rules are all configured flawlessly — the security review concluded "permissions are fine."
 
@@ -16,9 +16,9 @@ The answer: discretionary access control (DAC) stops its granularity at the "use
 
 Each edge holds half the picture: seccomp sees the "form of the request" (syscall number and raw register arguments) but not its "semantics" (which inode that openat actually opens); Landlock is exactly the reverse. Section 4.4 introduces host-level AppArmor/SELinux and eBPF LSM, placing the per-user, host, and process policy layers on the same map. One engineering principle runs through the whole chapter: **interception must happen at semantic hooks, not at entry numbers** — the price of violating it is told in section 4.6 with an io_uring incident postmortem, backed by real data involving roughly million-dollar-scale bounties (Google kCTF has paid out $1.8 million cumulatively, roughly $1 million of it io_uring-related).
 
-## 4.1 seccomp-bpf: A Syscall Firewall
+## 4.1 seccomp-bpf: Syscall Firewall
 
-### 4.1.1 From Strict Mode to Filter Mode
+### 4.1.1 Strict to Filter Mode
 
 seccomp (secure computing) was originally proposed by Jeff Dike and merged into the 2.6.12 kernel in 2005, taking the form of a single switch: `SECCOMP_MODE_STRICT`. Once enabled, the current process is left with exactly four usable syscalls — `read(2)`, `write(2)`, `_exit(2)`, `sigreturn(2)` — and any other invocation draws a `SIGKILL`. This design suits the extreme case of "executing a fully static, fully predictable piece of code" (Google used it at the time for Chrome's NaCl module loader) and is useless for real programs.
 
@@ -28,7 +28,7 @@ Two irreversibilities must be remembered first. First, once installed, a filter 
 
 Multiple filters stack and execute in installation order: the most recently installed runs first; if any link in the chain returns a negative action such as `KILL`/`ERRNO`/`TRAP`, the syscall is disposed of on the spot and the remaining filters never run; to let it through, every link must return `ALLOW`. Multi-threaded processes can use the `SECCOMP_FILTER_FLAG_TSYNC` flag to sync a filter to all threads, avoiding the race of installing per-thread.
 
-### 4.1.2 The Load Path: `seccomp(2)`, `sock_fprog`, and `seccomp_data` in the Kernel
+### 4.1.2 Load Path: `seccomp(2)`
 
 A cBPF filter goes through four steps — "construct, copy, verify, attach" — before it truly takes effect:
 
@@ -225,7 +225,7 @@ int main(void)
 
 Two engineering details worth noting: the filter is installed inside `main()`, so glibc's startup syscalls (relocation, `set_robust_list`, `rseq`, etc.) all happen before installation, meaning the allowlist only needs to cover the **application's runtime**. The correct pre-launch posture is to profile the actual call set with `SECCOMP_RET_LOG` or `strace -c`, then tighten item by item — copying someone else's allowlist verbatim will almost certainly kill your program dead.
 
-### 4.1.3 Three Classic Bypasses: Architecture, Multiplexing, io_uring
+### 4.1.3 Bypass: Arch, io_uring
 
 **Architecture/ABI confusion — a filter that "only reads rax" might as well not exist.** A process can switch ABI at runtime: on x86_64, `int $0x80` walks the i386 syscall table, where `execve` is number 11 instead of 59; the x32 ABI shares the x86-64 syscall table, with numbers equal to **the x86-64 numbers bitwise OR'd with `__X32_SYSCALL_BIT` (`0x40000000`)** (plus x32-specific supplementary numbers 512–547), not i386 numbers with a flag bit added; on i386 all socket calls are folded into `socketcall(102)`; ARM's OABI/EABI has additional composite multiplexed calls. If a filter compares only `nr` and ignores `arch`, an attacker — even one who controls only a single indirect jump in an exploit chain — simply switches entry instructions, and the blocked calls swagger through wearing a different set of numbers. The correct posture: the first three instructions form an architecture gate (`arch != AUDIT_ARCH_X86_64 → KILL`), treating "which ABIs are permitted" as explicit policy. But beware: x32 calls also report `AUDIT_ARCH_X86_64` in `seccomp_data.arch`, so an architecture gate alone does not stop x32 — when comparing `nr` you must also explicitly reject numbers with `__X32_SYSCALL_BIT` set (`nr & 0x40000000`), or disable the x32 ABI before loading. The demo above is exactly this architecture-gate structure. This is the mandatory opening line of Chrome's and Android Zygote's filters, and a common root cause of multiple real exploit chains around 2012.
 
@@ -235,9 +235,9 @@ Two engineering details worth noting: the filter is installed inside `main()`, s
 
 There is also one behavior that is not strictly a bypass but is often mistaken for one: **the vDSO fast path never reaches the interception point.** `clock_gettime`, `gettimeofday`, `time`, `getcpu`, and friends are computed entirely in user space by a kernel-mapped vDSO page on x86_64 and return without ever trapping — seccomp neither sees nor can block them; the availability of such calls is decided by the kernel, not by your filter. (Note that `getpid` is *not* in the x86_64 vDSO; it only appears "invisible" because glibc has cached the result in user space since 2.25.) Likewise, a `SIGSYS` handler can fake the "return value of a blocked call" and deceive your own checks — never build a security assumption on "the process's own syscalls definitely reached the kernel."
 
-## 4.2 seccomp unotify: User-Space Proxying and the Security Boundary
+## 4.2 seccomp unotify: Proxy
 
-### 4.2.1 The Mechanism: Handing Dangerous Calls to a Monitor Process
+### 4.2.1 Risky Calls to a Monitor
 
 `SECCOMP_RET_USER_NOTIF` (Linux 5.0) upgrades the filter decision into a cross-process RPC: when the filter matches, the target thread suspends in place and the kernel queues a notification (containing `seccomp_data` and a 64-bit `id`) on a monitor file descriptor; the monitor process — usually a trusted parent forked before the filter was installed — interacts with it via `ioctl(2)`:
 
@@ -249,7 +249,7 @@ There is also one behavior that is not strictly a bypass but is often mistaken f
 
 The lifecycle rules must be burned into memory: the listener fd is the entire carrier of "monitoring authority" and can be transferred via `SCM_RIGHTS` or inheritance, but **once the last reference is closed, all pending notifications for the target thread fail immediately with `ENOSYS`, and every subsequent hit fails too** — a monitor crash does not wedge the sandbox, but anything in the sandbox that depended on unotify silently turns into `ENOSYS`, so supervise and reconnect your monitor. Typical uses: the `runc`/`crun` rootless mount proxy, `mknod(2)` device-node approval (the 2019 LWN design discussion), and this section's headline scenario — **proxying a controlled `openat(2)`**: the sandboxed process may only propose "I want to open some path," the monitor process performs the actual open, and the result is sent back as a file descriptor.
 
-### 4.2.2 TOCTOU: The Pointer-Tampering Race and Why It Is Structural
+### 4.2.2 TOCTOU: a Structural Race
 
 The most dangerous temptation of unotify is step 3's "look at the argument, then allow": in the notification `args[0]` is just a **bare pointer into the target process's memory**. The classic attack sequence (an attack pattern that recurs across sandbox projects rather than a single CVE):
 
@@ -267,7 +267,7 @@ The engineering discipline compresses into three rules:
 - **Turn "check" into "do".** For path-taking calls, the monitor forms its judgment from the string in the notification snapshot and then executes the `openat` **itself** — check time and use time collapse into one, both inside the monitor's context; as for the string possibly being changed after the snapshot, what the attacker changed is "what they themselves asked for," and what the monitor opens is always the one it checked — there is no direction in which the decision can be reversed.
 - **When you must re-read memory, `NOTIF_ID_VALID` first, and expect it to prove only "the notification is still pending," not "the contents haven't changed."** Genuine tamper-proofing relies on the next rule: inject, don't reuse.
 
-### 4.2.3 `pidfd_getfd(2)`: The ptrace-Free Descriptor Injection Pattern
+### 4.2.3 `pidfd_getfd`, No ptrace
 
 Proxied opens still have a last mile: the fd number the monitor got from its `openat` is valid only in **its own** fd table — how to hand it to the sandboxed process? Linux 5.6's `pidfd_getfd(2)` provides a kernel-blessed answer. Together with `pidfd_open(2)` (5.3) it forms a pair: `pidfd_open` abstracts a process into "an unforgeable, never-recycled fd" (Chapter 3 discusses pidfd semantics), and `pidfd_getfd` (5.6) lets the caller, after passing a `ptrace_may_access(PTRACE_MODE_ATTACH_REALCREDS)` permission check, **copy** a given fd from the target's fd table into its own:
 
@@ -286,9 +286,9 @@ This closes an injection loop of "sandbox produces the socket, monitor steals th
 
 The key property of this pattern: **capability is transferred through opened file descriptors** — kernel handles bound to an inode and an open mode — rather than "a path string that can be rewritten at any time" or "a number that can be forged." Chapter 1's treatment of capability-based security lands here as concrete syscalls: a path is ambient authority; an fd is a capability handle. The interception architecture evolves from "checking requests" to "minting capabilities," and the TOCTOU attack surface disappears with it. Incidentally, this is the same design philosophy behind section 4.3's Landlock expressing rules with directory fds rather than path strings.
 
-## 4.3 The Landlock LSM: A Declarative Sandbox for Unprivileged Processes
+## 4.3 Landlock: Declarative Sandbox
 
-### 4.3.1 Design Philosophy: Self-Restriction, Policy That Only Tightens
+### 4.3.1 Self-Demotion Policy
 
 Landlock (led by Mickaël Salaün, merged into mainline in Linux 5.13) addresses precisely the second half of the opening scenario: the `ci-runner` process **itself** should not be entitled to read `~/.ssh` — even while it is legitimately running as `ci-runner`. Its division of labor with seccomp fits in one sentence: seccomp governs "which requests may be made," Landlock governs "what may be done to which resources." There are four iron rules in the design:
 
@@ -327,7 +327,7 @@ int abi = landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
 
 Note the capability boundary of the network ABI: v4 governs **local-port bind/connect** ("this process may not listen on :25," "may not connect out to any TCP port") and does not inspect remote addresses — egress allowlists by domain/remote IP are not its job; that belongs to Chapter 15's networking layer (netns + egress proxy). Don't miss the execution surface either: `LANDLOCK_ACCESS_FS_EXECUTE` has existed since ABI v1, and the kernel enforces it on a separate `bprm_check_security` hook — once `EXECUTE` is included in `handled_access_fs`, `execve` of a binary on an unauthorized path is refused outright with `-EACCES`. The demo program below does not block exec because its `handled` set **deliberately omits `EXECUTE`** (to focus on the file read/write surface), not because the kernel lacks the capability.
 
-### 4.3.2 A Complete, Working Example: Read-Only `/usr` and `./project`
+### 4.3.2 RO `/usr` & `./project`
 
 The program below locks the current process into a cage of "read-only `/usr` and `./project`, no filesystem reads or writes anywhere else," fully demonstrating ABI probing, bit-by-bit degradation, `O_PATH` rule attachment, and self-restriction (Ubuntu 24.04 / kernel 6.8, unprivileged):
 
@@ -426,7 +426,7 @@ int main(void)
 
 Three counterintuitive points to grasp when reading this program. First, **the policy contains not a single "deny" rule** — the permission bits delimited by `handled` form the default-deny domain, and the allowlist enumerates only the permitted subtrees and permission combinations; home-directory reads, `/etc` writes, `/tmp` writes all need no expression. Second, rules anchor to **the inode behind the directory fd**, not a path string — after adding the rules, rename `./project`, replace the directory, even move the mount point, and the rules still follow that inode, which shuts out the entire DAC-era trick family of "rename a directory to bypass a path rule." Third, the direction of inheritance is irreversible: even `execve("/bin/bash")` after `main` leaves bash forever inside the `/usr+project` cage (exec is not blocked in this example only because `EXECUTE` was not delimited; see the ABI-boundary note above).
 
-### 4.3.3 Composing the Two: seccomp Guards the Entry, Landlock Guards the Semantics
+### 4.3.3 seccomp & Landlock
 
 Two layers guard two doors; only together are they complete:
 
@@ -482,7 +482,7 @@ M -> A: fd injection { style.stroke-dash: 4 }
 
 The selection heuristic: **anything expressible as "path/port × read/write" goes to Landlock** (declarative policy, no profiling, TOCTOU-immune); **reach for seccomp only for what cannot be expressed that way — dynamic behavior (a particular `ioctl`, a particular number itself, thread creation)**; whatever neither can express (remote addresses, DNS, per-process-lifetime auditing) is the job of netns/proxies (Chapter 15) and eBPF telemetry (Chapter 18). Section 4.5 plants one violation in each of the "Landlock path surface + seccomp entry surface" layers to verify that neither can stand in for the other.
 
-## 4.4 Classic Mandatory Access Control and eBPF LSM: The Other Two Votes on the Host
+## 4.4 Classic MAC and eBPF LSM
 
 ### 4.4.1 AppArmor and SELinux
 
@@ -499,7 +499,7 @@ AppArmor and SELinux are the two mainstream Linux mandatory access control (MAC)
 | Place for sandbox developers | host-hardening layer, the distribution's floor | same as left, more expressive for classification/multi-tenant scenarios |
 | Requires root | yes | yes |
 
-### 4.4.2 KRSI / eBPF LSM: Runtime-Programmable Host Policy
+### 4.4.2 KRSI/eBPF LSM Policy
 
 Positioning in one sentence: Kernel Runtime Security Instrumentation (KRSI, merged in Linux 5.7, commonly called BPF LSM) lets you hang eBPF (extended BPF) programs into LSM hooks **without writing a kernel module and without rebooting**, making dynamic policy decisions over syscall semantics machine-wide — think of it as "turning section 4.3's semantic interception points into programmable sockets": the hooks live in the kernel, the logic is submitted from user space, checked by the verifier, and hot-updated instantly. The enablement conditions are `CONFIG_BPF_LSM=y` and a boot parameter `lsm=...,bpf` that includes `bpf`, with program type `BPF_PROG_TYPE_LSM`.
 
@@ -526,7 +526,7 @@ int BPF_PROG(block_shadow_write, struct file *file)
 
 Its division of labor with AppArmor/SELinux is "static floor vs. dynamic patrol": system-level MAC policy suits a long-lived foundation; KRSI suits ad-hoc rules pushed out on threat-intelligence triggers, dynamic context decisions over process lineage (who forked whom), and research/debugging — Cilium Tetragon's blocking capability is built on exactly this set of hooks. The price is replacing the policy TCB (Trusted Computing Base) with the eBPF verifier plus your own BPF code, which deserves equally serious treatment in production.
 
-## 4.5 Hands-On Lab: An Untrusted Python Process That Can Neither Read `~/.ssh` Nor Connect Out
+## 4.5 No `~/.ssh`, No Egress
 
 Goal: build a `sandbox` wrapper that first stacks a Landlock ruleset onto itself (`/usr` and `/etc` read-only, the current directory read-write), then installs a seccomp denylist (`socket(AF_INET/AF_INET6)`, `ptrace`, `process_vm_readv/writev`, the io_uring trio), and finally `execvp`s the target command. An untrusted script `victim.py` then tries both attack paths at once — reading an SSH private key and connecting out — and hits a different wall each time.
 
@@ -711,7 +711,7 @@ cc -O2 -Wall -o sandbox sandbox.c
 
 Each of the three lines proves one thing: the `Errno 13` (`EACCES`) in `[1]` comes from **Landlock's LSM hook** — python was able to issue `openat` normally (the entry was not blocked) and died at the semantic check; the `Errno 1` (`EPERM`) in `[2]` comes from **seccomp's `ERRNO` action** — `socket(2)` never entered the kernel implementation at all, so there was never even a `connect` to attempt; `[3]` shows that work inside the allowlist is unharmed — neither layer is firing false alarms. The negative control: running `python3 -E -S victim.py` bare succeeds on both paths (the key's contents appear in the output), proving the blocks come from the sandbox and not the environment. `strace -e trace=openat,socket ./sandbox python3 -E -S victim.py 2>&1 | tail` re-verifies the same conclusion from the syscall layer. Finally, run the combined experiment to internalize the 4.3.3 division-of-labor table: **comment out `seccomp_denylist()` and rerun** — `[2]` no longer reports `EPERM` but hangs on connect until timeout (policy absent; network reachability depends on the host); **comment out `landlock_setup()` and rerun** — `[1]` becomes `LEAKED!! 'PRIV-BAIT-DO-NOT-LEAK\n'`. Each layer covers its own segment; neither can substitute for the other.
 
-## 4.6 Incident Postmortem: io_uring — the Skeleton Key "Legally Allowed" by seccomp
+## 4.6 Postmortem: io_uring Bypass
 
 - **2019-05** Linux 5.1 merges io_uring: one `io_uring_setup(2)` plus repeated `io_uring_enter(2)` lets the kernel perform on your behalf nearly all I/O semantics — open/read/write/connect/epoll and more — with arguments passed through a user-space shared-memory ring.
 - **2019–2020** the sandbox community spots the structural problem: a process whose allowlist says "only read/write/io_uring_enter" can, the moment it gains the right to create a ring, fold **arbitrary file and network operations** into `io_uring_enter` submissions — seccomp's entry decision point cannot see SQE contents. LWN recorded the arrival of the companion fix in 2020-07 (since 5.10: create the ring with `IORING_SETUP_R_DISABLED` → install an irrevocable opcode allowlist via `IORING_REGISTER_RESTRICTIONS` → enable).
@@ -727,7 +727,7 @@ Each of the three lines proves one thing: the `Errno 13` (`EACCES`) in `[1]` com
 
 **Lessons.** (1) A "syscall allowlist" is not a "capability allowlist"; every interface that folds many semantics into one call (historically `socketcall` and the `ioctl` multiplex, today io_uring) must be audited on its own. (2) The closer the interception point is to the semantics, the more trustworthy — this chapter has said this same conclusion forwards and backwards four times, and io_uring is its most expensive proof. (3) Performance features have no business appearing on the attack-surface inventory of untrusted code: for sandbox scenarios, default-off is often the only correct answer.
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs and Selection Guidance
 
 | Mechanism | Granularity | Interception point | Who deploys | Needs root | Revocable | Covers io_uring folded calls | Typical users |
 | --- | --- | --- | --- | --- | --- | --- | --- |

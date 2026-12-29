@@ -7,7 +7,7 @@
 > 3. Master a set of verifiable, production-grade hardening checklist, and map every switch to a concrete kernel mechanism and a verification command.
 > 4. Establish a decision boundary: judge whether a workload is adequately served by a "hardened container," or must be upgraded to a user-space kernel (gVisor, chapter 7) or a MicroVM (chapter 9).
 
-## 6.0 Opening: A Security Review in Progress
+## 6.0 A Security Review in Progress
 
 In the review conference room, the development lead flipped the architecture diagram to its last page: "All jobs run in Docker, so the code the Agent executes is isolated." The red team did not argue. They simply asked for one test machine that could run `docker run`.
 
@@ -22,9 +22,9 @@ Minute 10: the red team logged in successfully from the bastion via `ssh root@<h
 
 But the real bad news is this: even after `--privileged` is taken away, the conclusion does not flip. A standard OCI container shares the host kernel; a single kernel privilege-escalation vulnerability, a single leaked file descriptor from the runtime, or one mounted-in `/var/run/docker.sock` can each stand in for `--privileged` (the full escape chain is detailed in chapter 20). This chapter translates the four words "shared kernel" into verifiable facts, and then answers two questions: what hardening can actually buy, and whether what it buys is what you think it buys. On the Isolation Spectrum from chapter 1, the container sits at the "shares the most, starts the fastest, weakest boundary" end; this chapter quantifies that position down to the field and system-call level.
 
-## 6.1 The Fate of a Shared Kernel: Why a Standard Container Is Not a Strong Sandbox
+## 6.1 Shared Kernel: Weak Sandbox
 
-### 6.1.1 A Container Process Is Just an Ordinary Process on the Host
+### 6.1.1 Just a Host Process
 
 First, break the intuition that "a container is a little black box." Start a container:
 
@@ -55,7 +55,7 @@ pid -> pid:[4026532694]   cgroup -> cgroup:[4026532695]   uts -> ...
 
 The former is a control-group path (chapter 3); the latter is a set of namespace inode numbers it references. In other words: **a container = an ordinary process + a few namespace references + a cgroup label + a root directory swapped out by `pivot_root(2)`**. Its instructions and system calls all run on exactly the same kernel code path as a host process.
 
-### 6.2 A Namespace Only Separates the View, Not the Kernel Code Path
+### 6.2 Only View, Not Kernel
 
 What a namespace does is "swap in a different lookup table": the same `getpid(2)` returns a different value, the same `/` maps to a different root dentry, the same `bind(2)` hits a different port table; it does not replace **the implementation that interprets and executes these requests**. Chapter 3 covered the mechanism from `task_struct->nsproxy`; here are the security-side corollaries:
 
@@ -76,7 +76,7 @@ $ docker run --rm --pid=host --privileged alpine sh -c 'cat /proc/uptime'
 
 The `/proc/uptime` and `/proc/loadavg` a container reads differ from the host's values at the same moment by only a few milliseconds, and `/proc/cmdline` is the host kernel's boot parameters. This is not a vulnerability but the direct manifestation of "shared kernel": these files have no corresponding namespace. They are simultaneously a side channel (chapter 16 discusses timing noise when reasoning about same-host density) and a fingerprint source (a container can infer host load from them and tell whether it is running on a CI machine).
 
-### 6.1.3 The Three Exposure Surfaces of the Default Configuration
+### 6.1.3 Three Default Surfaces
 
 **(1) The default seccomp filter is a "compatibility-first" allowlist.** Docker/containerd use the built-in `builtin` profile (maintained by the moby project; Docker 23 renamed the original `default` to `builtin`, and it is now maintained separately from the main repo as an independent Go module). Its structure is: `defaultAction = SCMP_ACT_ERRNO`, `defaultErrnoRet = 1` (so an unlisted call returns `EPERM`), plus 30 allow-rule groups, expanded separately for x86_64 and aarch64 to 401 system-call names each (414 after cross-architecture deduplication; the figures are measured from moby v27.4.1's `profiles/seccomp/default.json`). Set against chapter 4's conclusion: treating the kernel call table as a firewall's destination-port allowlist, the sheer volume this allowlist opens far exceeds most people's intuition.
 
@@ -139,9 +139,9 @@ CapBnd: 00000000a80425fb          # the bounding set still holds the full defaul
 
 The current effective/permitted set is indeed empty, but the bounding set has not been narrowed: any setuid-root program or any binary carrying a file capability, once executed, can reclaim those capabilities. For `--user` to truly mean anything, you must simultaneously use `--cap-drop=ALL` and `--security-opt no-new-privileges` (measured in section 6.4).
 
-## 6.2 OCI Specification and the Internal Mechanism of the Container Runtime
+## 6.2 OCI Spec/Runtime Internals
 
-### 6.2.1 The Full Picture of `config.json` Security Fields
+### 6.2.1 `config.json` Fields
 
 Every high-level CLI `--security-opt`/`--cap-drop`/`--read-only` ultimately lands on a few fields of the OCI Runtime Spec. Reading this table well means never again guessing "what did this switch actually change." The "default (Docker 29 + runc 1.5)" column is taken from real container state files.
 
@@ -164,7 +164,7 @@ Every high-level CLI `--security-opt`/`--cap-drop`/`--read-only` ultimately land
 
 Two cautions. First, `process.cwd` has long been treated as a "convenience field," and section 6.6 shows how it became an escape entry point. Second, Kubernetes' `securityContext` maps one-to-one onto this table (`allowPrivilegeEscalation` → `noNewPrivileges`, `capabilities.drop` → `process.capabilities`, `readOnlyRootFilesystem` → `root.readonly`), and the `restricted` tier of the Pod Security Standards is the declarative version of this chapter's 6.4 checklist.
 
-### 6.2.2 From `containerd` to `runc`: The Process Startup Chain
+### 6.2.2 `containerd` → `runc`
 
 First, the measured process tree (inside Docker Desktop's LinuxKit VM, observed with `--pid=host`):
 
@@ -209,7 +209,7 @@ There are three details in this chain that security reviews repeatedly overlook.
 
 **(3) The PID-reuse race.** The shim needs to know "is the pid I am watching the original container process?" The traditional method is a double check of pid + the `/proc/<pid>` start timestamp, which still leaves a window. runc 1.2 onward provides `--pidfd-socket`, letting the managing process obtain a pidfd for the container init directly at creation time (chapter 4 covered the relationship between pidfd and TOCTOU), eliminating the ambiguity by mechanism.
 
-### 6.2.3 OverlayFS: Copy-on-Write, Whiteout Files, and the Real Isolation Boundary
+### 6.2.3 OverlayFS: CoW Boundary
 
 An image layer is a read-only directory, the container's writable layer is another directory, and the two are stacked by a union filesystem (OverlayFS). The real parameters can be seen in the host's `/proc/mounts` (truncated):
 
@@ -250,11 +250,11 @@ From this we get three boundary conclusions:
 2. **The upper layer is an ordinary directory on the host.** The container's root writing `/etc/passwd` is, to the host, a host process writing `/var/lib/docker/overlay2/*/diff/etc/passwd`. What keeps a container from escaping this tree is namespaces and DAC, not OverlayFS.
 3. **The lower layers are shared by every container built from the same image.** One poisoned image layer hits every instance at once, so in the container model an image signature and an SBOM (chapter 2) are **isolation measures**, not compliance decorations; and precisely because overlay cannot stack on itself, running a container inside a container needs an extra mechanism (6.3.3's Sysbox solves it with an implicit host mount).
 
-## 6.3 Rootless Containers and Enhanced Runtimes
+## 6.3 Rootless, Enhanced Runtimes
 
 The meaning of Rootless is often misstated as "safer, because it isn't root." A more accurate statement is: **Rootless does not reduce the capabilities inside the container; it changes the Blast Radius after an escape** — what the escapee gets is an ordinary user identity on the host, not uid 0.
 
-### 6.3.1 RootlessKit: A Parent-Child Two-Process Model + User-Space Networking
+### 6.3.1 RootlessKit: 2 Proc + Net
 
 Docker's rootless mode and nerdctl rootless are both built on RootlessKit. Its skeleton is a parent-child two-process model:
 
@@ -265,7 +265,7 @@ The mapping for the user namespace relies on one friendly kernel rule: a process
 
 Three high-frequency pitfalls: a missing entry in `/etc/subuid`+`/etc/subgid` (the mapping fails outright); `user.max_user_namespaces` tuned to 0; Ubuntu 23.10/24.04 enabling `kernel.apparmor_restrict_unprivileged_userns=1` by default, so unauthorized programs are denied even `unshare(CLONE_NEWUSER)`.
 
-### 6.3.2 Podman: A Two-Process Model with No Daemon
+### 6.3.2 Podman: 2 Proc, No Daemon
 
 Podman's official manual puts it as "when Podman starts a container it actually runs conmon first, and conmon then runs the OCI runtime." This two-process model is its biggest structural difference from the traditional architecture:
 
@@ -280,7 +280,7 @@ $ ps -eo pid,ppid,args | grep -E 'conmon|crun'
 
 **The cost of Rootless** must be spelled out clearly: low ports need RootlessKit's port driver or tuning `net.ipv4.ip_unprivileged_port_start`; network-configuration abilities such as `tc`, direct `iptables` edits, and `AF_PACKET` are not within the scope of a user namespace; CNI/bridge and `--privileged`-style requirements largely cannot be met; many files under `/proc` and `/sys` become read-only or invisible.
 
-### 6.3.3 Sysbox: Running systemd and Docker-in-Docker Inside a Container
+### 6.3.3 Sysbox: systemd + DinD
 
 Workloads like `systemd`, Docker-in-Docker, and K3s will not run in a standard container, and the reason is not insufficient capability bits but that they need to read and write kernel interfaces that are **not namespaced**: `/proc/sys`, `/sys/fs/cgroup`. The traditional fix is `--privileged` (give up isolation). Sysbox's fix inserts a FUSE proxy between the container and the real procfs/sysfs.
 
@@ -294,9 +294,9 @@ Per the official design document, Sysbox consists of three components: `sysbox-r
 
 Engineering conclusion: Sysbox trades "replacing `--privileged` with a controlled host daemon" for the usability of system containers. It is far better than `--privileged` (enforced user namespace, procfs/sysfs virtualization, container processes unprivileged on the host), but `sysbox-mgr` is a resident privileged process, **so it enters the Trusted Computing Base (TCB)**, and the seccomp surface is deliberately widened. Therefore: CI runners, build machines, K8s-in-K8s and other **semi-trusted** workloads are a good fit; untrusted LLM-generated code is not — that needs another kernel (chapter 7) or another kernel (chapter 9).
 
-## 6.4 Deep Container Hardening Checklist and the Decision Boundary
+## 6.4 Hardening List, Decisions
 
-### 6.4.1 Checklist: the Mechanism and Verification Method Behind Each Switch
+### 6.4.1 Checklist: Mechanism
 
 | Hardening switch | Kernel mechanism | Measured verification | What it does not block |
 | --- | --- | --- | --- |
@@ -313,7 +313,7 @@ Engineering conclusion: Sysbox trades "replacing `--privileged` with a controlle
 
 On the Kubernetes side this corresponds to `securityContext` (see the end of 6.2.1) and the Pod Security Standards `restricted`; turning this table into an admission policy (OPA Gatekeeper / Kyverno) is more effective than pasting it on a wiki.
 
-### 6.4.2 A Custom seccomp: Subtract from `builtin`, Do Not Add Up from the Empty Set
+### 6.4.2 seccomp: Subtract builtin
 
 Writing an allowlist from scratch immediately collapses on compatibility (chapter 4 covered this curve). The workable engineering path is: **use `builtin` as the baseline and delete the exceptions you do not need.** The single most valuable cut is deleting the `CAP_SYS_ADMIN` exception group — on many teams the `--cap-add SYS_ADMIN` was carried in by some Dockerfile, and that rule in seccomp magnifies "SYS_ADMIN added" into "mount/setns/open_tree all pass."
 
@@ -341,7 +341,7 @@ unshare(CLONE_NEWUSER)     FAIL errno=1 (Operation not permitted)
 
 The retained `clone` mask rule was left untouched, so multi-threaded programs work as usual (Go/JVM rely only on `clone` without `CLONE_NEW*`). Three practical reminders: the file in `--security-opt seccomp=<path>` is read by the **client** (measured: when the file exists only on the host running the daemon and not on the client, `docker` reports `opening seccomp profile ... failed` outright), so distribute the profile with CI rather than scattering it across `/etc` on every node; do not take the lazy way out and write `seccomp=unconfined`, that is equivalent to turning off all 30 rules; to collect the real call set use `strace -f -c -e trace=%desc`, or temporarily set `unconfined` with `auditd` to observe and then reconstruct the allowlist one call at a time.
 
-### 6.4.3 Three Things Hardening Cannot Buy
+### 6.4.3 What Hardening Can't Buy
 
 The experiments in section 6.5 will demonstrate the first point concretely; here are the conclusions up front:
 
@@ -359,7 +359,7 @@ So the decision boundary is not "is a container secure enough," but "the cost of
 | **LLM-generated code / Agent tool execution** | Untrusted (may be prompt-driven) | Enforce gVisor / MicroVM; do not treat the container as the only boundary | The code cannot be statically audited, and prompt injection makes its behavior equivalent to attacker-controlled (chapter 2) |
 | Multi-tenant on one host + fully untrusted + must withstand kernel 0day | Adversary-grade | MicroVM + Jailer + seccomp + zero-trust egress (chapters 9, 15) | Requires the separate-kernel boundary |
 
-## 6.5 Hands-On Lab: One Malicious Sample, Three Configurations
+## 6.5 Lab: One Sample, 3 Configs
 
 **Environment requirements**: Linux 5.15+, Docker 24+ or Podman 4.9+; building the image needs root or rootless Podman. The measured environment for this text is Docker Desktop's LinuxKit VM (kernel 7.0.14-linuxkit, aarch64, Docker 29.9.2, runc 1.5.2); field semantics and `errno` values are consistent with Ubuntu 24.04 + Docker 27.
 
@@ -563,7 +563,7 @@ podman run --rm \
   ch06/probe:latest
 ```
 
-## 6.6 Incident Postmortem: CVE-2024-21626 (Leaky Vessels)
+## 6.6 CVE-2024-21626: Leaky Vessels
 
 ### Timeline and Scope of Impact
 
@@ -576,7 +576,7 @@ podman run --rm \
 
 What makes it special is that **one root cause yields four attacks**, and the highest-scoring one is not the most dangerous.
 
-### Mechanism: How One fd Became the Host Filesystem
+### Mechanism: fd → Host FS
 
 ```d2
 # runc container escape: leak → attack → fix
@@ -617,7 +617,7 @@ All four links are indispensable:
 
 `runc`'s own analysis states plainly: the two variants that actually break out from inside the container are more dangerous than the highest-CVSS one, because they do not require a user to run a malicious image.
 
-### The Fix: Four Things, Three of Them Unrelated to This Specific Leak
+### The Fix: Four Unrelated Things
 
 The `runc` 1.1.12 patch is a textbook sample of defense in depth — **first plug the hole, then make holes of the same kind unexploitable**:
 
@@ -637,7 +637,7 @@ The `runc` 1.1.12 patch is a textbook sample of defense in depth — **first plu
 
 The same advisory also named other runtimes in passing: `crun`, `youki`, and `LXC` had **no** exploitable leak at the time, but all lacked the `getcwd() != ENOENT` check and the `close_range(3, UINT_MAX, CLOSE_RANGE_CLOEXEC)`-style proactive hygiene — that is, "not poisoned" and "immune" are two different things.
 
-### Reproduction Notes and Detection
+### Reproduction & Detection
 
 **Reproduction notes** (do this only in an isolated, disposable VM; never try it on a production or development machine): you need `runc` ≤ 1.1.11; hand `runc` a `config.json` with `process.cwd = /proc/self/fd/7` directly (bypassing the high-level CLI's workdir pre-creation logic; the fd number floats with open order, so try a few), or build an image that turns `/app` into that symlink. On a modern runtime the same action ends in a creation failure — measured on `runc` 1.5.2:
 
@@ -680,7 +680,7 @@ One easily overlooked operational fact: **upgrading `runc` does not affect alrea
 2. **A path string cannot be a basis of trust.** Measured, `readlink /proc/<container init pid>/cwd` on the host prints `/` — that is the path from the container namespace's vantage. The same string means different things in two vantages, so validation must rest on kernel semantics (`getcwd`'s `ENOENT`, `fstat`'s device number / `stat`'s root consistency), not on string-prefix comparison.
 3. **Defense in depth must cover "the implementer of the boundary itself."** seccomp, capability bits, and `--read-only` all act on the container process, yet the attack happens in the `runc` **outside** the container. Beyond Containment there must also be a floor for Proof: a runtime version inventory, `execve` audit events, and change records for an image's `cwd`/`args` are exactly the execution receipts in the container scenario. This is why chapter 18 lists host-side telemetry as a first-class citizen.
 
-## Architecture Trade-offs and Selection Advice
+## Trade-offs and Selection Advice
 
 | Approach | Where the isolation boundary is | What an escape needs | Cold start / overhead | Compatibility | Good for | Not good for |
 | --- | --- | --- | --- | --- | --- | --- |

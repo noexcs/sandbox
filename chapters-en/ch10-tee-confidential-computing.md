@@ -7,7 +7,7 @@
 > - Independently recompute a SEV-SNP launch measurement (launch digest), and explain why the three things in a remote-attestation report — "signature valid," "measurement matches," and "TCB up to standard" — are each indispensable.
 > - Describe, in the component vocabulary of Confidential Containers (CoCo), an end-to-end sandbox that is "both contained and provable" for cloud-native workloads, and judge which scenarios should not adopt confidential computing.
 
-## 10.0 Opening: Handing Model Weights to "Someone Else's Ops Team"
+## 10.0 Weights on Foreign Ops
 
 Suppose you work at a company that builds a code-completion model. Self-hosted GPUs have a four-month queue, so you sign for a cloud provider's confidential-VM instance: eight H100s, with both your customer's code and your model weights running inside. On the eve of launch, the security lead asks a question none of the previous nine chapters covered:
 
@@ -23,9 +23,9 @@ So what this chapter changes is the **assumption**, not the stacking of mechanis
 
 These three questions map respectively to 10.1 (trust-model inversion), 10.2 (hardware architecture), and 10.3 (attestation and confidential containers). The hardware boundary built for this purpose is the **Trusted Execution Environment (TEE)**, and the whole body of engineering around it is **Confidential Computing**. This is also the second formal appearance of main thread three, "containment vs. provability": chapter 2 stated the case, chapter 18 builds a host-side audit trail, and this chapter, for the first time, **turns provability into a hardware primitive**.
 
-## 10.1 Trust-Model Inversion: From "Guard Against the Guest Harming the Host" to "Guard Against the Host Harming the Guest"
+## 10.1 Trust-Model Inversion
 
-### 10.1.1 Seeing the Inversion in One Table
+### 10.1.1 The Inversion Table
 
 | Dimension | Conventional sandbox (chapters 3–9) | Confidential-computing sandbox (this chapter) |
 | --- | --- | --- |
@@ -40,7 +40,7 @@ These three questions map respectively to 10.1 (trust-model inversion), 10.2 (ha
 
 The inversion is not "a bit stricter" — it **swaps the axis of the isolation spectrum** (echoing main thread one in chapter 1). On that spectrum, this chapter's sandbox sits almost on top of chapter 9's MicroVM — CoCo is a Kata VM — and the extra layer is not stronger isolation but **provability**: once SEV-SNP/TDX is added to the same Kata Pod, "the host can't see me" changes from "the implementation was good enough that nothing went wrong" into a proposition you can prove to the tenant with a signed report.
 
-### 10.1.2 What the Hardware Actually Guarantees
+### 10.1.2 Hardware Guarantees
 
 The guarantees that the three CPUs' confidential-computing offerings provide can be compressed into three sentences:
 
@@ -50,7 +50,7 @@ The guarantees that the three CPUs' confidential-computing offerings provide can
 
 In one sentence: **what the hardware guarantees is "things a certain class of attacker cannot do," not "this code is semantically correct."** The negation list below is just as important as the guarantees above — it decides whether you should still put a seccomp inside the TEE.
 
-### 10.1.3 What a TEE Does NOT Guard Against (Engineering-Boundary Checklist)
+### 10.1.3 What TEE Can't Guard
 
 | Category | Current state | Engineering consequence |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ In one sentence: **what the hardware guarantees is "things a certain class of at
 | Logic flaws inside the guest | Produce vulnerabilities just like ordinary software | Even after attestation passes, least privilege and egress control are still needed (chapters 4/15) |
 | Measurement ≠ authorization | The report only describes "which image is running," not whether the key should be granted | The policy engine (Rego/reference values) is the actual decision point, and must default to deny |
 
-### 10.1.4 The Most Overlooked Hole: the Shared-Memory Window
+### 10.1.4 Shared-Memory Window
 
 AMD SEV encodes "whether this page is encrypted" into one of the high bits of the guest physical address (GPA), called the **C-bit (encryption bit)**: set means encrypt/decrypt under this VM's key, clear means visible in plaintext to the host. Its position depends on the CPU (bit 47 of the GPA on Milan, bit 51 on Genoa/Turin; the exact value is reported by `CPUID 0x8000001F.EAX[5:0]`), and Linux maintains it via interfaces like `cc_platform_has(CC_ATTR_MEM_ENCRYPT)` and `set_memory_decrypted()`. Every page the guest deliberately downgrades to shared for the sake of DMA — the virtqueue ring, `vhost`'s descriptors, and the bounce buffers for restricted DMA (`swiotlb`'s restricted pool on Linux) — is **plaintext and tamperable** in the host's eyes.
 
@@ -72,9 +72,9 @@ Two hard disciplines; the confidential GPU and confidential containers discussed
 - **Confidentiality direction**: plaintext data must already be encrypted by an application-layer or GPU-side key before it crosses the private/shared boundary. The reason NVIDIA's confidential GPU must place an "encrypted bounce buffer" in the host's shared memory is precisely that host DMA can touch only shared pages.
 - **Integrity direction**: the host can silently change shared-page contents (that is not overstepping — it is its own turf), so the Guest side must validate every descriptor length and every response coming from a shared buffer, or it is a repeat of chapter 9's VirtIO attack surface. Existing shared-page side-channel research works by observing the **plaintext residue and traffic shape** of bounce buffers to reconstruct model inputs — this path is not "the cipher was broken" but "the boundary was used wrong."
 
-## 10.2 Modern Hardware Confidential-Computing Architectures
+## 10.2 Confidential Computing
 
-### 10.2.1 AMD SEV-SNP: Per-VM Keys + RMP + VMPL
+### 10.2.1 SEV-SNP Internals
 
 SEV (Secure Encrypted Virtualization) entered the host kernel with Linux 4.16; SEV-ES (guest side, 5.11) fixed "even the vCPU registers are visible," but the one that makes the inversion real is **SEV-SNP (Secure Nested Paging)**: host-side KVM support only reached mainline with Linux 6.11, the guest side requires at minimum 5.19 and 6.11 is recommended (`guest_memfd` and full attestation in place).
 
@@ -93,7 +93,7 @@ PAGE_INFO = u16(0x0070) ‖ u8(page_type) ‖ u8(is_imi) ‖ u8[4](VMPL3/2/1 per
 
 The key is the final `u64(GPA)`: **the page's contents and the address it should sit at are bound into the same digest** — even copying one legitimate ciphertext page to a different GPA changes the measurement. The RMP is the runtime defense and the measurement the launch-time defense; both watch the same thing. At runtime the guest uses `VMGEXIT` + `SNP_GUEST_REQUEST` to ask the firmware for a report; the firmware signs it with its own VCEK (Versioned Chip Endorsement Key, derived from the chip-unique ID and the current TCB version) using ECDSA-P384; a verifier must validate along the ARK (AMD Root Key) → ASK → VCEK certificate chain, and the VCEK certificate must be fetched online or offline from the AMD KDS (Key Distribution Service) by chip `hwid` + TCB version. **This step fails most often in practice**: not because the cryptography is wrong, but because the TCB version of your cached VCEK certificate is older than what the chip reports.
 
-### 10.2.2 Intel TDX: a TDX Module in SEAM + Private KeyIDs
+### 10.2.2 Intel TDX: SEAM+KeyIDs
 
 Intel's route is to turn "the trusted piece of code" into a module. From chapter 8 we know VMX root lives on the hypervisor side; TDX introduces **SEAM (Secure Arbitration Mode)** and an isolated region defined by SEAMRR, inside which the **TDX Module** runs (Intel-signed code that is allowed to load only after the CPU measures it). All of the host's sensitive VM operations must go through SEAM calls (`TDH.MEM.*`, `TDH.VP.*`) requesting the module to act: the module maintains trust, the host is merely a "scheduler + mover." A guest in TDX is a **TD (Trust Domain)**.
 
@@ -103,7 +103,7 @@ Intel's route is to turn "the trusted piece of code" into a module. From chapter
 
 Linux-side timeline: the TD guest driver entered mainline with 6.2 (`/dev/tdx-guest`, whose only ioctl is `TDX_CMD_GET_REPORT0`); Quote generation moved from 6.7 onward to the TSM (Trusted Security Module) configfs interface (`/sys/kernel/config/tsm/report`) provided to QGS; and **host-side KVM's TDX support only merged into mainline in 2025 (6.16)** — this explains why essentially all confidential-VM products before 2024 ran on out-of-tree kernels.
 
-### 10.2.3 Arm CCA/RME: a Fourth World + Granule Protection Table
+### 10.2.3 Arm CCA/RME Granules
 
 Arm's idea is not "encrypt + a reverse-lookup table" but **add a world to the address space**. Trustzone originally carved the processor into three worlds — Secure / Non-secure / Root (EL3); Armv9-A's **RME (Realm Management Extension, FEAT_RME)** adds a fourth world, **Realm**, and tags each granule with a 2-bit **Physical Address Space (PAS)** label. After translation and before memory access, a **Granule Protection Check (GPC)** is inserted: it uses the **Granule Protection Table (GPT)** held by EL3 to look up which PAS the physical address belongs to, and if it disagrees with the world it raises a **Granule Protection Fault (GPF)**.
 
@@ -111,7 +111,7 @@ Why this step is critical: chapter 8 said the page tables belong to the host —
 
 Inside the Realm is managed by the **RMM (Realm Management Monitor)** — it runs in Realm EL2 and is "the hypervisor inside the guest"; the host creates a **REC (Realm Execution Context)** through RMI, and the guest kernel requests services (shared pages, interrupts, measurement extension, generating an attestation token) through **RSI (Realm Service Interface)**. The measurement model is isomorphic to the other two but named differently: when the Realm activates, the RMM computes the **RIM (Realm Initial Measurement)**, occupying slot 0 of the 5 measurement slots; at runtime `RSI_MEASURE_EXTEND` extends 4 **REM (Realm Extensible Measurement)** slots. The RMM directly generates a CBOR-format **EAT (Entity Attestation Token)** token as the report (standardized in draft-ffm-rats-cca-token), signed by a key endorsed by the platform key hierarchy; the verifier needs the platform verification key issued by the vendor — the certificate chain relies on the SoC vendor more than x86's does, which is the least mature link on the verification side of today's CCA rollout (Neoverse N3/V3, TF-RMM + the CVM project).
 
-### 10.2.4 Confidential GPU: the CPU TEE Is Only a Ticket of Admission
+### 10.2.4 GPU: TEE Not Enough
 
 Back to the opening question: the model weights lie in the H100's 80 GB of HBM, and the three mechanisms above **can't reach a single line of the video memory**. There are three layers of reasons:
 
@@ -179,7 +179,7 @@ ver -> host: { style.stroke-width: 0; style.stroke: transparent }
 
 Also remember this scheme's **frank boundaries**: the video memory itself is not encrypted (in-package probing is out of scope); inside a multi-card NVLink domain it is plaintext, so the confidential domain equals one NVLink partition; the host can always see the **size and timing** of transfers (a metadata side channel). NVIDIA's official blog (2026-09) reported a set of inference numbers where CC-on retains 96.1–98.2% of CC-off output throughput — the numbers are real, but read the premises clearly: the test platform was 8×B200 running DeepSeek-R1 (TP=8, 32K input/1K output, concurrency 1–16), and that workload was one the authors deliberately chose to **expose** overhead — long context, long output, low concurrency (heavy prefill compute, which dilutes the encrypted path's share); switch to an interactive Agent workload with frequent small H2D/D2H objects, and third-party reproductions put the overhead into the double-digit percentage range. When selecting, don't copy the percentage — copy its premises: which card generation, which kind of workload.
 
-### 10.2.5 Comparison of the Three Architectures
+### 10.2.5 The Three Architectures
 
 | Dimension | AMD SEV-SNP | Intel TDX | Arm CCA / RME |
 | --- | --- | --- | --- |
@@ -192,9 +192,9 @@ Also remember this scheme's **frank boundaries**: the video memory itself is not
 | Host-kernel minimum | KVM support Linux 6.11 | KVM support Linux 6.1x (2025) | TF-A/TF-RMM + host kernel 6.x |
 | Mental model | "Give the VM a hardware title deed" | "Replace the hypervisor with a measurable module" | "Add world labels to physical memory" |
 
-## 10.3 Remote Attestation and Confidential Containers
+## 10.3 Remote Attestation and CoCo
 
-### 10.3.1 The Measurement Chain: Who Measures Whom, and Into What
+### 10.3.1 The Measurement Chain
 
 The hardware provides only "a register you can sign"; what really matters is the **measurement chain**: at boot each link measures the next into itself, and where the chain breaks is where the trust breaks. The three vendors name things differently but share the structure:
 
@@ -208,7 +208,7 @@ The hardware provides only "a register you can sign"; what really matters is the
 
 **The kernel command line must be in the measurement** — the direct interface between this chapter and chapter 9's snapshot topic: you can shove `init=/bin/sh` into the command line, or turn off IOMMU. Measuring only the kernel bytes but not `--append` degrades the attack surface to "the host can pick which boot method to use." CoCo fixes this lesson as `initdata`: a TOML/YAML blob the deployer generates, measured into the register; after the guest boots it checks the blob's hash, and any initdata whose hash doesn't match the measurement is refused service outright — configuration is brought into the attestation as well, which is the confidential-computing answer to configuration drift.
 
-### 10.3.2 One Verification Must Nod at Three Things
+### 10.3.2 Verification Checks
 
 After receiving evidence, the verifier's judgment splits into three stages, each indispensable; the most common mistake in practice is treating the first stage's pass as "verification passed."
 
@@ -239,7 +239,7 @@ reg -> cl: 8 ciphertext image
 
 Note the order of steps 13–15: **attest first, then grant credentials.** This is the same paradigm as chapter 15's placeholder tokens — replacing "a long-lived secret" with "a small secret issued on demand after one verification per use" is exactly where main thread two (ambient authority → least authority) lands in confidential computing. The host only ever moves ciphertext and evidence: it can neither read the key nor forge the evidence (forgery would require the on-die private key).
 
-### 10.3.3 Confidential Containers: Assembling the MicroVM and Attestation Into One Pipeline
+### 10.3.3 Confidential Containers
 
 CoCo (Confidential Containers, a CNCF project) does not reinvent the sandbox; it **swaps the runtime on chapter 9's Kata and adds attestation**: Kata provides "one MicroVM per Pod" containment, the confidential runtime (QEMU/Cloud Hypervisor's `sev-snp-guest`/`tdx` modes) provides encryption and measurement, and the components inside the guest wire attestation into the container pipeline.
 
@@ -256,7 +256,7 @@ The **guest-pull change is the underrated key**. Conventional Kata has container
 
 One-line status of the managed ecosystem: Azure productizes **Confidential Containers on AKS** (SEV-SNP node pools + Azure Attestation + image reference values); on Google's side it's **Confidential GKE Nodes / Confidential Space**; the framings all converge on "a Kata-class runtime + vendor attestation service + policy-driven verification." **You can run the flow end to end without confidential hardware**: CoCo provides a sample/software TEE driver to get the "collect evidence → verify → release key" protocol stack running first — which is also the fallback for the next section's Lab.
 
-## 10.4 Hands-On Lab: Recomputing a SEV-SNP Launch Measurement on Any Dev Machine
+## 10.4 SEV-SNP Measurement
 
 **Choosing the route.** This lab takes the **offline recomputation** path: `sev-snp-measure` is a pure-Python measurement calculator that never touches hardware instructions, so it runs on an Apple Silicon laptop, on an old Xeon without SEV, even in a container. What it computes is exactly **the value a verifier needs to predict** — first compute "what measurement this firmware+kernel+initrd+command line should yield," then use it as the reference value. With real hardware, see 10.4.5/10.4.6.
 
@@ -275,7 +275,7 @@ pip install sev-snp-measure
 sev-snp-measure --version   # note the version down: different versions may differ in VMSA-construction details
 ```
 
-### 10.4.2 Laying Out the Measurement's Inputs: a Firmware Stub with ASEV Metadata
+### 10.4.2 Stub with ASEV Metadata
 
 In a real environment `--ovmf` points at a firmware build artifact (such as AmdSev's `OVMF.fd`). To be reproducible on any machine, the script below **synthesizes** a 1 MiB OVMF stub, laying out the two structures the measurement actually cares about: the **OVMF footer table** at the tail (the reset block, and the coordinates of the metadata and kernel-hashes table) and the **`ASEV` metadata** (declaring per segment which GPAs are secure memory/secrets/CPUID/kernel-hashes table).
 
@@ -339,7 +339,7 @@ printf 'fake-initrd-payload'  > initrd
 # Output: ovmf-stub.fd: 1048576 bytes, image base GPA = 0xfff00000
 ```
 
-### 10.4.3 Compute With the Official Tool, Then Hand-Compute It Again to Cross-Check
+### 10.4.3 Tool vs Hand-Check
 
 ```bash
 # ① Compute only the firmware measurement (at deploy time it is the most stable segment, so it can be pinned separately)
@@ -389,7 +389,7 @@ print("LD =", ld.hex())
 # Exactly identical to ①
 ```
 
-### 10.4.4 Two Properties You Must See With Your Own Eyes
+### 10.4.4 Seeing Two Properties
 
 **Property one: the GPA is bound into the measurement — i.e., "the host remapping will break the measurement."** The same page contents, with only the GPA moved from the firmware base to `0x1000`, and the very first digest changes:
 
@@ -435,7 +435,7 @@ Read the two together: **however sensitive the measurement is to configuration, 
 
 **Debugging log (actually hit in this lab)**: when `--kernel` doesn't match the metadata, the tool refuses to compute and reports `Error: Kernel specified but OVMF metadata doesn't include SNP_KERNEL_HASHES section`. The meaning is exactly row three of 10.3.1's table — the kernel hashes need the `SNP_KERNEL_HASHES` metadata segment to carry them, and if the firmware declares none, the kernel/initrd/cmdline cannot be brought into the measurement. On real hardware you'll usually hit this because you used a generic `OVMF.fd` without AmdSev metadata.
 
-### 10.4.5 Getting the Verifier to Run Without Hardware: Standing Up the "Attest → Release Key" Flow First
+### 10.4.5 Hardware-Free Verifier
 
 The above solves "I know how to compute it"; what's still missing is "how the verifier judges." CoCo's sample TEE driver runs the protocol stack through in a hardware-less confidential environment (**for verifying the flow and policy only; it provides no confidentiality whatsoever**, as the official docs also state):
 
@@ -470,7 +470,7 @@ attester-verify --evidence evidence.json \
 # Any single stage failing rejects the whole thing; "signature verified" never equals "safe to release"
 ```
 
-### 10.4.6 With Hardware: On-Machine Cross-Checking and Observing the Shared Window
+### 10.4.6 Cross-Check on Hardware
 
 The following commands need the corresponding CPU/firmware (EPYC Milan or newer, or Sapphire Rapids or newer with a host kernel that meets the respective threshold: the AMD line ≥6.11, the Intel TDX line a post-2025 distro kernel), and **must be executed by an ops person with root on a dedicated machine** — the irony here is that the precondition for running a confidential-computing lab is to first fully trust this host.
 
@@ -497,7 +497,7 @@ cat /sys/kernel/debug/swiotlb/io_tlb_used /sys/kernel/debug/swiotlb/io_tlb_nslab
 # the pages in this pool are plaintext in the host's eyes — the two disciplines of 10.1.4 become one command line here
 ```
 
-## 10.5 Incident Retrospective: Plundervolt — Voltage Can Beat "Hardware Guarantees" Into a Single Sentence
+## 10.5 Retrospective: Plundervolt
 
 This chapter keeps saying "hardware guarantees," so it must answer: **under what conditions do those guarantees fail**. The cleanest lesson comes from Intel SGX — the TEE feature that reached production earliest of them all, apart from this chapter's three.
 
@@ -525,7 +525,7 @@ The **root cause** is not a miscoded line but a **misclassified attack surface**
 2. **The strength of a trust boundary is set by whichever interface is easiest to misclassify.** The voltage MSR, `/dev/mem`, shared memory pages, the GPU driver in the kernel — all are things "historically deemed ops/performance interfaces." When doing a threat model, it's worth asking once specifically: **which interfaces have privilege assumptions that are inconsistent with the worst-case assumption?**
 3. **A TEE does not rescind defense in depth.** The guest still needs seccomp (chapter 4), an egress allowlist (chapter 15), and least privilege (chapter 3); the converse holds too — chapter 9's MicroVM hardening is still necessary inside a TEE, because "the host is untrusted" ≠ "the apps inside the guest are unbreakable."
 
-## Architecture Trade-offs and Selection Advice
+## Trade-offs & Selection
 
 | Your situation | Recommendation | Reason |
 | --- | --- | --- |

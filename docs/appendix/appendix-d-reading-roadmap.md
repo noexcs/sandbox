@@ -40,7 +40,7 @@
 | WebAssembly Component Model / WIT | `canonical-abi`（lift/lower）、`wasi:http/*` handler 接口 | 13 |
 | VirtIO 1.2 | virtqueue 布局、MMIO/PCI transport | 8 |
 
-## D.4 开源项目（按「先跑起来再读源码」排序）
+## D.4 开源项目：先跑起来再读源码
 
 - **Bubblewrap（`bwrap`）**：最小无 SUID 隔离引擎。读 `bubblewrap.c` 里 namespace 组装与 bind mount 顺序。→ 第 5 章
 - **runc**：读 `specconv`/`createLinux` 路径与 CVE-2024-21626 修复 commit（fd 泄漏 closeFrom）。→ 第 6 章
@@ -54,7 +54,7 @@
 - **Landlock（`landlock` crate / sandboxer 示例）**：读 ruleset 构建与 ABI 探测。→ 第 4、19 章
 - **Falco / Tetragon**：读 syscall-event 规则 DSL 与 eBPF 探针挂载。→ 第 18 章
 
-## D.5 AI 时代新威胁（持续跟踪，时效性强）
+## D.5 AI 时代新威胁
 
 - OWASP *Top 10 for LLM Applications*（尤其 LLM01 提示注入、LLM06 过度代理——2023 版编号 LLM08）。
 - Simon Willison 关于 **Prompt Injection** 与「**lethal trifecta**（私有数据 + 不可信内容 + 对外通信通道）」的系列文章。→ 第 2、15、20 章

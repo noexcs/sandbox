@@ -13,7 +13,7 @@
 | **In-process Isolate** | V8 Isolates, Deno, Cloudflare Workers | Language-runtime heap boundary (+ outer OS backstop) | < 5 ms | Very low (multiple instances share a single process) | No (JS/TS/Wasm) | No | Edge functions, ultra-low-latency lightweight scripts and API transforms |
 | **WebAssembly** | Wasmtime, WasmEdge, wasmCloud | Linear memory + guard pages + WASI capability model | Microseconds–milliseconds (AOT + instance pool) | Very low | No (must compile to Wasm) | Early exploration (proposals such as `wasi:webgpu`) | Plugin systems, MCP tool sandboxes, default-zero-permission function composition |
 
-## A.2 The Second Dimension: Security and Operational Attributes
+## A.2 Security & Ops Attributes
 
 | Family | Kernel attack-surface exposure | Escape difficulty (qualitative history) | Cold-start percentile stability | State snapshot/fork | Audit attachment point | Multi-tenant hostility tolerance |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -24,7 +24,7 @@
 | V8 Isolate | Shared host kernel + shared engine address space | An engine vulnerability = cross-tenant; relies on mitigations and sharding | Extremely good | None (stateless model) | Instrumentation inside the runtime | Medium: public-internet edge, dependent on engine health |
 | Wasm | Low (no system interface by default) | Depends on the width of the host's wiring | Extremely good | Weak (only precompiled modules are serializable; running-instance state has no built-in snapshot by default — the Wasmtime in 19.3 reports `memory_snapshot: false` outright) | Full observability on the host side | High: under a capability-minimization premise |
 
-## A.3 One-Page Decision Points (full version in Chapter 17)
+## A.3 One-Page Decision Points
 
 1. **First ask whether the workload can compile to Wasm/JS** — if so, enter the "language runtime" family, where the density and determinism payoffs are enormous.
 2. **Need a full Linux toolchain?** Yes → choose among container / gVisor / MicroVM.

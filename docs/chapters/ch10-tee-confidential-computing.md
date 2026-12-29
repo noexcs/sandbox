@@ -7,7 +7,7 @@
 > - 能独立复算一次 SEV-SNP 启动度量（launch digest），并解释远程证明报告中「签名有效」「度量匹配」「TCB 达标」三件事为什么缺一不可。
 > - 能用 Confidential Containers（CoCo）的组件语言描述一个端到端「既遏制又可证明」的云原生沙箱，并判断哪些场景不该上机密计算。
 
-## 10.0 开篇：把模型权重交给「别人家的运维」
+## 10.0 开篇：模型权重交给外部运维
 
 假设你在一家做代码补全模型的公司工作。自建 GPU 排期要等四个月，于是签了某云的机密虚拟机实例：8 卡 H100，客户代码与模型权重都在里面跑。上线前夜，安全负责人问了一个前九章都没覆盖的问题：
 
@@ -23,7 +23,7 @@
 
 这三问分别对应 10.1（信任模型反转）、10.2（硬件架构）、10.3（证明与机密容器）。为此而生的硬件边界叫**可信执行环境（Trusted Execution Environment, TEE）**，围绕它的整套工程叫**机密计算（Confidential Computing）**。这也是主线三「遏制 vs. 可证明性」第二次正式登场：第 2 章立论、第 18 章做宿主机侧审计轨迹，本章第一次**把可证明性做成硬件原语**。
 
-## 10.1 信任模型反转：从「防 Guest 害宿主机」到「防宿主机害 Guest」
+## 10.1 信任模型反转
 
 ### 10.1.1 一张表看清反转
 
@@ -50,7 +50,7 @@
 
 一句话：**硬件保证的是「某类攻击者做不到的事」，不是「这段代码语义正确」**。下面的否定清单与上面的保证同样重要——它决定你要不要在 TEE 里再放一个 seccomp。
 
-### 10.1.3 TEE 不防什么（工程边界清单）
+### 10.1.3 TEE 不防什么
 
 | 类别 | 现状 | 工程后果 |
 | --- | --- | --- |
@@ -63,7 +63,7 @@
 | 客户机内部逻辑漏洞 | 与普通软件一样会出漏洞 | 证明通过后仍需最小权限与 egress 控制（第 4/15 章） |
 | 度量≠授权 | 报告只描述「跑的是哪个镜像」，不评判该不该给密钥 | 策略引擎（Rego/参考值）才是决策点，且须默认拒绝 |
 
-### 10.1.4 最容易被忽略的洞：共享内存窗口
+### 10.1.4 易被忽略的洞：共享内存窗口
 
 AMD SEV 把「这一页要不要加密」编码进客户机物理地址（GPA）的最高位之一，称 **C-bit（加密位）**：置位表示按本 VM 密钥加解密，清零表示对宿主机明文可见。位置随 CPU 而定（Milan 为 GPA bit 47，Genoa/Turin 为 bit 51，具体值由 `CPUID 0x8000001F.EAX[5:0]` 报告），Linux 用 `cc_platform_has(CC_ATTR_MEM_ENCRYPT)` 与 `set_memory_decrypted()` 一类接口维护。凡是客户机为了 DMA 主动降为共享的页——virtqueue 环、`vhost` 的描述符、以及受限 DMA 用的跳板缓冲区（bounce buffer，Linux 上即 `swiotlb` 受限池）——在宿主机眼里都是**明文且可篡改**。
 
@@ -74,7 +74,7 @@ AMD SEV 把「这一页要不要加密」编码进客户机物理地址（GPA）
 
 ## 10.2 现代硬件机密计算架构
 
-### 10.2.1 AMD SEV-SNP：逐 VM 密钥 + RMP + VMPL
+### 10.2.1 SEV-SNP 密钥+RMP+VMPL
 
 SEV（Secure Encrypted Virtualization）自 Linux 4.16 进入主机内核，SEV-ES（客户机侧 5.11）解决「连 vCPU 寄存器都被看到」，但真正把反转做实的是 **SEV-SNP（Secure Nested Paging）**：主机侧 KVM 支持直到 Linux 6.11 才进主线，客户机侧最低 5.19、推荐 6.11（`guest_memfd` 与完整证明齐备）。
 
@@ -93,7 +93,7 @@ PAGE_INFO = u16(0x0070) ‖ u8(page_type) ‖ u8(is_imi) ‖ u8[4](VMPL3/2/1 权
 
 关键在最后的 `u64(GPA)`：**页面内容与其应处地址被绑进同一个摘要**——即使复制一页合法密文放到别的 GPA，度量也会变。RMP 是运行时防线，度量是启动时防线，两道防线盯的是同一件事。运行期客户机用 `VMGEXIT` + `SNP_GUEST_REQUEST` 向固件索取报告，固件用自己的 VCEK（Versioned Chip Endorsement Key，由芯片唯一 ID 与当前 TCB 版本派生）以 ECDSA-P384 签名；验证方要沿着 ARK（AMD Root Key）→ ASK → VCEK 的证书链校验，而 VCEK 证书需按芯片 `hwid` + TCB 版本从 AMD KDS（Key Distribution Service）在线或离线拉取。**这一步失败在实践里最常见**：不是密码学错了，而是你缓存的 VCEK 证书对应的 TCB 版本比芯片上报的旧。
 
-### 10.2.2 Intel TDX：SEAM 里的 TDX 模块 + 私有 KeyID
+### 10.2.2 TDX：SEAM 模块 + KeyID
 
 Intel 的路线是把「可信的那段代码」做成一个模块。第 8 章我们知道 VMX root 在 hypervisor 一侧；TDX 引入 **SEAM（Secure Arbitration Mode）** 与 SEAMRR 定义的隔离区间，在其中运行 **TDX 模块**（由 CPU 度量后才允许加载的 Intel 签名代码）。宿主机所有敏感 VM 操作都要经 SEAM 调用（`TDH.MEM.*`、`TDH.VP.*`）请求模块执行：模块维护信任，宿主机只当「调度器 + 搬运工」。TDX 里的客户机叫 **TD（Trust Domain）**。
 
@@ -103,7 +103,7 @@ Intel 的路线是把「可信的那段代码」做成一个模块。第 8 章�
 
 Linux 侧时间线：TD 客户机驱动自 6.2 进入主线（`/dev/tdx-guest`，其 ioctl 只有 `TDX_CMD_GET_REPORT0` 一个），Quote 生成自 6.7 起改由 TSM（Trusted Security Module）的 configfs 接口（`/sys/kernel/config/tsm/report`）提供给 QGS；而**主机侧 KVM 的 TDX 支持直到 2025 年才合入主线（6.16）**——这解释了为什么 2024 年之前的机密 VM 产品几乎都跑在带外内核上。
 
-### 10.2.3 Arm CCA/RME：第四个世界 + 粒度保护表
+### 10.2.3 Arm CCA/RME：粒度保护表
 
 Arm 的思路不是「加密 + 一张反查表」，而是**在地址空间里加一个世界**。Trustzone 原本把处理器切成 Secure / Non-secure / Root（EL3）三个世界；Armv9-A 的 **RME（Realm Management Extension, FEAT_RME）** 加入第四个世界 **Realm**，并给每个粒度（granule）打 2 bit 的**物理地址空间（Physical Address Space, PAS）**标签。翻译之后、访存之前多插一道**粒度保护检查（Granule Protection Check, GPC）**：用 EL3 掌握的**粒度保护表（GPT）**查该物理地址属于哪个 PAS，与世界不符就抛 **Granule Protection Fault（GPF）**。
 
@@ -111,7 +111,7 @@ Arm 的思路不是「加密 + 一张反查表」，而是**在地址空间里�
 
 Realm 内部由 **RMM（Realm Management Monitor）** 管理——它跑在 Realm EL2，是「客户机里的 hypervisor」，宿主机通过 RMI 创建 **REC（Realm Execution Context）**，客户机内核通过 **RSI（Realm Service Interface）** 请求服务（共享页、中断、度量扩展、生成证明 token）。度量模型与前两家同构但命名不同：RMM 在 Realm 激活时算出 **RIM（Realm Initial Measurement）**，占 5 个度量槽的第 0 槽；运行期由 `RSI_MEASURE_EXTEND` 扩展 4 个 **REM（Realm Extensible Measurement）** 槽。报告由 RMM 直接生成 CBOR 格式的 **EAT（Entity Attestation Token）** token（标准化在 draft-ffm-rats-cca-token），签名密钥由平台密钥层级背书，验证方需要厂商下发的平台验证密钥——证书链比 x86 更依赖 SoC 厂商，这是今天 CCA 落地（Neoverse N3/V3、TF-RMM + CVM 项目）在验证侧最不成熟的一环。
 
-### 10.2.4 机密 GPU：CPU TEE 只是入场券
+### 10.2.4 机密 GPU：TEE 只是入场券
 
 回到开篇的问题：H100 的 80 GB HBM 显存里躺着模型权重，而上面三套机制**一行都管不到显存**。原因有三层：
 
@@ -150,7 +150,7 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 
 ## 10.3 远程证明与机密容器
 
-### 10.3.1 度量链：谁度量谁，度量到哪里
+### 10.3.1 度量链：谁度量谁，量到哪
 
 硬件只提供「一个可签名的寄存器」，真正有意义的是**度量链**：启动时每一环把下一环度量进去，链条断裂处就是信任断裂处。三家命名不同，结构一致：
 
@@ -181,7 +181,7 @@ NVIDIA 在 Hopper（H100）上的答案是「CPU TEE + GPU 安全逻辑 + 链路
 
 注意第 13–15 步的顺序：**先证明，再给凭据**。这与第 15 章的占位符令牌是同一范式——把「长期有效的秘密」换成「一次一验后按需下发的小秘密」，正是主线二（环境权限 → 最小授权）在机密计算里的落点。宿主机全程只搬运密文与证据：既读不到密钥，也无法伪造证据（伪造需要片内私钥）。
 
-### 10.3.3 Confidential Containers：把 MicroVM 与证明拼成一条流水线
+### 10.3.3 Confidential Containers
 
 CoCo（Confidential Containers，CNCF 项目）不重新发明沙箱，而是**在第 9 章的 Kata 上换 runtime 并加证明**：Kata 提供「一个 Pod 一个 MicroVM」的遏制，机密运行时（QEMU/Cloud Hypervisor 的 `sev-snp-guest`/`tdx` 模式）提供加密与度量，客户机里的组件把证明接进容器流水线。
 
@@ -198,7 +198,7 @@ CoCo（Confidential Containers，CNCF 项目）不重新发明沙箱，而是**�
 
 托管生态一句话现状：Azure 用 **Confidential Containers on AKS**（SEV-SNP 节点池 + Azure Attestation + 镜像参考值）产品化；Google 侧是 **Confidential GKE Nodes / Confidential Space**；口径都收敛到「Kata 类运行时 + 厂商证明服务 + 策略化验证」。**没有机密硬件也能跑通流程**：CoCo 提供 sample/软件 TEE 驱动，先把「取证 → 验证 → 放行密钥」的协议栈跑起来——这也是下一节 Lab 的退路。
 
-## 10.4 动手实验：在任何一台开发机上复算 SEV-SNP 启动度量
+## 10.4 动手实验：复算 SEV-SNP 度量
 
 **路线选择。** 本实验走**离线复算**：`sev-snp-measure` 是纯 Python 的度量计算器，不碰硬件指令，因此在 Apple Silicon 笔记本、没有 SEV 的旧 Xeon、甚至容器里都能跑。它算的正是**验证方要预测的那个值**——先算出「这套固件+内核+initrd+命令行该得到什么度量」，再拿它当参考值。有硬件时见 10.4.5/10.4.6。
 
@@ -217,7 +217,7 @@ pip install sev-snp-measure
 sev-snp-measure --version   # 记下版本：不同版本的 VMSA 构造细节可能不同
 ```
 
-### 10.4.2 摆出度量的输入：一个带 ASEV 元数据的固件桩
+### 10.4.2 带 ASEV 元数据的固件桩
 
 真实环境里 `--ovmf` 指向固件构建产物（如 AmdSev 的 `OVMF.fd`）。为在任何机器上可复现，下面的脚本**合成**一个 1 MiB 的 OVMF 桩，摆出度量真正关心的两处结构：尾部 **OVMF 页脚表**（重置块、元数据与内核摘要表的坐标）与 **`ASEV` 元数据**（逐段声明哪些 GPA 是安全内存/secrets/CPUID/内核摘要表）。
 
@@ -281,7 +281,7 @@ printf 'fake-initrd-payload'  > initrd
 # 输出：ovmf-stub.fd: 1048576 bytes, image base GPA = 0xfff00000
 ```
 
-### 10.4.3 用官方工具算，再手算一遍对拍
+### 10.4.3 官方工具算，再手算对拍
 
 ```bash
 # ① 只算固件度量（部署时它是最稳定的那一段，可单独固定住）
@@ -377,7 +377,7 @@ sev-snp-measure --mode snp --vcpus 4 --vcpu-type EPYC-Milan --vmm-type QEMU \
 
 **排错记录（本实验真实踩过）**：`--kernel` 与元数据不匹配时工具拒绝计算，报 `Error: Kernel specified but OVMF metadata doesn't include SNP_KERNEL_HASHES section`。含义即 10.3.1 表第三行——内核摘要需要 `SNP_KERNEL_HASHES` 元数据段承载，固件没声明就无法把内核/initrd/cmdline 纳入度量。真机上遇到它，多半用了不带 AmdSev 元数据的通用 `OVMF.fd`。
 
-### 10.4.5 无硬件跑通验证器：把「证明 → 放行密钥」流程先立起来
+### 10.4.5 无硬件跑通验证器
 
 上面解决的是「我知道怎么算」，还缺「验证方怎么判」。CoCo 的 sample TEE 驱动可在无机密硬件环境下跑通协议栈（**只用于验证流程与策略，不提供任何机密性**，官方文档同样声明）：
 
@@ -412,7 +412,7 @@ attester-verify --evidence evidence.json \
 # 任一段失败即整体拒绝；「验签成功」永远不等于「可以放行」
 ```
 
-### 10.4.6 有硬件时：真机对拍与共享窗口观测
+### 10.4.6 有硬件：真机对拍与共享窗口
 
 以下命令需要对应 CPU/固件（EPYC Milan+，或 Sapphire Rapids+ 且主机内核达到相应门槛：AMD 线 ≥6.11，Intel TDX 线为 2025 年后的发行版内核），且**必须由有 root 的运维在专用机器上执行**——这里的讽刺是：跑机密计算实验的前提，是先完全信任这台宿主机。
 
@@ -439,7 +439,7 @@ cat /sys/kernel/debug/swiotlb/io_tlb_used /sys/kernel/debug/swiotlb/io_tlb_nslab
 # 该池里的页在宿主机眼里是明文 —— 10.1.4 的两条纪律在这里变成一行命令
 ```
 
-## 10.5 事故复盘：Plundervolt——电压能把「硬件保证」打成一句话
+## 10.5 事故复盘：Plundervolt
 
 本章反复说「硬件保证」，就必须回答：**这些保证在什么条件下会失效**。最干净的一课来自 Intel SGX——本章三家之外最早进生产的 TEE 特性。
 

@@ -6,7 +6,7 @@
 > - Unify the process-level, Firecracker, and Wasmtime backends under one "policy-driven" scheduling entry point via the `SandboxDriver` trait.
 > - Verify with an automated red-team script that defense in depth genuinely stops six classes of typical attacks, and keep it guarding CI long-term.
 
-## 19.0 Opening: The Engineering Problem and the Core Contradiction
+## 19.0 Problem & Contradiction
 
 Last year a team shipped an AI coding agent that executes model-generated code. Their security-review checklist looked impeccable: it ran in Docker, the default seccomp profile was on, capabilities were dropped, and egress was restricted with a single `iptables` rule. Three months later, during an internal audit, the security team found that the host had been taken over as root — tracing it back, the culprit was neither the model nor that `iptables` rule, but an runc file-descriptor leak that had no public identifier at the time (later disclosed as CVE-2024-21626 "Leaky Vessels"; see Section 19.5 and Chapter 20). The unsettling part: **every item on the checklist was "configured correctly," yet the combination still fell.**
 
@@ -23,7 +23,7 @@ One motivation runs through the whole chapter: **depend on no single layer.** Th
 
 Calling this "production-grade" does not mean it is more secure than Docker; it means it meets three checkable engineering criteria: intent is singular (one policy, no second source of truth hidden in command-line flags or source constants), decisions are auditable (every veto and every grant lands in the same audit stream), and behavior is regressable (the same policy plus the same attack may be red in CI today but cannot go green tomorrow). These three are exactly what "patching on top of off-the-shelf pieces" least manages to hold: a patch's intent is scattered across code comments, and nobody re-runs the full suite against a patch's boundary. This chapter turns the three into a skeleton with `minisb`: the policy layer converges intent, the engine layer executes it, the audit layer records independently, and the red-team layer falsifies. The book's three throughlines — the isolation spectrum, the permission-paradigm shift, and Containment & Proof — recur in every interaction among these layers.
 
-## 19.1 The Declarative Policy Specification: Making Composition Auditable
+## 19.1 Auditable Policy Spec
 
 `minisb`'s entry point is not command-line arguments but a `policy.yaml`. It is the concrete carrier of the book's Principle of Least Authority (POLA) and capability security: the policy has no "what to open for the container," only "which capability handles the sandbox was handed" — readable/writable paths, connectable ports, replaceable credential placeholders. Anything not named in the policy does not exist by default (Default-Deny).
 
@@ -99,7 +99,7 @@ spec:
 
 Every section of this YAML traces back to a specific chapter: `mounts`/`maskedPaths` are Chapter 3's mount namespaces, `limits` is Chapter 3's cgroup v2, `network.egress` is Chapter 15's egress allowlist, `credentials` is Chapter 15's placeholder tokens, `audit` is Chapter 18's provability. The policy itself is the book's table of contents.
 
-### Parsing and Validation: Keeping Dangerous Combinations Out at the Parse Stage
+### Parsing: Bad Combinations Out
 
 Policy parsing is not done once `serde_yaml::from_str` returns. The validator must catch "composition-level" errors **before execution** — which is exactly why the runc incident was not caught earlier: every field looked valid in isolation, and only the combination was lethal. `minisb`'s policy validator enforces the following hard rules:
 
@@ -206,13 +206,13 @@ drv -> b2
 drv -> b3
 ```
 
-## 19.2 The Core Engine: Four-Module Implementation
+## 19.2 Core Engine: 4 Modules
 
 The engine's target platform is Ubuntu 24.04 / Linux 6.8+, and it needs root (or a delegated cgroup subtree plus an unprivileged user namespace). The tech stack stays consistent throughout the book: `nix` for syscall wrappers, the `landlock` crate to load file-system/port rules, `seccompiler` (from rust-vmm, the very one Firecracker uses) to compile seccomp filters, `tokio` to drive the proxy's and audit's async loops, with `serde`/`serde_yaml` to parse the policy and the `caps` crate to manage capability bits.
 
 The four modules below are the materialization of the book's four capability lines.
 
-### Module 1: The Process Isolator (clone3 + All Namespaces + pivot_root + cgroup v2)
+### Module 1: clone3/pivot_root/cgroup
 
 This is the culminating synthesis of Chapter 3. The mechanism details are primarily Chapter 3's job; here we discuss only the **composition order** — and composition order is exactly where the security lies. `minisb` chooses `clone3(2)` (introduced in Linux 5.3) to carry all namespace flags in one shot, rather than `fork` first and then several `unshare(2)` calls: one syscall into the new namespaces eliminates the intermediate-state window of "already forked but not yet in a namespace" (TOCTOU, see Chapter 4).
 
@@ -393,7 +393,7 @@ ch -> sb: 10: execve
 
 Hidden in the parent's three tasks is Module 1's sneakiest failure mode: the **`uid_map` race**. Once `clone3` returns with `CLONE_NEWUSER`, the child is immediately in the new user namespace, but its `uid_map` is still empty — the kernel maps its uid to the overflowuid, so any access to a host-owned file returns `EPERM`. If the child races ahead to `pivot_root` or `openat` before the parent has written `uid_map`, it gets an error indistinguishable from "the permission was genuinely denied," causing intermittent startup failures. `minisb` nails this shut with an anonymous `socketpair` handshake: the child's first act after entering is to block on a `read` over the socket; the parent writes `uid_map`/`gid_map` (and `deny`-writes `setgroups` first, otherwise writing `gid_map` unprivileged gives `EPERM` outright), then `write`s one byte to release the child, which only then continues the mount sequence. This kind of pit — "safe only when the order is right, intermittently failing when it is not" — is exactly why composable sandboxes trip up more than single-layer wrappers, and why they all the more need the Section 19.4 red-team regression.
 
-### Module 2: Landlock + seccomp (Tightening the File System and Syscalls)
+### Module 2: Landlock + seccomp
 
 Chapter 4 explained their division of labor thoroughly: **seccomp guards "can this syscall be called, and with what arguments," Landlock guards "what can be done to this path/this port."** The former is a syscall-granularity allowlist; the latter is capability-additive file/network access control that tightens as it is inherited down the process tree. `minisb` uses Landlock to express the policy's `mounts`/`network.egress`, and seccomp to express "expose only the minimal syscall surface."
 
@@ -544,7 +544,7 @@ async fn supervise(notify_fd: i32, id: &str, log: &AuditLog) {
 
 One should especially appreciate here that **seccomp and Landlock are two orthogonal cuts**: a fork bomb is stopped by seccomp (`clone` is not in the allowlist, calling it gives `EPERM`) with `pids.max` as backstop (see Module 4); whereas "connecting to a port it **should not**" is stopped by Landlock network rules — whose rule object is only a port number (`NetTcpConnect::new(port)`), which does not recognize host names and cannot express a host:port combination like `pypi.org:80`; "connecting to a host it **should not**" is verified by Module 3's proxy at the host:port level. The policy's `egress` writes `pypi.org:443`, but what lands in Landlock is only the port number 443. The seccomp layer does not care about the specific address at all (the `connect` address is a user-space pointer, invisible to BPF). Any design that hands "network isolation" solely to seccomp is half-empty — exactly the point Chapter 15's "egress is the boundary" stresses repeatedly, and in `minisb` it is jointly cashed out by Landlock + Module 3's proxy.
 
-### Module 3: The Placeholder Credential Proxy (a tokio Transparent Proxy)
+### Module 3: Credential Proxy
 
 Chapter 15 gave the paradigm of "the secret never enters the sandbox": the sandbox sees only the placeholder `__PYPI_TOKEN__`; the real key is substituted by a local proxy at egress time, and only for requests that match a `match` rule. `minisb`'s proxy listens on the policy's `proxyListen` and does two things: **CONNECT allowlist verification** (any host:port not in `egress` gets a `403`) and **HTTP header placeholder substitution** (the real value is fetched from the upstream credential custodian over mTLS).
 
@@ -639,7 +639,7 @@ async fn substitute_placeholders(h: &[Header], target: &HostPort, creds: &[CredR
 2. **Credential leases and auditing**: each substitution writes one audit event (which placeholder, which egress it matched, the which-th call), never recording the real value. This is a direct application of Chapter 18's "the audit must not become a leak point."
 3. **Guard against DNS rebinding**: the allowlist check must re-check the **resolved IP** at `connect()` time, or `pypi.org` resolving to `169.254.169.254` would bypass the host-level allowlist (the classic cloud-metadata SSRF trick).
 
-### Module 4: Audit + Reclaim (cgroup events / PSI → Kill the Process Tree → JSONL)
+### Module 4: Audit + Reclaim
 
 Chapter 18 argued for "independent host-side observation." `minisb` reclaims and audits on two legs: cgroup v2's events and Pressure Stall Information (PSI) for **active circuit-breaking**, and JSONL for **evidence retention**. Compared with a home-grown eBPF collector (the `execsnoop` integration idea is discussed below), the cgroup interface needs no privilege and has clear semantics — the right trade-off within a 3,000-line budget.
 
@@ -707,7 +707,7 @@ The audit output is **JSONL, one JSON per line** — naturally appendable, `jq`-
 
 On the reclaim line there are two easily overlooked edges. **The first is cgroup's "no internal process constraint"**: if `minisbd` writes a child into a parent cgroup that has processes of its own attached, writing `cgroup.procs` fails (v2 requires threads to attach only to leaf nodes), so the engine always `mkdir`s a dedicated leaf group (`/sys/fs/cgroup/minisb/j42`) before migrating. **The second is the `cgroup.kill` version gate**: `cgroup.kill`, which SIGKILLs the whole group in one step, only exists from Linux 5.14 on; older kernels must fall back to "read `cgroup.procs`, kill one by one + freeze," and this fallback logic is selected by `uname` probing in the full implementation. The PSI threshold is not "lower is better" either — a brief spike in `memory.pressure`'s `some avg10` is often just normal jitter from page-cache reclaim, so `minisb` uses hysteresis ("escalate only after N consecutive rounds above threshold") to avoid falsely killing a task about to recover on its own; this is also a miniature of Chapter 16's high-density scheduling where "PSI serves as both admission control and circuit-breaker."
 
-### The Engine's Code Tree and Module Boundaries
+### Engine Code Tree and Boundaries
 
 The four modules are not four parallel functions but subsystems with clear boundaries: policy types and validation live in `policy/`, shared read-only by every module; the isolator splits into a parent side (`clone.rs`) and a child side (`child.rs`), the two synchronized over an anonymous socket; the filters and the proxy are independent of each other; the auditor depends only on the cgroup file-system interface and depends on no module in reverse. It is exactly this "policy as root, modules one-directionally dependent" topology that lets the 19.4 red-team script replace only the policy file without touching the engine. The full code tree is below (where the ~3,000-line budget lands):
 
@@ -745,7 +745,7 @@ minisb/
 
 The `env_for_sandbox`, `ChildCtx` assembly, and synchronization-socket handshake omitted from `main.rs`, along with helpers such as `mount_bind`, `read_counter`, `resolve_target`, and `find_placeholder` in the various `*.rs`, are all placed close by in the corresponding module according to this tree above — they are mechanical but unsurprising, and the chapter body keeps only the key excerpts that reflect design trade-offs. A reader who completes this tree obtains an engine that genuinely passes the 19.4 red-team suite: containment is provided by isolator+filters+proxy, provability by the auditor on an independent side channel, the two deliberately decoupled — as the book's third throughline stresses, **the component that produces isolation should not simultaneously be the sole judge of whether it has been bypassed**.
 
-## 19.3 Pluggable Backends: SandboxDriver and Policy-Driven Hybrid Scheduling
+## 19.3 Backends: SandboxDriver
 
 The isolation spectrum (see Chapter 1) tells us that process primitives, MicroVMs, and Wasm each have a sweet spot for cold start, isolation strength, and compatibility. `minisb` uses the `SandboxDriver` trait to fold all three into one entry point, letting **the same policy** be dispatched to the most suitable backend according to the workload — this is "policy-driven hybrid isolation scheduling."
 
@@ -871,7 +871,7 @@ destroyed -> end
 
 The snapshot line needs extra wariness of a security trap, echoing Chapter 9: **a snapshot is not a pure performance feature — it freezes memory verbatim and unfreezes it verbatim.** Firecracker's `PUT /snapshot/create` writes the entire Guest memory to `mem_file_path`, which may contain just-decrypted data, session keys, and open-fd state that even Landlock cannot block — a restored VM re-owns all of it. So `minisb` treats the snapshot file as confidential: it lands inside the jailer chroot, is `0600`, has a controlled owner, and by default goes neither into Git nor into ordinary object storage. Wasmtime reports `memory_snapshot: false` directly in `capabilities()`, partly because its linear-memory semantics are not the same thing as "freeze the whole block of memory," and forcing it would only create the illusion of "thinking it can snapshot when the semantics are wrong" — yet another case for refusing silent downgrade. **What hybrid scheduling actually looks like**: within a single agent run, "run a bit of Python for the model and get the result" is arbitrary ELF + multi-tenant, so it goes to Firecracker; "parse a Wasm plugin the user already uploaded" goes to Wasmtime, microsecond cold start, naturally no network; "run a trusted lint tool the team maintains itself" goes to the process-level backend, saving VM overhead. All three share the same `policy.yaml` field set; the scheduler only does capability matching, never inventing new semantics on the workload's behalf.
 
-## 19.4 The Red-Team Acceptance Suite: Keeping "Composition Failure" Out Before Merge
+## 19.4 Red-Team: Bad Compositions
 
 `minisb`'s confidence comes not from code review but from **writing the attacks into CI**. Each case launches one class of attack inside a real sandbox run and asserts two things: **the attack fails** (it gets the expected error), and **the audit retains evidence of the interception**. Up-front wiring: the child's new netns is connected back to the host by the engine with a veth, so egress traffic can only reach the proxy (Landlock allows only the proxy port and the allowlisted ports, see 19.1) — so the `EgressBlocked` event must be produced by the **proxy**, while the `SyscallBlocked` event is produced by Module 2's seccomp supervisor (see above): what the proxy blocks has a proxy log, what seccomp blocks has a seccomp audit, each proving its own — exactly the chapter's "control-plane evidence" discipline. Also note: seccomp deliberately does not allow `clone`, so every legitimate probe command below is written as **single, no pipes, no subprocess** (the shell `execve`s the target directly without spawning a child); only T4's fork bomb deliberately tries to trip this line. Below are the core scripts of the six cases; the `expect` column is matched by exact string in CI.
 
@@ -980,7 +980,7 @@ Together with the policy validator and `close_range`, the red-team suite forms a
 
 Reading this suite's output follows two disciplines. **First, distinguish "interception evidence" from "environment missing"**: T3 expects `403`/`000`, but if the CI runner has no egress at all, `curl` will also return `000` — which does not mean the defense worked. So for T3 the script additionally requires an `EgressBlocked` event in the audit: to truly prove "the proxy blocked it," rather than "the network was down anyway." **Second, the red-team script itself must resist drift**: `set -euo pipefail` plus exact-string assertions, so any failing assertion turns CI red immediately; and the Firecracker backend needing `/dev/kvm` is `skip`ped after a capability probe rather than `fail`ed, splitting "this machine can't run it" and "the defense failed" into two signals, or the suite degenerates into a long red that everyone ignores. Only when the three — "what should be blocked is always red, what the environment cannot provide is always gray, what is all-normal is always green" — have clear boundaries does this red-team script truly bear the duty of "keeping composition failure out before merge." It is the third line of defense beyond the 19.1 static validator and the 19.2 structural `close_range`, and the only one that actually runs on a real host kernel.
 
-## 19.5 Incident Post-Mortem: CVE-2024-21626 and "Composition Failure"
+## 19.5 Post-Mortem: CVE-2024-21626
 
 **Timeline.** On 31 January 2024, a security research team (the initial attack was reported by Snyk's Rory McNamara) published a set of runc vulnerabilities under the name "Leaky Vessels," of which **CVE-2024-21626** is a file-descriptor leak, corresponding to CWE-403 "Exposure of File Descriptor to Unintended Control Sphere." It affects `runc` from v1.0.0-rc93 through 1.1.11, fixed in 1.1.12.
 
@@ -994,7 +994,7 @@ Reading this suite's output follows two disciplines. **First, distinguish "inter
 
 One more echo with the first throughline (the isolation spectrum) is worth making explicit: CVE-2024-21626 is so damaging precisely because `runc` sits at the shared-kernel end of the spectrum — every tenant shares the host kernel and the host's view of kernel objects, and the fd table is shared. `minisb` reproduces the same risk surface on its process-level backend, so the applicability boundary it sets for the process-level backend is "trusted or semi-trusted workloads"; once a workload is untrusted and multi-tenant, the 19.3 matching check pushes it to Firecracker, using an independent Guest kernel to isolate away the very fact of "the host fd table" — that is the real motive for sliding from this end of the spectrum to that end, not "Firecracker sounds more secure." In other words, this chapter gives two answers to the same CVE: at the process level, `close_range` gives it nowhere to land; at the architecture level, a stronger isolation backend keeps it off the same table entirely. Defense in depth and isolation selection are never an either/or, but a repeated calibration between blast radius and cold start.
 
-## Architectural Trade-offs and Selection Guidance
+## Trade-offs & Selection
 
 `minisb`'s four modules and three backends answer not "which is most secure," but "given a workload, which combination is the best deal." The table below sets three decision lines side by side: backend choice, Landlock/seccomp aggressiveness, and proxy TLS mode:
 

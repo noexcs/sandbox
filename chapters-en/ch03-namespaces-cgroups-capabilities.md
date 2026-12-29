@@ -6,7 +6,7 @@
 > 3. Apply CPU, memory, PID, and I/O hard limits on a Cgroups v2 unified hierarchy, and use Pressure Stall Information (PSI) to detect congestion.
 > 4. Understand the transition rules of the five capability sets and the "prerequisite lock" semantics of `PR_SET_NO_NEW_PRIVS`, and narrow a flashlight-style `root` down to a handful of capability bits.
 
-## 3.0 Opening: Locking a Script in a "Fake" Sandbox with One Command, Then Asking What It Lacks
+## 3.0 A One-Command "Fake" Sandbox
 
 Suppose you are handed a task: run an untrusted script in an isolated environment, but you are not allowed to install Docker — it has to be lightweight, and it has to run on the user's own machine without a daemon. You remember that the kernel has long provided namespaces, so you open a terminal and type a single line:
 
@@ -29,7 +29,7 @@ Fill in those four "what's missing" gaps and you get the Linux process-level san
 
 ## 3.1 Namespaces in Depth
 
-### 3.1.1 A Reference Table of the Eight Namespaces
+### 3.1.1 The Eight Namespaces
 
 The essence of a namespace is **to make an independently evolving copy of some category of kernel-wide global resource**. Each process holds, via `task_struct`, a set of pointers to these copies, so the same kernel data structure presents a different world to different processes. The table below summarizes the eight namespaces (as of Linux 6.x):
 
@@ -51,7 +51,7 @@ A few details that are easy to trip over are worth spelling out:
 - **The Time namespace only shifts relative clocks.** It sets offsets for `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` (and the `CLOCK_MONOTONIC_COARSE/RAW` and `CLOCK_BOOTTIME_ALARM` derived from them) but **does not touch `CLOCK_REALTIME`** — if the wall clock could be rewritten at will, TLS certificate validation, log ordering, and cron would all fall out of order, so the kernel deliberately left this one door shut.
 - **`CLONE_NEWTIME` cannot be used with `clone(2)`, only with `clone3(2)`.** The reason is that `clone(2)` treats the low byte of its `flags` argument as `exit_signal` (the signal number), and `CLONE_NEWTIME`'s bit value falls exactly in that low byte, so the two collide. `clone3(2)` (introduced in Linux 5.3) split `flags` and `exit_signal` into two independent 64-bit fields (every field of `struct clone_args` is a `__aligned_u64` and they no longer share the low byte), finally freeing up room to express it.
 
-### 3.1.2 The Kernel Data-Structure View: `task_struct → nsproxy`
+### 3.1.2 `task_struct` → `nsproxy`
 
 Isolation is not magic; in the kernel it comes down to a `nsproxy` pointer hanging off each process's task structure `task_struct`, the single source of truth for the world that process "currently lives in":
 
@@ -76,7 +76,7 @@ There are three key points:
 2. **`nsproxy` is protected by a reference count, and switching `mnt_ns`/`pid_ns` is "swapping a pointer," not "copying data."** `unshare(2)` replaces a field with a new object, `setns(2)` points a field at an existing object, at negligible cost — which is precisely why namespaces can start in sub-millisecond time.
 3. **PID namespaces are nested in a linked list.** `pid_namespace->parent` points to the level above and `level` records the depth, so a process the host sees as PID `40012` looks like `1` inside the container — the same `struct pid` carries multiple numbering schemes at different levels.
 
-### 3.1.3 The Four System Calls: `clone(2)`, `unshare(2)`, `setns(2)`, `clone3(2)`
+### 3.1.3 Four Namespace Syscalls
 
 | Call | Semantics | Typical scenario |
 | --- | --- | --- |
@@ -123,7 +123,7 @@ G -> H
 H -> I
 ```
 
-### 3.1.4 The User Namespace: The Rootless Engine and an Attack-Surface Amplifier
+### 3.1.4 User NS: Rootless Engine
 
 The user namespace is the subtlest piece. What it does is simple: it maintains a UID/GID mapping table that translates in-container numbers to host numbers. Each line of `uid_map` has three numbers, `inside outside count`, meaning "the `count` UIDs starting from `inside` inside the container map to those starting from `outside` on the host." The full process of establishing the mapping by hand is as follows (**requires root**, because `nsenter` into another's user namespace requires privilege):
 
@@ -161,9 +161,9 @@ Once inside, your `id` prints `uid=0(root)`, but on the kernel's books you are o
 
 Because this chain was exploited again and again, Debian has long used the `kernel.unprivileged_userns_clone` sysctl to control whether unprivileged users may create user namespaces, and since Ubuntu 24.04 the default has been AppArmor's `kernel.apparmor_restrict_unprivileged_userns`, tightening the creation of unprivileged user namespaces for unauthorized programs. The cost is that Rootless Docker/Podman/Flatpak and the like need an administrator to explicitly allow them. This is a classic "secure-by-default vs. functional-by-default" trade-off: rather than hard-code it, the kernel hands the decision of "whether to expose this attack-surface amplifier to any local user" to distro policy.
 
-## 3.2 Switching the Filesystem Root: From `chroot` to `pivot_root`
+## 3.2 `chroot` → `pivot_root`
 
-### 3.2.1 `chroot` Was Never a Security Boundary by Design
+### 3.2.1 `chroot`: Not a Boundary
 
 The 1979 `chroot(2)` does exactly one thing: it swaps the process's "root directory pointer," so the `/` in path resolution now points at the new root. But it **does not change the current working directory, does not close file descriptors, does not switch mounts, and does not drop privileges.** The `chroot(2)` man page states plainly that it is not a security defense. All three classic escapes stem from this (all of the following **require root** — escapes one/two need `CAP_SYS_CHROOT`, and escape three relies on `CAP_MKNOD` and the like rather than `CAP_SYS_CHROOT`; shown only to understand the risk after hardening, never to be used against unauthorized systems).
 
@@ -205,7 +205,7 @@ grep -a "PRIVATE KEY" /tmp/dump.bin    # plaintext keys on disk are pulled out
 
 The root cause of all three is the same sentence: **`chroot` only changed one pointer.** It has no `pivot_root` to switch the root, no `MS_PRIVATE` to isolate mount propagation, no `mknod` interception, no capability narrowing — so it has always been nothing more than a "directory visibility" tool, not a sandbox.
 
-### 3.2.2 The Correct Use of `pivot_root` and Mount Propagation
+### 3.2.2 `pivot_root` & Mounts
 
 To really switch the root you use `pivot_root(2)`: it promotes the new root to the system root, moves the old root into a specified subdirectory, and then unmounts it wholesale, so the old root vanishes from the mount tree entirely. The standard three steps of runtimes like `runc` are:
 
@@ -232,7 +232,7 @@ An overview of the four propagation types:
 | `private` | No propagation at all | `mount --make-private` |
 | `unbindable` | Private, and may not be bind-mounted again | `mount --make-unbindable` |
 
-### 3.2.3 Masked Paths and Read-Only Protection
+### 3.2.3 Masked & Read-Only Paths
 
 Switching the root does not equal safety — paths like `/proc/kcore` (a memory image), `/proc/sysrq-trigger`, and `/sys/kernel/debug` may still be readable or writable under the new root because of a bind mount or proc exposure; reading `kcore` can pull out kernel memory, and writing `sysrq-trigger` can reboot the machine outright. `runc`'s approach is **Masked Paths**: cover the path with an empty tmpfs or `/dev/null` — a file covered by `/dev/null` reads back as empty (immediate EOF), and a directory covered by an empty tmpfs makes the paths beneath it no longer visible (accessing them yields `ENOENT`), and **for a directory you must cover it with an empty directory** (covering it with `/dev/null` only blocks a file).
 
@@ -256,9 +256,9 @@ The table below compares the three tiers of filesystem hardening (which correspo
 | Read-only bind | `mount --bind -o ro` | Write tampering | Reading sensitive content |
 | Masked Paths | Empty tmpfs / `/dev/null` overwrite | Both reading and writing (content invisible) | Requires choosing the right file/directory cover |
 
-## 3.3 Cgroups v2 Resource Governance and DoS Defense
+## 3.3 Cgroups v2: Limits & DoS
 
-### 3.3.1 From v1's Many Hierarchies to v2's Unified Hierarchy
+### 3.3.1 v1 to v2 Unified
 
 Namespaces isolate the visibility of "usage" but do not stop its consumption. The control group (cgroup) delivers the next blow: it is a process tree in which each node sets limits and keeps accounts for several resources. **The pain of v1** was "one controller, one hierarchy" — `cpu`, `memory`, and `pids` each formed an independent tree, and a single process could belong at once to misaligned nodes of several trees, causing accounting conflicts, an inability to express a "combined CPU+memory+IO quota," and a scattered, hard-to-maintain implementation.
 
@@ -277,7 +277,7 @@ mkdir /sys/fs/cgroup/sbx42
 echo "+pids +memory +cpu" > /sys/fs/cgroup/sbx42/cgroup.subtree_control
 ```
 
-### 3.3.2 Writing the Four Kinds of Hard Limit
+### 3.3.2 Four Kinds of Hard Limit
 
 Below are the complete cgroupfs paths and reproducible writes (**requires root**; the experiments assume `/sys/fs/cgroup` is v2 — if your machine is still v1, you must change a kernel boot parameter (`systemd.unified_cgroup_hierarchy=1` or `cgroup_no_v1=all`) and reboot, or switch to a distro that uses the unified hierarchy by default — cgroup2 cannot be switched on the fly with `mount -o remount`).
 
@@ -316,7 +316,7 @@ The semantic highlights of each controller's interface:
 | pids | `pids.max` | Task/thread-count cap | `fork` returns `EAGAIN` |
 | io | `io.max` | Per-device rate limiting | I/O queues and slows |
 
-### 3.3.3 `memory.high` vs `memory.max`, and OOM Behavior
+### 3.3.3 memory.high/max & OOM
 
 These two files are the key divide in understanding v2 memory governance:
 
@@ -325,7 +325,7 @@ These two files are the key divide in understanding v2 memory governance:
 
 Fine-grained OOM control also turns on two files: `memory.oom.group=1` kills the whole cgroup as a group (suited to one-shot sandboxes that "all live or all die"), and the `oom`/`oom_kill` counters in `memory.events` and `memory.events.local` can be watched from the host side for after-the-fact attribution (see chapter 18).
 
-### 3.3.4 PSI: Sensing Pressure Before Congestion Breaks Through
+### 3.3.4 PSI: Pressure Early
 
 Pressure Stall Information (PSI) answers not "how much memory is used" but "**how much time tasks were stalled waiting for a resource**" — precisely the leading signal for catching a sandbox being saturated and a QoS slide early. To read it:
 
@@ -351,15 +351,15 @@ full avg10=0.00 avg60=0.00 avg300=0.00 total=0
 
 The "proxy" problem inside a container is worth mentioning: the `/proc/pressure/*` seen by the container are the host's global values (if procfs inside the container is bind-mounted from the host, they are the host's numbers), which mislead. To attribute finely per cgroup, read each group's `*.pressure` under cgroupfs (e.g. `/sys/fs/cgroup/<group>/memory.pressure`); there is no such mount form as a "per-cgroup procfs" — `/proc/pressure/*` are system-wide values, independent of how procfs is mounted. More advanced still is the **PSI monitor**: write a threshold of the form `full 150000 1000000` to some `/proc/pressure/<res>` (the format is `some|full <threshold µs> <window µs>`, and the threshold must be smaller than the window — this example means "trigger only when stalls accumulate past 150 ms within a 1-second window"), then `poll()` the file, and the kernel proactively wakes the watcher when that resource's stall exceeds the threshold — cheaper in CPU than polling, a ready-made probe for autoscaling and circuit breaking (chapter 18's Kill Switch).
 
-## 3.4 POSIX Capabilities and Narrowing Privilege
+## 3.4 POSIX Capabilities & Priv
 
-### 3.4.1 Splitting All-Powerful root into Capability Bits
+### 3.4.1 Split root into Caps
 
 Traditional Unix is a binary world: root can do anything, ordinary users are restricted everywhere. This "all or nothing" spawned a host of setuid programs that "get all power just to do one thing," an extreme manifestation of the ills of **ambient authority** (chapter 1, Theme 2). Linux Capabilities cut root's power into over 40 independent bits (from `CAP_CHOWN(0)` all the way to `CAP_PERFMON(38)`, `CAP_BPF(39)`, and `CAP_CHECKPOINT_RESTORE(40)`), making "grant only the power needed to do this one thing" possible.
 
 Not all bits are born equal; **grading them by blast radius** is the first step of hardening. `CAP_SYS_ADMIN` (number 21) is the de facto "new root" — it spans `mount`, `pivot_root`, `setns` and much of the rest of the kernel; granting it is nearly the same as granting root, so avoid touching it if you can. `CAP_SYS_MODULE` (loading kernel modules = arbitrary code in kernel mode), `CAP_SYS_PTRACE`, `CAP_DAC_OVERRIDE` (bypass DAC to read any file), and `CAP_MKNOD` are likewise high-risk; while narrow capabilities like `CAP_NET_BIND_SERVICE` (bind ports below 1024) and `CAP_NET_RAW` (craft raw packets / `ping`) are often delegated precisely.
 
-### 3.4.2 The Five Capability Sets and the Transition Rules
+### 3.4.2 Capability Sets & Trans
 
 A capability is not one bit but is divided by "stage of use" into five sets, each of which every process holds a copy of:
 
@@ -435,7 +435,7 @@ setpriv --reuid=nobody --regid=nogroup --clear-groups \
 
 The pain the Ambient set solves is concrete: a daemon must **first bind port 80 as root, then drop its identity to an ordinary user and `execve` a child process, while keeping `CAP_NET_BIND_SERVICE`.** In the pre-Ambient era, once you `setuid` to non-root, Effective was cleared; Ambient lets designated capability bits "stick" to the process, remaining in Effective even after this privilege drop and `execve` — this is exactly the kernel support behind systemd's `AmbientCapabilities=` directive, and the standard way to give a service "just one capability, on demand."
 
-### 3.4.3 `PR_SET_NO_NEW_PRIVS`: The Prerequisite Lock That Severs Privilege Escalation
+### 3.4.3 `PR_SET_NO_NEW_PRIVS`
 
 `prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)` sets a **one-way, unclearable flag inherited across `fork`/`execve`** on the process and all its descendants. Once set:
 
@@ -449,7 +449,7 @@ In one sentence: `execve` can never raise privilege again. This sounds like an o
 
 So `NO_NEW_PRIVS` is the foundation of this whole "process self-demotion" system: **weld the ladder up shut first, then talk about the capability bits and rules you shave down afterward.** The fixed order of the three is NNP → seccomp/Landlock → drop capabilities → execute untrusted code.
 
-## 3.5 Hands-On Lab: A Tiny Isolation Runner in a Hundred-Plus Lines
+## 3.5 Lab: a Tiny Isolation Runner
 
 Below, in pure C (a hundred-plus lines), we implement a minimal isolation runner `miniso`: it uses `clone3(2)` to create **user + mount + pid + uts + ipc + net + cgroup + time** — all eight namespaces — at once, does `pivot_root` inside to really switch the root, mounts a new `/proc`, has the host-side parent process write `pids.max`/`memory.max`, then uses `capset(2)` to clear capabilities, sets `NO_NEW_PRIVS`, and finally `execvp`s the target command.
 
@@ -693,7 +693,7 @@ cat /sys/fs/cgroup/miniso-*/pids.events    # max <count> records how many times 
 
 Expected: `pids.current` pins at 64 and `pids.events` shows `max N`; the bomb cannot multiply without bound, and the host's `nproc`/load stay steady. This is the most direct demonstration of "namespaces gave the view, cgroups caught the DoS."
 
-## 3.6 Incident Post-Mortem: CVE-2022-0492, a Forgotten Capability Check
+## 3.6 CVE-2022-0492: The Check
 
 **Timeline**
 
@@ -724,7 +724,7 @@ echo $$ > $CG/cgroup.procs; exec true              # the current process exits
 
 **Lessons.** First, **default hardening often saves you before a patch does**: `runc` has long mounted `/sys/fs/cgroup` into the container read-only by default, and non-privileged containers by default cannot obtain `CAP_SYS_ADMIN`; these two measures mean most ordinary containers cannot break through even without the patch — CVE-2022-0492 mainly threatens `--privileged` and legacy writable-cgroup configurations, which also explains why "do not use privileged containers" is a red line repeated throughout chapter 6. Second, **a capability check must always ask "in which user namespace"**: the `nsproxy` ownership chain from 3.1.2 in this chapter is once again where the security boundary lies — ask the wrong namespace and you have opened a backdoor inside isolation. Third, **cgroup v1 is itself historical debt**: pushing a full-stack migration to v2, with the host side managing the cgroup view uniformly (together with `CLONE_NEWCGROUP` hiding the host tree), shrinks this class of attack surface at the root.
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs and Selection Guidance
 
 This chapter's three-piece set is not a "safe once fully switched on" toggle; each piece has its trade-offs. The table below gives the engineering "when to use / not use":
 

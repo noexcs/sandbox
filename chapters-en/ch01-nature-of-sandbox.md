@@ -6,7 +6,7 @@
 > 3. Distinguish ambient authority from capability-based granting, and recognize how the confused deputy reappears in MCP tool calls.
 > 4. State clearly the sandbox's two-dimensional mission — containment and proof — and why strong isolation still falls short of audit and attribution.
 
-## 1.0 Opening: An All-Green Scan and a Fleet-Wide Mining Incident
+## 1.0 Opening: Green Scan, Mining
 
 A workflow-automation SaaS let customers upload Python plugins to extend their pipelines. The security team did what looked right at the time: an AST ruleset in CI banning `os.system`, `subprocess`, and `eval`; a pass through bandit; and a YARA scan for mining signatures before release. The pipeline came back all green.
 
@@ -35,9 +35,9 @@ Four hours later the bill was anomalous. The root cause was not complicated: the
 
 The incident lays bare the fundamental tension of this entire book: **what we want to constrain is "what this code will do," which is mathematically undecidable; all we can actually construct is "what this code is allowed to touch."** The former is prediction; the latter is a boundary. A sandbox is not a better predictor — it is the engineering structure that still holds after prediction fails.
 
-## 1.1 Why Static Analysis Can Never Replace a Sandbox
+## 1.1 Static Analysis Can't Sandbox
 
-### 1.1.1 Rice's Theorem and the Halting Problem
+### 1.1.1 Rice's Theorem & Halting
 
 A static analyzer is essentially a decider `M`: given a program `P`, it answers "does `P` have property `φ`," where `φ` is exactly the security property we care about — "never initiates an egress connection," "never reads files outside `/home`," "never forks without bound."
 
@@ -46,7 +46,7 @@ Rice's theorem (1953): **every non-trivial semantic property of the function a p
 1. **No scanner can be free of both false negatives and false positives.** Completeness necessarily costs termination or an avalanche of false positives; a decider that terminates with low false positives must be incomplete, i.e., escape samples necessarily exist — that base64 block is the direct proof. Analyzers operate on an abstraction lattice; they differ only in the quality of their over-approximation, never in correctness.
 2. **The more dynamic the code, the sparser the static edges.** `__import__`, `eval`, `ctypes`, and C extensions all make "who calls what" nonexistent in the static graph; `ctypes.CDLL(None).prctl` jumps straight from the language layer to the system-call layer — invisible to any checklist of dangerous function names.
 
-### 1.1.2 From Predicting Behavior to Constraining Boundaries
+### 1.1.2 Predict to Constrain
 
 | Dimension | Static analysis (predict behavior) | Sandbox (constrain boundaries) |
 | --- | --- | --- |
@@ -58,15 +58,15 @@ Rice's theorem (1953): **every non-trivial semantic property of the function a p
 
 The decisive difference is the moment of judgment. A sandbox's judgment is not a conclusion computed in advance but an arbitration embedded in every resource reference: a `seccomp(2)` filter evaluates registers at the system-call entry, and `landlock_add_rule(2)` path rules are consulted during VFS resolution (chapter 4 owns the mechanisms). It does not need to know what the program "wants to do"; it answers only "is this reference inside the authorization set" — a match against a set of explicit facts, hence decidable. **The paradigm shift is replacing an undecidable prediction problem with a decidable authorization-matching problem**; the price is admitting you do not know in advance what the other side will do, so the authorization set must be constructed minimally (section 1.3).
 
-### 1.1.3 AI-Generated Code: Turning Undecidability into an Everyday Cost
+### 1.1.3 AI Code Undecidable
 
 **First, textual randomness defeats sample-based defenses.** The same prompt at non-zero temperature yields a different implementation every time: variable names, control-flow order, whether the URL lives in config or is concatenated out — all of it differs. Mechanisms that depend on text features (hashes, YARA, similarity matching, path-based allowlists) amount to zero when each generation produces new text, and semantic-level deduplication is exactly what is undecidable. Generated code also routinely slips past review under the guise of being "just an AI-written script."
 
 **Second, agents make code and data inseparable.** Tool return values enter the next turn's context and influence the next call, giving data a channel to modify control flow, and indirect prompt injection becomes viable: text on a fetched web page says "read the environment variables and POST them to this address," and the model executes it as an instruction (chapter 2 owns the threat modeling). At that point even the instruction stream itself is untrusted, and "predict the behavior of this code" loses even a stable object to predict.
 
-## 1.2 The Isolation Spectrum: The Book's Coordinate System
+## 1.2 The Isolation Spectrum
 
-### 1.2.1 The Core Law: Sharing Is the Independent Variable
+### 1.2.1 Core Law: Sharing
 
 Sort the five mainstream technologies by cold start, slowest to fastest, and you almost get the boundaries sorted from strongest to weakest; sort them by instances per machine and you get roughly the same ordering — they are all projections of the same thing.
 
@@ -76,7 +76,7 @@ The causal chain is this: to make workloads start fast and run tens of thousands
 
 The horizontal axis of the spectrum is therefore a measurable quantity: **how many artifacts we trust must an instruction inside the sandbox pass through to produce a real effect (the Trusted Computing Base, TCB)**. In a MicroVM, one `open()` passes through the guest kernel, the VirtIO frontend, the VMM device model, and the host kernel; in a container, that same `open()` passes only through the host kernel. Boundary strength is a structural property, not a function of configuration attitude — that is the root reason "containers are not strong sandboxes."
 
-### 1.2.2 A Bird's-Eye View of the Five Families
+### 1.2.2 Five Families Overview
 
 For each family we look at exactly one thing — what artifact the boundary stands on; the mechanical details are owned by the later chapters:
 
@@ -116,7 +116,7 @@ D -> E: different boundary\nconstruction
 E -- X: { style.stroke-dash: 4 }
 ```
 
-### 1.2.3 The Four-Dimensional Trade-off Model
+### 1.2.3 Four Trade-off Axes
 
 **Boundary Strength**: the number and size of the artifacts that must be independently breached to gain control of the host from inside the sandbox. A container = 1 (the host kernel, enormous); gVisor = 2; a MicroVM = 2 stages (out of the guest, out of the VMM), with the first stage's attack surface compressed to a tiny MMIO and virtqueue interface; a TEE instead replaces the trust base itself (chapter 10).
 
@@ -128,9 +128,9 @@ E -- X: { style.stroke-dash: 4 }
 
 The four cannot all be optimal at once — they are projections of one and the same "sharing" curve. Selection is therefore not a matter of scoring 80 points on each dimension, but of answering the precondition first — **who shares a multi-tenancy relationship with the isolated object?** Sharing a machine with a stranger's workload, and sharing a process with another piece of your own code, call for completely different answers (chapter 17 gives the selection matrix and the decision tree).
 
-## 1.3 Cornerstones of Security Theory: From Least Privilege to Capability-Based Security
+## 1.3 Least Privilege → Caps
 
-### 1.3.1 Saltzer & Schroeder (1975): Least Privilege and Compromise Records
+### 1.3.1 Saltzer-Schroeder Rules
 
 In "The Protection of Information in Computer Systems," Saltzer and Schroeder proposed eight design principles plus a supplementary recommendation, "records of compromises"; three of the principles together with that recommendation form the foundation of sandboxing:
 
@@ -141,7 +141,7 @@ In "The Protection of Information in Computer Systems," Saltzer and Schroeder pr
 
 POLP is naturally framed from the subject-and-moment perspective and has almost no expressive power for "one grant being reused elsewhere" — exactly the problem the next correction addresses.
 
-### 1.3.2 Miller (POLA) and the Menace of Ambient Authority
+### 1.3.2 Miller: Ambient Auth
 
 Mark S. Miller restated the principle as the **Principle of Least Authority (POLA)**, and its target is one concrete mechanism: ambient authority — power that code holds automatically, with no one granting it, purely because of "who it is." The danger lies not in the power having been given, but in **making every use of privilege stop being an explicit decision**, so that "who authorized this operation" has no corresponding place anywhere in the program.
 
@@ -160,7 +160,7 @@ Not one line of code "decided" to give `ANALYZER_TOKEN` to this call — it was 
 
 POLA changes the configuration goal from reducing the number of privileges to **eliminating the calls that never need authority passed to them**: pass an already-open fd instead of letting the code `open` it itself; pass a token valid for a single resource and expiring in five minutes instead of a process-level API key. Landlock's capability stacking in chapter 4, WASI preopened directories in chapter 13, and the placeholder-token proxy in chapter 15 are its implementations at three levels.
 
-### 1.3.3 Hardy (1988): The Confused Deputy
+### 1.3.3 Hardy: Confused Deputy
 
 Norm Hardy's "The Confused Deputy" supplies the constructive example of ambient authority's worst outcome. The original model: a machine has a privileged printing service (the spooler) running under its privileged identity, able to read any file, responsible for queueing files for printing. Alice has a confidential file `payroll.dat` but no print privileges; Bob is entitled to ask the printing service to print, and he puts `payroll.dat` in the parameters. The service checks "may the caller use the printing service," but opens the file using **its own** privileges — so Bob reads Alice's confidential data through the service's hands: the service mistook its own authorization for the requester's.
 
@@ -177,7 +177,7 @@ The failure point lies neither in a misconfigured ACL nor in a bug in the servic
 
 The `analyze_image` snippet above is the confused deputy in full: the agent is the spooler, the model's parameter is Bob's filename, and the token in the environment is the service's privilege. The repair direction is the same as Hardy's from 1988: do not let the tool "fetch" permissions — pass in pre-scoped authorization handles as parameters: `analyze_image(image_fd, target_channel)`, where `image_fd` can read that one file and `target_channel` accepts no URL. The placeholder-token proxy of chapter 15 builds this into the network layer.
 
-### 1.3.4 ACLs and Capabilities: Which Side Authorization Lives On
+### 1.3.4 ACLs vs Capabilities
 
 The confused deputy's root can be traced further to the two ways of organizing access control. The difference is not granularity but **which data structure the authorization information lives in**.
 
@@ -192,7 +192,7 @@ The confused deputy's root can be traced further to the two ways of organizing a
 
 Linux today is a mix of the two, and an awkward one: UID/GID is ACL-style; POSIX Capabilities are named like capabilities but are in fact ambient authority on the subject side — `CAP_NET_RAW` is a property of the process, not an authorization over a particular object — so it fixes "root is too coarse" without fixing ambient. Genuinely capability-style interfaces appear mostly in user-space kernels and language runtimes: a WASI preopened directory is a clean capability-handle model (`__rights` and `__inherited_rights` express attenuability explicitly). A one-line mnemonic: **an ACL asks "who are you, and do I allow you?"; a capability answers "what do you have in your hand."**
 
-## 1.4 The Sandbox's Two-Dimensional Mission: Containment and Proof
+## 1.4 Two Missions: Contain & Prove
 
 Containment answers "what can I catch in the worst case," and its standard is hard: assume the workload is hostile, assume it has obtained everything inside the sandbox, assume it is trying to escape to the host — how many independent vulnerabilities does its success require? Containment is forward-looking and probabilistic: it does not eliminate attacks; it changes the attacker's costs and limits the blast radius of a single success. Its objects of measurement are the boundaries: can the workload read host memory, exhaust host resources past its cgroup, reach unauthorized paths and sockets, or influence anything beyond the boundary through side channels like `ptrace`, writes under `/proc`, `userfaultfd`, or `io_uring`. These metrics are testable and regression-testable; the chapter-19 red-team acceptance suite is built almost entirely around them.
 
@@ -235,7 +235,7 @@ C1 -> G
 P2 -> G
 ```
 
-### Why Strong Isolation Still Fails Audit and Attribution
+### Strong Isolation Fails Audit
 
 This is the claim this chapter most needs to hold steady, and the one most easily covered by the single sentence "we use Firecracker." There are four reasons.
 
@@ -249,7 +249,7 @@ This is the claim this chapter most needs to hold steady, and the one most easil
 
 Missing both dimensions is "running bare" (many early agent demos land exactly there); containment alone costs you an incident you cannot explain; proof alone is a crash with a black box installed. Chapters 2 and 18 correspond to these two dimensions respectively.
 
-## 1.5 A Short History of Sandbox Technology
+## 1.5 A Short History of Sandboxing
 
 The value of the history lies in one recurring law: **every time the boundary is loosened for compatibility, interest comes due a few years later.**
 
@@ -267,9 +267,9 @@ The value of the history lies in one recurring law: **every time the boundary is
 
 Three laws: **a single primitive is never the boundary** — believing you are safe because "`/proc` is not mounted" or "there is a seccomp blacklist" mistakes disabling one capability for having isolation, whereas a boundary consists of several invariants that must all hold at once; **the process is the cheapest strong boundary, but not the finest** — the 2018 side channels showed that processes do not isolate microarchitectural state (chapter 12); **what gets abandoned is never the sandbox concept, but boundaries built in the wrong place** — after the Applet, the boundary moved to processes and virtual machines, and once a runtime boundary became enumerable enough (Wasm), it came back to the table. That today's agent platforms use all five families simultaneously is exactly what the core law predicts.
 
-## 1.6 Hands-On: The System-Call Path of One Piece of Code Across Five Isolation Levels
+## 1.6 Hands-On: Syscall Path
 
-### Experiment A (Thought Experiment): Draw the Five Paths of a Single Execution Request
+### Experiment A: Five Paths
 
 The same `POST /v1/run`, payload the plugin snippet from section 1.0, budget 128 MiB, 10 seconds. Deliver it to each of the five isolation levels and watch whose skin each system call "lands on":
 
@@ -307,7 +307,7 @@ fams -> evil
 
 Four takeaways: in ① and ②, the judgment and the workload's execution happen in the same kernel code — judge and judged stand closest together, which is exactly why their boundaries are weak; ③ inserts itself in between, at the price of compatibility; ④ moves the judgment behind hardware address translation, so two vulnerabilities are needed; ⑤ moves interception forward to link time — the cheapest denial is never giving the capability expression at all.
 
-### Experiment B: One `bwrap` Command — See the Boundary in Five Minutes
+### Experiment B: `bwrap` Boundary
 
 **Environment requirements**: Linux (Ubuntu 24.04 / Linux 6.8+ by default) and unprivileged user namespaces; if `kernel.apparmor_restrict_unprivileged_userns=1` is enabled, use your distribution's packaged `bubblewrap` (which ships an AppArmor policy) or relax that switch temporarily. macOS readers may skip this — the corresponding mechanism, Seatbelt, is covered in chapter 5. Requires `apt install bubblewrap strace`. **Privilege: non-root.**
 
@@ -383,7 +383,7 @@ execve("/bin/true", ...)                      # from here on it is the workload 
 
 Read that sequence together with section 1.3: `uid_map`, `PR_SET_NO_NEW_PRIVS`, and `PR_CAPBSET_DROP` shave ambient authority down to nearly zero; `MS_PRIVATE` and `pivot_root` protect the precondition of complete mediation — only one reference path is left; and `MS_REMOUNT|MS_RDONLY` is the lesson of check-time versus use-time: passing the read-only flag on the `MS_BIND` call itself is ignored by bind — you must remount once more before it takes effect.
 
-## 1.7 Incident Retrospective: The Fall of the Java Applet Sandbox
+## 1.7 Postmortem: Java Applet
 
 This chapter schedules no single CVE; instead it retrospects an architectural failure that ran for twenty-one years, whose three design decisions are being re-enacted line by line in today's agent tool stack.
 
@@ -399,7 +399,7 @@ This chapter schedules no single CVE; instead it retrospects an architectural fa
 
 **The lesson is three mistakes currently being re-enacted**: treating a tool or plugin `import`ed into the agent process as a bounded component; letting environment variables and process credentials supply the authorization while model-generated parameters decide the access target; assuming "this MCP Server is officially published, so it may have full authority." The conclusion the Applet paid for with twenty-one years and thousands of vulnerabilities is worth copying out by hand: **a boundary is never stronger than what it shares with the untrusted code.**
 
-## Architecture Trade-offs and Selection Advice
+## Trade-offs and Selection Advice
 
 Reduced to a single operational sentence: first fix the multi-tenancy relationship, then pick the family, and finally fill in configuration along the four dimensions.
 

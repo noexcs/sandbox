@@ -2,7 +2,7 @@
 
 > This appendix is both a **methodology document** and a record of the **actual production process** behind *Sandbox System Design and Implementation*: one lead orchestrator agent leading a team of chapter-author sub-agents, completing the book in batches inside a shared workspace. It earns a place as an appendix because "how to reliably produce a publication-grade technical book through AI collaboration" is itself part of AI engineering — and it cross-validates this book's subject (running agents safely with sandboxes).
 
-## E.1 Why a Workflow Instead of "Have the Model Write the Whole Book at Once"
+## E.1 Why a Workflow, Not Prompt
 
 Single-session long-form output has three stable failure modes:
 
@@ -12,7 +12,7 @@ Single-session long-form output has three stable failure modes:
 
 The countermeasure is to refactor "write a book" into a **pipeline**: lock the shared contracts → generate chapters in parallel → verify code by independent execution → cross-review part by part. This book was produced exactly that way.
 
-## E.2 The Reference Pipeline (as actually used for this book)
+## E.2 The Reference Pipeline
 
 ```d2
 direction: down
@@ -56,7 +56,7 @@ H -> G
 G -> I: all green
 ```
 
-### Phase 1: Locking the upstream context (one-off, and the most critical step)
+### Phase 1: Lock Upstream Context
 
 Before generating any body text, freeze the "contracts" into three files in the repository, making them the **mandatory pre-reading** for every sub-agent:
 
@@ -68,14 +68,14 @@ Before generating any body text, freeze the "contracts" into three files in the 
 
 > Rule of thumb: the "primary domain" assignments are the **decisive move against duplication**. Unless you explicitly declare "Namespace details belong to chapter 3", both chapter 6 (containers) and chapter 7 (gVisor) will each re-explain `clone(2)` from scratch.
 
-### Phase 2: Parallel generation, by chapter / by section
+### Phase 2: Parallel Generation
 
 - **One writer, one file owner per chapter**: the parallel writers' files never intersect, eliminating write conflicts; cross-chapter coordination goes through the orchestrator, never by editing each other's files directly.
 - **Self-contained task briefs**: every sub-task is injected with "the book overview + the writing spec + that chapter's outline subsections + the 'chapter summary' takeaways of preceding chapters"; a sub-agent never assumes it can see the conversation history.
 - **Section-level generation strategy**: when one chapter is too long, use two outline subsections as one generation unit to avoid tail-end shrinkage inside the chapter itself. For this book's heavy chapters (9, 17, 19), the length cap was relaxed and a higher code share allowed.
 - **Outline-driven, not free-form**: subsection headings align with the outline; merging or fine-tuning titles is allowed but dropping a subsection is not, keeping the "chapter-by-chapter fill-in" consistent with the master outline.
 
-### Phase 3: Independent execution verification of code and experiments
+### Phase 3: Execution Checks
 
 This is where an AI writing a technical book can most easily **cut corners**, so it must be a stage of its own:
 
@@ -85,7 +85,7 @@ This is where an AI writing a technical book can most easily **cut corners**, so
 
 > This book was written on an Apple Silicon development machine, and some Linux/kernel/virtualization Labs could not run on it. The honesty principle demands: run what you can and paste the real output; where you cannot run it, spell out exactly what environment is required — and never assert "already run".
 
-### Phase 4: Part-level cross-review (red-team / reviewer agents)
+### Phase 4: Cross-Part Review
 
 After each Part is finished, spawn an **independent** reviewer agent (never the original author) to check four things:
 
@@ -96,7 +96,7 @@ After each Part is finished, spawn an **independent** reviewer agent (never the 
 
 Review findings flow back into Phases 2/3 as "actionable rework items" until that part is all green.
 
-## E.3 Quality Acceptance Checklist (the orchestrator's Definition of Done)
+## E.3 Quality Acceptance Checklist
 
 Before sign-off, machine-check plus spot-check every item:
 
@@ -109,7 +109,7 @@ Before sign-off, machine-check plus spot-check every item:
 - [ ] **De-padding**: no large passages duplicated across chapters; no marketing tone; every paragraph conveys new information.
 - [ ] **AI tells**: no filler sentences of the "it is worth noting that" / "in summary" variety; no tautological word-count padding.
 
-## E.4 Prompt Skeletons (reusable as-is)
+## E.4 Prompt Skeletons
 
 The minimal task-brief skeleton for a chapter author:
 
@@ -155,6 +155,6 @@ For each item: location (chapter/section) + problem + suggested fix + severity.
 - **A single integrator**: the book-wide README, appendices, and cross-link patches are done **solo and serially** by the orchestrator, so multiple agents never concurrently edit the same index file.
 - **Verification-first, CI-style thinking**: "does the Lab code run" should sit at the same priority as red-team acceptance — surface non-reproducible problems early instead of saving them up for the end.
 
-## E.6 Applying the Method to Its Own Subject
+## E.6 Applying the Method to Itself
 
 The pipeline itself is an instance of this book's thesis: the orchestrator gives each sub-agent **minimal context + explicit boundaries (file ownership, read-only review, no editing others' files)** — the sandbox world's "least privilege + blast-radius control + centralized observation from outside the sandbox". Writing a book about safe agent execution *with* agents means the collaboration discipline is isomorphic to the engineering principles under discussion — a coincidence, and also the belief this book wants to convey: **constrain boundaries rather than predict behavior; observe centrally rather than trust the interior**.

@@ -6,7 +6,7 @@
 > - Use `RuntimeClass` on Kubernetes to organize heterogeneous isolation pools, and declare the sandbox lifecycle via the `kubernetes-sigs/agent-sandbox` CRDs;
 > - Judge which memory-saving techniques (especially Kernel Same-page Merging, KSM) are security taboos in multi-tenant settings.
 
-## 16.0 Opening: 200 per Second, 90-Second Lifetimes, 300 per Host
+## 16.0 200/s, 90s, 300/Host
 
 Suppose you operate a platform that provides code-execution capability to AI Agents. On the operations dashboard sit four numbers painfully real:
 
@@ -25,9 +25,9 @@ The chapter's core tension emerges:
 
 Every on-standby instance in a warm pool is paying your SLO for you while directly eating into density; a snapshot compresses a 90-second-lifetime instance into a disk object, yet restore demands the memory back all at once; the balloon driver and same-page merging can push density past 1.3×, at the cost of shifting reclamation uncertainty onto P99 and, in KSM's case, turning "whether two tenants' memory contents are equal" into a side channel outright. All the engineering substance of high-density orchestration is making **measurable, reversible, explainable** trade-offs along this tension. This chapter first nails down measurement (16.1), then dissects the four techniques one by one (16.2), and finally lands on Kubernetes declarative orchestration (16.3).
 
-## 16.1 Sandbox Performance Metrics and Benchmarking Methodology
+## 16.1 Metrics & Benchmarking
 
-### 16.1.1 SLI Definitions: First Define 'from Which Moment to Which Moment'
+### 16.1.1 SLI Definitions
 
 Metrics on a sandbox platform deceive easily because the words "boot complete" have no common reference. The table below is a deployable SLI definition set for this domain; the "target" column lists example design targets (to illustrate orders of magnitude), not measured data from any vendor.
 
@@ -45,7 +45,7 @@ Metrics on a sandbox platform deceive easily because the words "boot complete" h
 
 Two disciplines deserve separate emphasis. First, **metadata overhead** must be measured separately: the public reference from the Firecracker paper (NSDI'20) and the repo's `SPECIFICATION.md` is that—at 1 vCPU / 128 MiB with their tuned Guest kernel—the VMM thread memory overhead is under 5 MiB, boot is under 125 ms (the paper measures to application code, `SPECIFICATION.md` to the Guest `/sbin/init`), and a single host creates at most 150 MicroVMs per second. These three are lower bounds on the "VMM side," excluding the Guest kernel, page tables, and the eBPF programs you attach for network policy. Second, **the slowdown ratio sets no single threshold**: the sources of slowdown differ fundamentally across isolation families, so a matrix broken down by family and dimension must be reported (see 16.1.4).
 
-### 16.1.2 Cold-Start Segmentation: Cutting 800 ms into Five Attributable Slices
+### 16.1.2 Cold-Start: Five Slices
 
 The timeline of a single delivery is as follows:
 
@@ -82,7 +82,7 @@ Segments and responsible modules:
 
 A usable budget split (example design targets, not measured): ① 50 ms, ② 150 ms, ③ 100 ms, ④ 300 ms, ⑤ 100 ms, 100 ms slack. Note that ④ is the largest slice—this is the direct consequence of "a VM boots fast ≠ serviceable": Firecracker's official <125 ms figure is to the Guest `/sbin/init`, and the Python interpreter importing numpy can take a full extra second. The most common engineering mistake is treating the optimization of ③ as the optimization of ④: you invest two weeks of a virtualization team and P99 drops only 60 ms.
 
-### 16.1.3 Density Metrics: How Many VMs per GiB, and Where the 'Fixed Tax' Comes From
+### 16.1.3 Density: VMs per GiB
 
 Let $M$ be sellable memory per host, $g$ the instance spec, $t$ the per-instance fixed overhead. Then nominal density $\approx M / \big(u\,(g+t)\big)$, where $u$ is actual memory utilization (overcommit is essentially pushing $u$ below 1). $t$ is a "fixed tax" that no amount of overcommit can remove; the source list:
 
@@ -93,7 +93,7 @@ Let $M$ be sellable memory per host, $g$ the instance spec, $t$ the per-instance
 
 Density metrics must be reported separately; do not mistake occupancy for density: `nominal density` (the sales-facing reference, the number of instances nominally hostable per GiB of sellable memory, $\approx 1/\big(u\,(g+t)\big)$) versus `measured density` (the number of instances actually hostable stably right now, divided by sellable memory, i.e. $N/M$). Two further 0–1 ratios should be listed on their own—they are inputs for back-computing measured density and $u$, not densities themselves: memory occupancy (host RSS / sellable memory) and per-instance utilization (instance RSS / $(g+t)$). The latter is exactly $u$—the ratio of a single instance's actual usage to its spec, the true health of the overcommit policy and the leading indicator of OOM risk.
 
-### 16.1.4 Slowdown Ratio: Breaking Down 'How Much Isolation Costs' by Dimension
+### 16.1.4 What Isolation Costs
 
 The correct way to measure slowdown is "same load, same tool, two environments, change only the isolation layer"; cross-tool comparison is forbidden. The measurement recipe and slowdown sources:
 
@@ -107,7 +107,7 @@ The correct way to measure slowdown is "same load, same tool, two environments, 
 
 Numbers must be self-measured: across kernel versions, `cgroup` hierarchy depths, and device models the differences can be several-fold, and no "cited slowdown ratio" carries cross-environment validity (which family to "choose" belongs to Chapter 17's selection matrix; this chapter deals only with "how to measure").
 
-### 16.1.5 Benchmarking Methodology: Four Inviolable Disciplines
+### 16.1.5 Benchmarking Basics
 
 1. **Percentiles cannot be averaged.** P99 is a non-additive statistic: the arithmetic mean of 60 hosts' P99 values has no distributional meaning and systematically underestimates the tail (because the tail is often concentrated on a few hot hosts). The correct approach is to merge all samples into one histogram before taking quantiles—in production this lands as mergeable sketches like HDR Histogram / t-digest, or request-count-weighted quantile approximations. Likewise, a "warm/cold mixed P99" should be split into two curves reported separately.
 2. **Warm/cold tiering.** Every request must carry a `pool_hit` label (or the three states `restore` / `cold`), and all latency metrics must be reported layered by that label. Without this label, no warm-pool tuning can be attributed.
@@ -116,9 +116,9 @@ Numbers must be self-measured: across kernel versions, `cgroup` hierarchy depths
 
 Furthermore, tail statistics need sample size: to estimate P99 stably, at least $10^3$ samples per cell; P99.9 needs $10^4$ or more; when samples are insufficient, reporting a quantile is more dangerous than reporting "max + sample count," because it looks objective. Finally, run benchmarks on shadow hosts (same config as production, carrying no real tenants) and commit the scripts along with the kernel/host fingerprints—otherwise no one can reproduce that "regression" three months later.
 
-## 16.2 High-Density and Low-Latency Optimization Techniques
+## 16.2 Density & Latency Tuning
 
-### 16.2.1 Warm Pool Dynamic Watermark
+### 16.2.1 Warm Pool Watermark
 
 A warm pool is inventory management at heart: instances are stock, arrivals are demand, refill time is lead time. The key insight—**the watermark only needs to cover "arrivals within the refill window,"** not "total concurrency." Because as long as one instance remains in the pool, a request need not wait for a cold start; the pool's job is to press cold-start probability below the target miss rate, not to eliminate cold start.
 
@@ -193,7 +193,7 @@ EWMA is friendly to spikes but sluggish for **periodic** load (you see traffic r
 
 Write the policy as `LRU (evict the longest inactive first) + TTL (hard cap, to guard against leaks when a signal fails) + hysteresis (don't evict one just woken)`, and use the "mis-eviction rate" defined in 16.1.1 as this policy's sole acceptance metric. The last point is often overlooked: **refill must be rate-limited**. Refilling 300 instances at once fires 300 requests to the image registry and API server in the same second and beats your own control plane to death—the agent-sandbox project's performance-tuning doc provides warm-pool refill shaping and API Priority and Fairness (APF) isolation config specifically for this; it is a wall every platform of this kind hits.
 
-### 16.2.2 Snapshot Templates: Golden Snapshot + Diff
+### 16.2.2 Snapshot Templates
 
 The cold-start path can be replaced wholesale by "snapshot + restore": run once up to "runtime ready" (end of segment ④), freeze the memory image and device state into a **golden snapshot**, and thereafter restore from the snapshot on every delivery. The critical path of a restore is one address-space setup plus on-demand page faults, so warm-restore latency's order of magnitude is set by "pages in place," not "kernel initialization" (snapshot/restore mechanics and the guest memory model are Chapter 9's responsibility; only orchestration is discussed here).
 
@@ -205,7 +205,7 @@ The correct structure under multi-tenancy is a **layered template**:
 
 This way the cost of "opening a new session for the same tenant" = mapping the shared base layer + applying a small diff, nearly decoupled from spec size. Two traps must be written into the design doc: (1) **snapshot reuse copies randomness, session tickets, and time state along with it**—if N instances restored from the same golden snapshot share one initialization entropy or one token, that is a cross-tenant incident (snapshot security traps are Chapter 9's responsibility); (2) **the diff layer must not span tenant template chains**, or one tenant's write path may land in another tenant's mapping.
 
-### 16.2.3 Memory Overcommit: Balloon, Hotplug, and 'the Memory You Take Back'
+### 16.2.3 Balloon & Hotplug
 
 Overcommit presumes the host can reclaim physical pages already given to the Guest. Three routes:
 
@@ -223,7 +223,7 @@ A few selection judgments:
 - **Do not expect `virtio-balloon` to guarantee you against OOM.** Balloon reclamation is asynchronous and lagging; the last line of defense against OOM must be a host-side `cgroup` hard limit (`memory.max`) + host OOM-count alerting (the hard-constraint SLI of 16.1.1), plus admission: reject new instances when the memory watermark is below the safety line, rather than accepting them and dealing with it later.
 - **Huge pages and overcommit undermine each other.** 2 MiB huge pages cut page-table metadata by an order of magnitude and reduce page-fault overhead, but turn "reclaim 4 KiB" into "must reclaim 2 MiB," directly lowering the attainable overcommit ratio. Highly isolated, heavily reused template loads (golden snapshots) usually suit huge pages better; strongly overcommitted mixed loads usually suit 4 KiB + free page reporting.
 
-### 16.2.4 KSM's Side-Channel Taboo Under Multi-Tenancy
+### 16.2.4 KSM's Side-Channel Taboo
 
 KSM entered the mainline in Linux 2.6.32. It works as follows: the application marks regions `MADV_MERGEABLE` with `madvise(2)`, and ksmd periodically scans the registered regions (`/sys/kernel/mm/ksm/{run,pages_to_scan,sleep_millisecs}`), replacing anonymous pages of identical content with one write-protected shared page that forks on copy-on-write. The kernel documentation states `run` defaults to 0 (it must be enabled explicitly) and provides `pages_shared`/`pages_sharing`/`pages_unshared`/`full_scans` and `/proc/<pid>/ksm_stat` for accounting the gain.
 
@@ -250,7 +250,7 @@ You can save memory without sharing content, and more safely:
 | Golden snapshot + CoW | The snapshot base layer | No | Safe (template chains must not cross tenants) |
 | KSM | Any anonymous page content | Yes | **Cross-tenant taboo** |
 
-### 16.2.5 Scale-to-Zero: Turning a 90-Second Lifetime into 90 Seconds Active + Zero Footprint
+### 16.2.5 Scale-to-Zero
 
 An average lifetime of 90 seconds means the great majority of instances are waiting for their next request, and during that wait they are pure cost. Scale-to-zero turns that "waiting period" from a compute resource into a storage object:
 
@@ -295,9 +295,9 @@ This is not theoretical design but the public behavior shape of current managed 
 
 As for **live state migration** (moving a VM to another host without downtime): the KVM side has the dirty-page bitmap interface needed for pre-copy/post-copy migration, but the whole chain (device state, network re-binding, memory convergence) is far more complex than restore-on-demand; for Agent sandboxes with a 90-second average lifetime the ROI is negative—the lifecycle itself is a natural relocation point; use it, don't patch around it.
 
-## 16.3 Cloud-Native and Kubernetes Sandbox Orchestration
+## 16.3 K8s Sandbox Orchestration
 
-### 16.3.1 RuntimeClass: Making the Scheduler 'Know' Which Isolation You Want
+### 16.3.1 RuntimeClass: Isolation
 
 `RuntimeClass` (`node.k8s.io/v1`) is itself only a mapping: a Pod names a class via `spec.runtimeClassName`, the class's `handler` field tells kubelet which registered container runtime to use, and the `scheduling` field binds node-selection constraints into the scheduler.
 
@@ -330,7 +330,7 @@ Organizing the three node pools for mixed placement:
 
 The real meaning of "mixed placement" is **one cluster, three cost tiers, three security claims**, and the choice must be made non-bypassable by callers: use admission policy (ValidatingAdmissionPolicy / OPA) to enforce "a Pod from an untrusted namespace must declare a non-`runc` runtimeClass," or someone will always dump untrusted code into the general pool to wait 300 ms less. The selection judgment itself belongs to Chapter 17's decision tree; this section only makes it orchestratable.
 
-### 16.3.2 Node-Pool Isolation and Taint
+### 16.3.2 Node Pool & Taint
 
 ```bash
 # label the MicroVM pool and evict non-sandbox workloads
@@ -342,7 +342,7 @@ kubectl get nodes -l sandbox/runtime=kata
 
 At pool level you must also isolate three things: kernel and reboot cycle (the host kernel of a MicroVM pool is part of the escape surface—its version must be uniform and canary-able), control-plane visibility (put different pools in different node groups, to ease differentiated PDB/eviction policy), and the **neighbor assumption** (a MicroVM pool may assume its neighbors are VMs; a general container pool cannot).
 
-### 16.3.3 agent-sandbox: Making the Sandbox Lifecycle a CRD
+### 16.3.3 agent-sandbox Lifecycle
 
 `kubernetes-sigs/agent-sandbox` (a project under SIG Apps) targets exactly this chapter's kind of load: single, stateful, singleton sandbox Pods that neither replicate statelessly like a Deployment nor need StatefulSet's ordinal semantics. It self-positions as a **sandbox orchestrator**: it hands the underlying isolation to the secure runtime specified by `RuntimeClass` and manages only the lifecycle itself. The CRD family:
 
@@ -432,7 +432,7 @@ One last sobering truth: pushing 200 **sandbox-instance creations per second** s
 
 ## 16.4 Hands-On Lab
 
-### Lab A: Building a cgroup Sandbox with `systemd-run`, and Observing PSI and CPU Throttling
+### Lab A: cgroup Sandbox
 
 **Environment**: Ubuntu 24.04 / Linux 6.8+, cgroup v2 unified hierarchy (`stat -fc %T /sys/fs/cgroup` outputs `cgroup2fs`), systemd ≥ 250, root required; install `stress-ng` with `apt install stress-ng`.
 
@@ -498,7 +498,7 @@ cat /sys/kernel/mm/ksm/run            # 0 = not running (the correct answer for 
 cat /sys/kernel/mm/ksm/pages_shared /sys/kernel/mm/ksm/pages_sharing
 ```
 
-### Lab B: A gVisor `RuntimeClass` on a kind Cluster
+### Lab B: gVisor `RuntimeClass`
 
 **Environment**: a Linux host (gVisor needs Linux; kind runs in Docker, so on macOS you need a Linux machine). First install `runsc` and `containerd-shim-runsc-v1` on the **host** (official install script), then create the cluster:
 
@@ -541,7 +541,7 @@ kubectl exec sbx -- sh -c 'ls /dev | wc -l'   # device-node count is far fewer t
 
 Expected: `runtimeClassName` echoes `gvisor`; `dmesg`'s first lines are gVisor Sentry's banner; the `/dev` entry count is far smaller than in an runc container (gVisor exposes only a controlled device set, see Chapter 7). If the slim image lacks `dmesg`, run `pgrep -af runsc` on the host to see the Sentry process for that Pod. Set `runtimeClassName` to an unregistered handler and you will see a `FailedCreatePodSandBox` with a "runtime not found"-type error—this is exactly the first failure mode cited in 16.3.1's warning that "the scheduler does not know node runtime capabilities." To validate a Kata pool on the same cluster you need `/dev/kvm`: a bare-metal host, or a cloud instance confirmed to support nested virtualization, then add the `kata-qemu` handler and taint per the Kata docs.
 
-## 16.5 Incident Post-Mortem: Fifteen Years of the KSM Side Channel and CVE-2024-0564
+## 16.5 KSM & CVE-2024-0564
 
 **Background**. KSM is the gentlest memory-saver of the virtualization era: change no application, touch no Guest, and a scan yields 20% more memory. Precisely for that reason it long existed as "a background optimization ops leaves on by default" rather than being treated as a security decision.
 
@@ -563,7 +563,7 @@ Expected: `runtimeClassName` echoes `gvisor`; `dmesg`'s first lines are gVisor S
 3. Performance knobs need an "isolation impact" column. `max_page_sharing`, the SMT toggle, huge pages, the CPU-quota period—all can open another channel while closing a long tail (the SMT/core-pinning trade-off is detailed in Chapter 20).
 4. Memory savings must be converted to money as "price per GiB × reuse rate," then compared against cross-tenant risk. In most cases, page-cache sharing + golden-snapshot CoW (the 16.2.4 table) already captures most of KSM's gain without introducing any content channel at all—that is the correct answer.
 
-## Architecture Trade-offs and Selection Recommendations
+## Trade-offs & Selection
 
 | Goal | Preferred means | Alternative | Do not do |
 | --- | --- | --- | --- |

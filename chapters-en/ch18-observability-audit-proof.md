@@ -6,7 +6,7 @@
 > - Design deployable detection rules and tiered kill switches for the runaway modes of AI Agents (infinite loops, destructive commands, poisoned installs, injection-driven exfiltration), and be able to preserve the scene with `cgroup.freeze` and `/proc`.
 > - Implement a hash-chain audit log and state clearly what it cannot prove, then lay out the provability ladder from signed logs to Remote Attestation.
 
-## 18.0 Opening: A Post-Incident Review with No Answers
+## 18.0 Post-Incident Review
 
 On a Friday afternoon, a code-fix Agent ran for 47 minutes inside a MicroVM sandbox, changed 3 files, tests passed, and the task was marked green. On Monday the security team asked three questions: at minute 47, what did it read? Who sent each of those 200-odd outbound requests? Did it read the service-account key that was mounted into the sandbox?
 
@@ -18,9 +18,9 @@ This is the cost of a black-box sandbox: **Containment was done right; Proof was
 
 The thesis of this chapter in one sentence: **the right to observe must move outside the sandbox, and the right to evidence must move outside the writer.** The former is 18.1, the latter is 18.3, and the 18.2 between them handles the most urgent question — at the instant an anomaly is observed, what should the machine do.
 
-## 18.1 Telemetry Positioning: Where You Place the Probe Determines Whether It Can Be Trusted
+## 18.1 Probe Placement and Trust
 
-### 18.1.1 The Trust Problem with In-Sandbox Probes
+### 18.1.1 Trust Sandbox Probes
 
 First, make clear where the "escapee" sits in the threat model: a process that can already execute arbitrary code inside the sandbox. It need not escalate to the host; as long as it can **compete within the same privilege domain as the observation mechanism**, the observation is untrustworthy. The common ways an in-sandbox probe dies:
 
@@ -49,7 +49,7 @@ Conversely, putting probes entirely outside the sandbox is not free either: a si
 
 Note the difference between row 3 and row 4: the Harness log is the "Agent's own account," while the eBPF event is "what the kernel saw." When the two disagree, default to the kernel being correct.
 
-### 18.1.2 The Host View: What to Sample with eBPF and How to Correlate Identity
+### 18.1.2 Host eBPF & Identity
 
 Extended BPF (eBPF) suits this task for three mechanism-level reasons, not "because it is fashionable":
 
@@ -81,7 +81,7 @@ It is more reliable than "reading the container id": the latter requires polling
 
 Kernel-internal filtering takes priority over user-space filtering. bcc tools support `--cgroupmap`: it references an externally maintained pinned BPF map holding the allowed cgroup ids, with matching done in the kernel (Lab A does it hands-on). With a few dozen sandboxes each emitting thousands of events per second, the difference is orders of magnitude.
 
-### 18.1.3 Falco, Tetragon, auditd: Three Off-the-Shelf Routes
+### 18.1.3 Falco/Tetragon/auditd
 
 **Falco**: libscap collection (a kernel module or modern eBPF probe) -> a user-space engine evaluates a rule DSL; rules are a triad of list / macro / rule, with the best readability and the largest ecosystem. The official rule `Read sensitive file untrusted` is a ready-made implementation of this chapter's theme (default `priority: WARNING`, tags include `mitre_credential_access`/`T1555`), and that long string of `not proc.name in (...)`, `not run_by_chef` in its condition is a portrait of the cost of "reducing false positives." Our rule is far shorter, because the sandbox image is known:
 
@@ -183,7 +183,7 @@ The shortcoming is equally clear: at high event rates audit is a known bottlenec
 
 Selection conclusion: **block with Tetragon or an in-house LSM program, do long-tail detection with Falco, keep a forensic trail with auditd** — the three cover different response-latency tiers. But whichever you use, "sandbox identity + collector-side timestamp + drop counter" must be watched yourself; that is the vaguest part of each of them.
 
-### 18.1.4 Control Plane and Data Plane: The Value of Two-Source Alignment Is That They Expose Each Other
+### 18.1.4 Two-Source Alignment
 
 Sandbox observability has three independent sources; miss one and you get a systematic blind spot:
 
@@ -250,7 +250,7 @@ sandbox: Inside the sandbox\nuntrusted domain {
 host.de -> sandbox.p: throttle · freeze · destroy
 ```
 
-### 18.1.5 Clocks and Ordering: Whose Timestamp Counts
+### 18.1.5 Whose Clock Counts
 
 **In-sandbox timestamps are never trustworthy** — this is not suspicion but mechanism: `clock_settime(2)`/`settimeofday(2)` need only `CAP_SYS_TIME`. Docker's default 14-capability set does not include it, but the moment someone takes the shortcut of `--privileged` or `--cap-add=SYS_TIME`, changing the time inside the container changes **the global wall clock of the entire kernel** — `CLOCK_REALTIME` does not enter time namespaces (Linux 5.6's time namespaces virtualize only `CLOCK_MONOTONIC`, `CLOCK_BOOTTIME`, and timers). A VM backend is even more absolute: the guest wall clock is entirely up to the guest kernel, and the host sees only the TSC advancing monotonically.
 
@@ -260,9 +260,9 @@ This yields three design constraints:
 2. **Order by sequence number, not by wall clock.** Causal judgments rely on a per-collector-thread monotonically increasing `seq` (sharded by cgroup id); cross-machine comparison must declare a skew budget (±X ms), and anything outside the window is downgraded to "correlated" rather than "caused." Ordering causality by wall clock is exactly the cause of the second case in 18.5.
 3. **The host's own clock must be chained too.** The collector is trustworthy only if the host clock is trustworthy: `chrony` authenticated sources plus an alert on skew over threshold; the time-change event itself should be audited (that `clock_settime` rule above) — it is a high-value signal.
 
-## 18.2 Real-Time Anomaly Detection and Automatic Kill Switches
+## 18.2 Detect & Kill Switches
 
-### 18.2.1 A Rule-Engine Example: Four High-Confidence Signals and Cross-Event Correlation
+### 18.2.1 Rule Engine
 
 Sandbox detection has an advantage generic workload detection lacks: **you have a declarative policy** (what is mounted, which egress is allowed, how many processes may start — see Chapter 19). Under Default-Deny, many events are things that "should not appear" at all — so detection can fall back from probabilistic models to threshold rules, and thresholds are easy to explain, easy to review, and easy to account for to the security team. Detection rules should live in the same spec as the policy: the policy is "what is allowed," the rules are "how far off is anomalous."
 
@@ -312,7 +312,7 @@ Thresholds are not mysticism. The method: run 24 hours of real tasks on the same
 
 Three implementation points: a set of ring buffers per cgroup as a sliding window (not a global counter); decouple rule evaluation from persistence, so a slow rule cannot drag down persistence; the `correlate` state carries a TTL and clears on hit, or else a single legitimate "read config + send request" in a long-running task leaves a live bomb hanging forever.
 
-### 18.2.2 Runaway Modes Specific to AI Agents
+### 18.2.2 Runaway AI Agents
 
 How an Agent differs from traditional malware: it is not coming to attack you, it is **making mistakes within legitimate privileges**, or being manipulated into mistakes by Indirect Prompt Injection. This brings a set of patterns invisible to traditional rules.
 
@@ -328,7 +328,7 @@ I will say more about two modes in the table. "Infinite loop burning compute" is
 
 "Injection-driven legitimate abuse" is the hardest lesson of this chapter: a single sentence in a web page commands the Agent to read `~/.aws/credentials` and POST it to an unfamiliar domain, and every step, taken alone, is an allowlisted tool call; no single-event rule fires. The only two things that stop it are **default-deny egress plus cross-event correlation**. Here observability is not a forensic tool but a second line of defense — the allowlist (Chapter 15) keeps it from sending anything out, and the correlation rule tells you "someone got manipulated."
 
-### 18.2.3 Response Tiers and the Kill-Switch State Machine
+### 18.2.3 Tiers & Kill Switches
 
 ```d2
 direction: down
@@ -384,7 +384,7 @@ Whereas `echo 1 > /sys/fs/cgroup/<sbx>/cgroup.freeze` is kernel-enforced, takes 
 
 Different backends use different means: process/container backends use the cgroup freezer; MicroVM prefers a snapshot (a full snapshot writes the VM state and memory to disk together, the most complete scene, at the cost of pause duration and disk — see Chapter 9); to carry the scene across machines use Checkpoint & Restore (CRIU).
 
-### 18.2.4 The pause-freeze Forensics Procedure
+### 18.2.4 Pause-Freeze Forensics
 
 The kernel documentation has a passage about the freezer's purpose that maps almost word-for-word onto forensics: freezing lets inspection code drive a set of tasks into a quiescent state, and once they are quiescent **another task can traverse `/proc` or call kernel interfaces to collect their information**. The skeleton is:
 
@@ -397,11 +397,11 @@ The kernel documentation has a passage about the freezer's purpose that maps alm
 
 Two ordering traps. First, **unfreezing is irreversible**: unfreezing lets suspicious code keep running and may overwrite the scene, so the dump must precede the unfreeze. Second, **deletion is not disappearance**: after `unlink()`-ing a malicious script, as long as the fd is still open, the host can read the content back verbatim from `/proc/<pid>/fd/N` — which is also why watching only `execve` misses most real-world attacks.
 
-## 18.3 Replay and Proof: From "Logs" to "Receipts"
+## 18.3 Replay & Proof
 
 A log solves "I remember this happened"; proof solves "someone else can verify it did happen and was not altered." The former is an operations asset; the latter is a trust asset.
 
-### 18.3.1 Four Levels of Deterministic Replay
+### 18.3.1 Replay Levels
 
 **Level 1: syscall level (rr).** rr (Mozilla) records every non-deterministic input the kernel delivers to a process — syscall return values, signals, scheduling decisions — and on replay intercepts syscalls and feeds the recorded results back, replaying execution to instruction-for-instruction identity on the same machine, with reverse single-stepping. Be clear about the boundaries: it officially requires Linux >= 4.7 and a fairly recent CPU (post Intel Nehalem or the AMD Zen series), record and replay are bound to the same machine/same kernel, and it is itself a `ptrace`-intensive tool. So it suits "reproduce exactly what some suspicious process did," not "keep always on for every sandbox."
 
@@ -420,7 +420,7 @@ A log solves "I remember this happened"; proof solves "someone else can verify i
 | Wasm fuel | strong (given closed capability interfaces) | high (fuel is the budget) | once the host interface opens the clock/random it degrades |
 | tool-call replay | tool-layer consistent, model layer not recomputed | high | a nondeterministic channel outside the harness (direct network, clock reads, races) |
 
-### 18.3.2 Approximating LLM Nondeterminism
+### 18.3.2 LLM Nondeterminism
 
 Hoping to reproduce Agent behavior by "fix the seed + temperature=0 and run again" is an invalid assumption. There are three public facts:
 
@@ -532,7 +532,7 @@ The receipt's limits must also be stated clearly: it does not prove the behavior
 
 ## 18.4 Hands-On Labs
 
-### Lab A: Capture exec Behavior for a Single Sandbox from the Host
+### Lab A: Host exec Capture
 
 **Environment**: Ubuntu 24.04 / Linux 6.8+, root required; `apt-get install -y bpfcc-tools bpftool docker.io`. The point is **kernel-internal per-cgroup filtering**: not "capture everything then grep," but have BPF emit events only for the observed sandbox's cgroup — the only form that can stay always on with dozens of sandboxes coexisting.
 
@@ -589,7 +589,7 @@ TIME     UID  COMM             PID    PPID   RET ARGS
 - Verify "self-report is untrustworthy": inside the container run `bash -c 'exec -a totally-harmless /bin/cat /etc/passwd'`, and `ARGS` still shows the real filename — `argv[0]` was swapped, while the kernel records `execve`'s real filename argument.
 - Cleanup: `rm -f /sys/fs/bpf/sbx_set` (bpftool has no `unpin` subcommand; unpinning is deleting that file under bpffs); `docker rm -f sbx-demo`.
 
-### Lab B: A 100-Line Hash-Chain Audit Log (append / verify / tamper detection)
+### Lab B: Hash-Chain Audit Log
 
 **Environment**: `python3` on any platform (standard library only, no root needed). Save as `audit_chain.py`.
 
@@ -796,9 +796,9 @@ exit=1
 
 **Reading these four outputs**: step 2 tampers the body, step 3 tampers the envelope timestamp — because the digest covers the entire record `seq/ts_ns/collector/event`, both break the chain and are caught on the spot; had you digested only the `event` body, step 3's change to `ts_ns` would pass silently. Step 4 is the crux: after tail deletion the 5 records are **perfectly self-consistent** (`OK: 5 records, chain intact`), the file shows not a crack on its own, and only the external anchor can say "a record is missing here." Point `seal`'s write target at a transparency log or a TEE signature and you are at rungs 3 and 4 of the ladder.
 
-## 18.5 Case Retrospectives: The Telemetry Producer Compromised, and a Clock Trap
+## 18.5 Telemetry Producer Breach
 
-### Case 1: SolarWinds SUNBURST (2020, public facts)
+### Case 1: SolarWinds SUNBURST
 
 Timeline (all publicly disclosed content): in early 2020 SolarWinds' build environment was compromised (the implant during the build stage is tracked as SUNSPOT); in several Orion Platform versions released in 2020 (affected versions: 2019.4 HF5, 2020.2 RC1/RC2, 2020.2, 2020.2 HF1; fixed by 2019.4 HF6 and 2020.2.1 HF2, both released in December 2020) the legitimate component `SolarWinds.Orion.Core.BusinessLayer.dll` carried a backdoor (SUNBURST, alias Solorigate); the backdoor activated 12-14 days after the assembly file's last write time (the threshold was drawn randomly), first querying algorithmically generated domains over DNS and using the A-record answer to decide subsequent behavior, then connecting to command and control over HTTPS (the publicly disclosed domains are per CISA AA20-352A and Microsoft's analysis, of which `avsvmcloud.com` is the most reported), and receiving instructions via DNS answers; an address in the answer falling in a certain range was the kill switch, which stopped the backdoor from running again (configuration key `ReportWatcherRetry`). On 13 December 2020 FireEye publicly disclosed Sunburst, and CISA subsequently issued MAR-10318845-1 and AR21-039A; later counts found tens of thousands of Orion instances had pulled the contaminated version, including several government agencies and large enterprises.
 
@@ -808,7 +808,7 @@ Three lessons, each mapping to this chapter point by point:
 2. **The attacker wove observation-evasion into the strategy.** SUNBURST first probed environmental tells (including whether security-product processes were present) before deciding whether to activate, and carried a built-in remote kill switch. This "change behavior when you know you are being watched" reappears today in the Agent scenario: an injected payload first checks whether it is in CI, in a container, or under a debugger. The architectural conclusion: **passive, external, un-uninstallable observation** is harder to evade than "let the observed self-report" — the reporting logic is code and can be skipped by a conditional branch; `execve` is a kernel event and cannot be bypassed.
 3. **A signature proves identity, not behavior; the location of the key sets the ceiling on how far the audit can be trusted.** The implanted DLL carried a valid digital signature, which says only "published by the holder of this private key" and has nothing to say about "was it tampered with" — the one that did the tampering was precisely the build environment that had access to the private key. Brought back to the sandbox: **if a receipt's signing key shares the same machine and privilege domain as the audit log it can sign, this chain's protection strength is zero.** That is why the ladder ends at "the key lives in a TEE, the tree root goes into a transparency log" rather than "add another checksum."
 
-### Case 2: Forensics Misled by a Container's Clock (mechanistic reasoning, not a specific incident)
+### Case 2: Container Clock
 
 What follows is not a retelling of a real event but the inevitable consequence of the mechanics in 18.1.5 — its trigger conditions are extremely common in production.
 
@@ -824,7 +824,7 @@ Each of the three steps is "not wrong" on its own; the error is in a single desi
 
 It maps to the most overlooked failure class in Chapter 2: **containment succeeded, proof failed.** No sandbox escaped, the host was fine, but the organization got a wrong answer to "what happened inside" — and that is precisely the situation where the security team most needs the correct answer.
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs & Selection
 
 **Table: the trade-offs of three tiers**
 

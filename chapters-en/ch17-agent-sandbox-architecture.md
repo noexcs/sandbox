@@ -6,7 +6,7 @@
 > - Read the public architecture docs of a hosted sandbox platform and judge the real isolation primitives, capability ceiling, and migration cost behind its SDK abstraction;
 > - Independently produce a reviewable, reusable sandbox-selection memo (an engineering artifact, not a one-off conclusion).
 
-## 17.0 Opening: Three Decisions for One Product
+## 17.0 Three Key Decisions
 
 Suppose you own an AI data-analysis and coding product, and within three months it grows into three product lines, while the architecture-review records show three contradictory conclusions.
 
@@ -18,7 +18,7 @@ The third is the **internal toolchain**: a dozen MCP tool servers. The decision 
 
 Three isolation tiers, one product. This is not chaos — it is allocating isolation strength as a **workload property** rather than a **product property**. The opposite is what counts as chaos: many teams' first-version architecture is one "sandbox service" serving all workloads at a single isolation level, and it fails in both directions — pick strong isolation, and cold-start and memory overhead swallow the gross margin, and developers bypass the platform "because I have to wait three seconds to `echo`"; pick weak isolation, and the weakest link decides the whole, and a single Indirect Prompt Injection can move laterally from the internal toolchain to user data. This chapter turns it into an engineering method: 17.1 decomposes the workload and grades it, 17.2 gives the decision tree, the matrix, and hybrid layering, 17.3 dissects five hosted platforms, the Lab gives reusable artifacts, and two public cases close it out.
 
-## 17.1 Decomposing Five Typical AI Agent Workloads
+## 17.1 Five AI Agent Workloads
 
 Before discussing "which sandbox to use," first fix the order of questions, and the order is not changeable: **how long it lives** (is a single run milliseconds, minutes, or days), **what it keeps** (how large is the state kept across runs, how costly to rebuild), **does it need network** (which destination hosts are legitimately required, can all be cut), **how much it eats** (the magnitude and spike of CPU/memory/disk/GPU), **who is affected in the worst case** (when the code is fully under an adversary's control, which layer the loss lands on).
 
@@ -34,7 +34,7 @@ The fifth question decides isolation strength; the first four decide whether the
 
 **For any workload running model-improvised code, the isolation layer's design goal must compress the blast radius from L3 down to L1**: L4 is decided by escape difficulty (Chapter 20), L3 by credential location (Chapter 15), L2 by the persistence boundary (Chapter 14). These three sentences are the pivot of all the analysis in this section.
 
-### 17.1.1 Code Interpreter: Short-Lived, "Stateless", Strong Anti-Escape
+### 17.1.1 Code Interpreter
 
 **Shape and state**: within one Q&A a Jupyter-style resident Python kernel is created, the model submits a snippet, executes it in the same interpreter state, returns stdout, exceptions, and image files, and is destroyed after a few minutes of idle. Process-level short-lived, but **not stateless** — this is the most common wrong assumption for such products: the 3rd code snippet depends on variables defined in the 1st and the CSV written by the 2nd. State = kernel memory + session working directory; it need not persist across sessions but must be consistent within the session; the value of a snapshot here is **speeding up creation** (see 17.3), not rollback.
 
@@ -46,7 +46,7 @@ The fifth question decides isolation strength; the first four decide whether the
 
 **Blast radius**: L1 when well designed; real credentials in environment variables → L3, a host volume or Docker socket mounted → L4.
 
-### 17.1.2 Coding Agent: Persistent Workspace, Controlled Package Management, Snapshot Rollback
+### 17.1.2 Coding Agent
 
 **Shape and state**: a full Linux user space (`git` + build toolchain + package managers), workspace alive from the hour level to across days. State is the entire source of its complexity: the workspace splits into three layers — Git-tracked source, untracked artifacts and dependency directories (`node_modules`, `target/`, `.venv`, rebuild takes tens of minutes), and package-manager and shell caches. A rollback must cover all three layers at once, requiring a full snapshot of **memory + disk + process state** rather than a checkpoint tree that rolls back only the filesystem, and this pushes the choice directly toward MicroVM snapshot/restore or CRIU (Chapter 14): if only "go back to when cloned" is required, container + Git suffices; if "go back to the dependency-already-installed state of round 5" is required, VM-level snapshot is a must.
 
@@ -58,7 +58,7 @@ The fifth question decides isolation strength; the first four decide whether the
 
 **Blast radius**: naturally near L2 (poisoning the repository and package cache); credentials inside the sandbox → L3. An OpenAI public article pointed at a variant: the Agent injects malicious code into `node_modules/prettier`, a directory often Git-ignored so it does not show up in `git status`, and the user's editor executes this copy on save — the execution happens **outside** the sandbox. Clearly, the boundary must be considered together with "what the user will execute afterward."
 
-### 17.1.3 Computer-Use / Browser Agent: Sensitive Data in the Screen and Three Contamination Channels
+### 17.1.3 Computer-Use Agent
 
 **Shape and state**: a graphics stack inside the sandbox (`Xvfb` or a headless Wayland compositor), a browser or desktop app; a screenshot channel hands the screen to the model, and the model returns mouse and keyboard events (browser-isolation mechanisms are primarily Chapter 11, here we only discuss the workload boundary). Session-level, but the login state is the real state — reusing the user's real browser profile for convenience hands all session cookies into the sandbox.
 
@@ -74,7 +74,7 @@ The fifth question decides isolation strength; the first four decide whether the
 
 **Blast radius**: with reused login state it is directly L3 (account takeover), and account permissions are usually closer to real assets than cloud credentials (email, OA, payments).
 
-### 17.1.4 MCP Tool Server: One Boundary per Tool, Grant What Is Declared
+### 17.1.4 MCP Tool Server
 
 **Shape**: the Agent calls third-party tools over MCP; the most common transport is stdio — the Agent **forks a subprocess on its own machine** and communicates over standard input/output. This transport itself states the risk: a child process inherits by default the full Ambient Authority of the parent. State is a long-lived process plus local cache. **Three rules for boundary design**:
 
@@ -86,7 +86,7 @@ The fifth question decides isolation strength; the first four decide whether the
 
 **Blast radius**: the workload easiest to push to L3, and it needs no vulnerability at all — only "inheritance." The CVE in 17.5 is exactly this path.
 
-### 17.1.5 Multi-Agent Collaboration Topology: Why Not Share a Sandbox, and How to Grant Capability Handles
+### 17.1.5 No Shared Sandbox
 
 A popular practice lets multiple Agents share one working directory, for convenience: A writes a file, B reads a file, no transport mechanism needed. This design has two structural defects.
 
@@ -126,7 +126,7 @@ D -> SB: "7 data + audit" { style.stroke-dash: 3 }
 
 Three key conventions, all from the capability-security conclusion of Chapter 1: **a handle cannot be widened** (only attenuated — shorten the TTL, narrow the scope; a widening request must be re-authorized by the orchestrator and user policy); **a handle is not a credential** (B cannot get the object-storage key, only a limited reference, which can be a presigned URL, a file descriptor, or a macaroon with an attenuation chain); **handle presentation is explicit** (B's sandbox config can show which handles it holds, and so is auditable). A fan-out scenario (open eight Agents in parallel on the same dataset) lets each Agent clone **its own writable overlay** from the same read-only snapshot: read shared, write private — this is both the most memory-frugal and the easiest to attribute.
 
-### 17.1.6 Summary Table of the Five Workloads
+### 17.1.6 Five Workloads
 
 | Workload | Lifecycle / state | Network | Resource profile | Recommended boundary | Blast radius (target / common degradation) |
 | --- | --- | --- | --- | --- | --- |
@@ -136,9 +136,9 @@ Three key conventions, all from the capability-security conclusion of Chapter 1:
 | MCP Tool Server | long-lived; tool's own cache | off by default, per-tool allowlist | low but long-lived accumulation | Wasm/WASI, else one container or `bwrap` per tool | L1 / inherited environment → L3 |
 | Multi-Agent | one sandbox per Agent; read-only snapshot + private overlay | independent policy per Agent | fan-out type, rely on shared read-only layer to compress memory | orchestration layer outside sandbox + handle mediation | L1 / shared sandbox → lateral movement and attribution failure |
 
-## 17.2 Decision Tree, Six-Family Matrix, and Hybrid Isolation
+## 17.2 Tree, Matrix, Hybrid
 
-### 17.2.1 The Five-Question Decision Tree
+### 17.2.1 Five-Question Tree
 
 The order of the decision tree is itself the argument: first rule out what is physically infeasible, then rule out what is capability-insufficient, and only then use the trust level to decide "whether to raise it another level."
 
@@ -234,7 +234,7 @@ SW -> DONE
 
 Two easy-to-misuse exits. `Q0` is not a technical-feasibility question but whether **the cost of replicating the environment is acceptable**: on a local dev machine, the workspace, toolchain, and real-device simulators are all on the host, and the cost of moving into a VM often exceeds the isolation benefit (17.5 expands). `Q2 → ISO` has an implicit premise: isolation within the same tenant — a V8 Isolate cannot bear the dual threat of "arbitrary JS + Spectre-class side channels" (Chapter 12).
 
-### 17.2.2 The Six-Family Selection Matrix (Two Columns Added)
+### 17.2.2 Six-Family Matrix
 
 This matrix **adds two columns, "maximum tenant hostility tolerable" and "audit-need fit,"** on top of Appendix A.
 
@@ -249,7 +249,7 @@ This matrix **adds two columns, "maximum tenant hostility tolerable" and "audit-
 
 One judgment required when reading the table: **the hostility ceiling is decided by the nature of the isolation boundary, not by the fineness of configuration.** No matter how much you harden a container it cannot become a qualified boundary in a multi-tenant hostile environment, because its boundary is still the host kernel (Chapter 6); whereas Wasm's boundary is the memory model rather than syscalls, and even a blank policy is zero privileges by default — this is exactly the embodiment on the selection axis of mainline two "ambient authority → capability."
 
-### 17.2.3 Hybrid Isolation: Allocating Strength by Layer
+### 17.2.3 Hybrid by Layer
 
 A single isolation layer serving all workloads was refuted by 17.0; the positive answer is **layering within the same workflow**: orchestration, tools, and code execution are each selected, with network and credentials as an independent fourth layer:
 
@@ -321,37 +321,37 @@ VM -> NET.PX
 
 The strength of each layer can be derived from the tree in 17.2.1, and the benefit of layering is **putting the most expensive isolation on the smallest surface**: hostile code only at the execution layer, compressed into one microVM; the most frequently launched tool calls run on millisecond-level Wasm; the state-heavy orchestration services run on containers operators know. The cautionary tale is "stuffing everything into a Kubernetes Pod for unified observability": a Pod cannot carry hostile code (shared kernel + the common `SYS_ADMIN` and device exposure surface), and unifying it in is equivalent to lowering the whole platform to the weakest layer. Chapter 16's RuntimeClass and agent-sandbox CRD exist precisely to **preserve** this layering difference within the same cluster.
 
-## 17.3 Anatomy of Modern Hosted Sandbox Platforms
+## 17.3 Hosted Sandbox Platforms
 
 The descriptions below are **entirely per their official docs / open-source repos' public self-description**, with no penetration testing done; platform capabilities change with versions, so reread the current docs before selecting. The aim is to abstract a transferable judgment framework.
 
-### 17.3.1 E2B: Making "Sandbox = Restore a Pre-Boot Snapshot" into Product Semantics
+### 17.3.1 E2B: Restore Snapshot
 
 Per its open-source repo `e2b-dev/infra` (and the `docs/ARCHITECTURE.md` of `e2b-dev/runtime`) self-description, an E2B sandbox is an **independent Linux virtual machine**, and it boots fast because it "restores a pre-boot snapshot instead of a cold start": a template is built from a Dockerfile/OCI image, the build node extracts the filesystem, installs dependencies, then **really boots once and takes a full snapshot of memory + disk + VM state** into object storage; creating a sandbox restores that snapshot, memory pages load on demand via `userfaultfd` Demand Paging, and the root filesystem is a Copy-on-Write (CoW) overlay. A template may also be "filesystem-only," and a sandbox created from it goes through a disk cold start — this distinction is critical to the security trap of memory snapshots (a snapshot may carry runtime secrets, see Chapter 9). Each sandbox is an independent Firecracker process, in its own cgroup and network namespace, with metadata passed in via MMDS; the `envd` agent inside the guest exposes process creation, file read/write, and port forwarding over a slot IP or vsock — this is the implementation basis for `commands.run` / `files.*` in the SDK.
 
 The most worth borrowing is the network: each sandbox is assigned a **slot** — a network namespace + veth pair + tap device, a host-unique IP taken from a /16, NAT, and **one nftables egress firewall per slot, which includes a TCP filter that inspects SNI/Host** for domain allow/deny; slots are pooled and reused (32 pre-warmed by default, 100 retained on reclaim), a typical sample of the compromise between isolation boundary and boot latency. The control plane and data plane are separated (the API decides where to run, the node orchestrator decides how to run, sandbox traffic does not pass through the API), and pause / checkpoint / fork are first-class semantics.
 
-### 17.3.2 Modal: A Dual Runtime with gVisor as Default and microVM as an Option
+### 17.3.2 Modal: gVisor & microVM
 
 Per its doc "Sandbox security and isolation" self-description, a Modal Sandbox is isolated by **one of two runtimes**: gVisor (a container runtime that implements the Linux syscall interface in user space), or VMs (its own microVM with a Linux kernel, isolated via hardware virtualization and KVM), and it explicitly writes "choose the VM runtime for untrusted code that needs the strongest isolation." This candor has value: it openly admits there **exists** an isolation-tier gap between gVisor and hardware virtualization, rather than conflating both as "sandbox." Per its blog, Modal announced in November 2026 becoming one of the maintainers of gVisor.
 
 Two other points are relevant. One is **memory snapshots**: save the container state right before it accepts a request into a file and restore it, reaching sub-second cold starts (isomorphic to E2B, the difference being the snapshot object is a gVisor container). The other is **stating workspace isolation outright as blast-radius control**: a Sandbox has by default no access to other resources in the same Workspace, so "any malicious code's blast radius is confined to that Sandbox itself" — writing blast radius into product docs is worth learning. Network access control applies to both runtimes, and snapshots and volumes are encrypted at rest.
 
-### 17.3.3 Cloudflare: Offering Two Isolation Strengths and Giving a Selection Criterion
+### 17.3.3 Cloudflare Tiers
 
 Per its Sandboxes docs, Cloudflare offers two environments: **Container** (runs a Linux image, per its docs the container runs inside a microVM with an exclusive kernel and network) and **Dynamic Worker** (a sandbox inside the V8 engine + a process-level sandbox added at runtime, i.e., the Workers Isolate model). The real contribution is the **selection criterion it wrote down**: if the code needs an operating system (subprocesses, native extensions, `npm test`, resident preview services, a compiler), use Container; if the code only needs to call methods you have defined, use Dynamic Worker — your Worker decides what each method can touch, and generated code "does not inherit the Worker's bindings, data, or credentials," and you can fully disconnect from the network with `globalOutbound: null`.
 
 This is exactly the hybrid isolation of 17.2.3 stated directly in vendor docs: the combination recommended in the same doc is "a coding Agent answers questions about a repository via scoped methods inside a Dynamic Worker; when it produces a patch, the same Worker boots a Container to run the test suite." Operational differences are also written out: a Container means you maintain the image yourself and have cold starts; a Dynamic Worker means writing a method for each new operation, but "everything the generated code can touch is listed at the mount point" — the latter is capability explicitization (its Code Mode and Durable Object facets are an extension of the same idea).
 
-### 17.3.4 Vercel Sandbox: Firecracker microVM from the Same Lineage as Its Deployment Infrastructure
+### 17.3.4 Vercel: Firecracker
 
 Per its concept and security-model docs self-description, Vercel Sandbox runs each workload in an **independent Linux microVM** (its own kernel, filesystem, and network namespace), implemented internally by Firecracker, codenamed Hive, from the same lineage as the infrastructure that supports its millions of daily builds. Two points to note. Default persistence: when a session stops the filesystem is saved and restored on next boot, treating "workspace" as the default state — matching 17.1.2, but cross-session survival means **contamination also survives across sessions**, L2 is no longer a theoretical value, and it must be paired with "go back to some snapshot." Network default: the docs explicitly write the sandbox **allows egress by default**, and you must tighten it yourself with the sandbox firewall; for untrusted code this is a default that must be changed (Appendix C takes the opposite default). Reminder: to judge a hosted platform, do not look at the isolation primitive — look at the **default egress policy and credential model**.
 
-### 17.3.5 Daytona: VM Semantics with the Hypervisor as the Default Boundary
+### 17.3.5 Daytona: Hypervisor
 
 Per its current-version (v2) docs self-description, a Daytona sandbox is a **hardware-isolated virtual machine**: its own kernel, filesystem, and network stack, plus allocated CPU cores, memory, and disk, with isolation enforced by the hypervisor and sandboxes mutually invisible by default; the platform splits by plane into interface/control/compute three layers, and on top of the VM adds a multi-language kernel layer to serve the Code Interpreter form. Worth noting is the evolution of its wording: early marketing stressed "neither container nor virtual machine," while the current docs explicitly write hypervisor and hardware isolation. The lesson — **the "sandbox" in marketing language is not transferable; only the two sentences "where the boundary is, and who enforces it" are transferable.**
 
-### 17.3.6 The Common SDK Abstraction and Exit Cost
+### 17.3.6 SDK & Exit Cost
 
 The SDK surfaces of the five platforms have converged on the same set of verbs:
 
@@ -366,7 +366,7 @@ The SDK surfaces of the five platforms have converged on the same set of verbs:
 
 From this we get a **platform-evaluation checklist**, five questions to judge lock-in risk: can the isolation primitive be explicitly specified? Can snapshots be exported (if not, migration means giving up rollback)? Are credentials injected placeholders or stuffed into environment variables (the latter is outsourcing L3 risk to someone else's default)? Can egress be controlled by domain and **default-deny**? What audit events can be obtained outside the sandbox (if none, it violates mainline three, see Chapter 18).
 
-## 17.4 Lab: Writing a Selection Memo for a "Data-Analysis Agent"
+## 17.4 Lab: Selection Memo
 
 This Lab delivers three reusable artifacts: a **host-capability probe script**, a **memo template**, and a **cost-estimation framework**. The memo's value is not in the conclusion but in making the conclusion refutable: when someone questions your choice three months later, they change parameters rather than redo the research.
 
@@ -577,9 +577,9 @@ analyze("microvm**", 125, 80, 0.95, 1.05)
 
 How to read this table: at parameters of this magnitude **the costs differ little, the waits differ a lot** — boot overhead appears mostly as "total user-wait duration" rather than the bill, which is exactly the reason to use snapshots rather than a bigger warm pool. The three sensitivity lines are the framework's real focus: any one of these three quantities changing can make the tree in 17.2.1 reach a different exit (if session duration rises to the ten-minute level, you must re-examine whether full snapshot rollback is needed, i.e., switch families).
 
-## 17.5 Case Review: MCP Auto-Execution CVE and "Why Not Choose a VM Locally"
+## 17.5 MCP CVE & Why Not VM
 
-### The Incident: CVE-2026-12957 — From `git clone` to Cloud Account Compromise
+### CVE-2026-12957 git clone
 
 **Timeline** (per the Wiz Research public disclosure and AWS Security Bulletin 2026-047-AWS): 2026-04-20 report submitted and confirmed the same day; 05-12 the main defect fixed in Language Servers for AWS 1.65.0; 06-23 CVE-2026-12957 assigned (CVSS 8.5) with the linked symlink-validation defect CVE-2026-12958 (fixed in 1.69.0) and the minimum version per plugin; 06-26 details disclosed.
 
@@ -589,7 +589,7 @@ How to read this table: at parameters of this magnitude **the costs differ littl
 
 **This is not a single-vendor defect**: the same pattern was independently discovered within a year in Cursor's MCPoison (CVE-2025-54136, replaced commands not re-reviewed after first approval), Claude Code's project-level hooks / MCP settings executing before the trust dialog (CVE-2025-59536), and Windsurf's zero-click variant (CVE-2026-30615, controllable HTML silently rewriting the local MCP config). Four vendors, four defects, one pattern: **MCP configuration that flows with project content is given trust higher than the content itself, and the processes it launches carry ambient authority higher than the feature needs.** Against the three rules of 17.1.4, this CVE is exactly the consequence of all three being absent at once; the patch fixed the first two, the third has to be fixed by the ecosystem itself. Chapter 20 expands the law that "the peripheral plugin ecosystem and default configs fall before the kernel."
 
-### A Contrasting Decision: Why Anthropic and OpenAI Choose OS Primitives Rather Than VMs Locally
+### Anthropic/OpenAI Choose OS
 
 **Anthropic (Claude Code, 2025-10)**. The sandbox is built on OS-level primitives (bubblewrap on Linux, Seatbelt on macOS, restrictions covering all derived subprocesses), two boundaries: filesystem isolation (the working directory is read-write, changes outside it are forbidden) and network isolation (**egress only through a proxy on a Unix domain socket connected outside the sandbox**). Its phrasing of necessity is worth copying into a design doc: open only filesystem isolation without network isolation, and a compromised session can exfiltrate SSH keys; the reverse makes it easier to first escape and then obtain network access — **both must hold at once**. Claude Code on the web, released in the same batch, goes to the other end: the session runs in a cloud isolated sandbox, **git credentials and signing keys never enter the sandbox at all**, and a proxy validates the scoped token and the interactive content (e.g., allow pushing only to a configured branch) before attaching the real auth header. The published benefit is an 84% drop in permission prompts in internal use, which does not mean fewer buttons to click but **once the boundary is OS-enforced, you no longer need to substitute boundary with per-action manual authorization** — per-action clicking brings approval fatigue and actually lowers security.
 
@@ -597,7 +597,7 @@ How to read this table: at parameters of this magnitude **the costs differ littl
 
 **Synthesize into one argument**: choosing OS primitives locally is three factors simultaneously too big or too small — (a) **benefit too small**: this machine is already under the user's full control, the threat is "an injected session crossing the line" rather than "a tenant punching through the host," and the former is mainly two kinds — **writing bad files and exfiltrating credentials** — exactly what the filesystem + network two boundaries can cover; hardware virtualization mainly defends against kernel-vulnerability privilege escalation, with marginal benefit far below the container scenario. (b) **cost too big**: the environment is not replicable, and even if replicated it pushes necessary operations outside the boundary, producing the worse structure of "shadow permissions outside the sandbox." (c) **experience threshold too low**: locally every command passes the sandbox once, so overhead must be sub-ten-millisecond, memory KB-scale. The three products' (including Cloudflare's dual-environment) shapes agree: **use OS primitives locally for experience, use strong isolation in the cloud for boundary, keep credentials forever outside the boundary** — this is exactly why this chapter rejects "one product, one isolation."
 
-## Architecture Trade-offs and Selection Recommendations
+## Trade-offs & Selection
 
 | Your situation | Should choose | Clearly do not choose |
 | --- | --- | --- |

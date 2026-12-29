@@ -2,7 +2,7 @@
 
 > Organized as "foundational theory → the core systems of each family → modern specifications and engineering practice → new threats of the AI era". Every entry states **what to read, which sections, and why**. Items marked 🔁 are ones worth close re-reading, repeatedly.
 
-## D.1 Foundational Papers (chronological)
+## D.1 Foundational Papers
 
 | Year | Paper / authors | What to read | Related chapters |
 | :--- | :--- | :--- | :--- |
@@ -19,7 +19,7 @@
 | 2020 | 🔁 *Firecracker: Lightweight Virtualization for Serverless Applications* (Agache et al., NSDI 2020) | MicroVM design goals, the jailer's defense-in-depth, and the measurement basis behind the cold-start/density numbers | 8, 9 |
 | 2021 | *Доверяй, но проверяй: SFI Safety for Native-Compiled Wasm* (VeriWasm, Johnson et al., NDSS) | Produces SFI isolation proofs for native binaries compiled from Wasm; deployed in production at Fastly | 21 |
 
-## D.2 System-Implementation Papers (learn one family thoroughly)
+## D.2 System-Implementation Papers
 
 - **gVisor**: the official design document *The gVisor API Manual* and the blog post "The gVisor open source sandbox". Read how responsibilities split among Sentry/Gofer/netstack and the evolution of platforms (ptrace → KVM → systrap). → Chapter 7
 - **KVM**: *kvm: the Linux Virtual Machine Monitor* (Kivity, Kamay, Laor, Lublin, Liguori, Linux Symposium 2007) + the kernel's `Documentation/virt/kvm/api.rst`. Read VMCS/VM-Exit and the `KVM_RUN` loop. → Chapter 8
@@ -29,7 +29,7 @@
 - **CHERI**: *The CHERI capability model: Revisiting RISC in an age of risk* (Woodruff et al., ISCA 2014); for the engineering angle continue with *CHERI: A Hybrid Capability-System Architecture for Scalable Software Compartmentalization* (Watson et al., IEEE S&P 2015) + the Morello platform documentation. → Chapter 21
 - **Side channels**: *Spectre Attacks* (Kocher et al.), *Meltdown* (Lipp et al.), *L1TF/Foreshadow*, *Downfall* (Moghimi et al., USENIX Security 2023). For each, read the threat model and mitigation sections. → Chapter 20
 
-## D.3 Core Specifications (must-read for engineering)
+## D.3 Core Specifications
 
 | Specification | Key parts | Related |
 | :--- | :--- | :--- |
@@ -40,7 +40,7 @@
 | WebAssembly Component Model / WIT | `canonical-abi` (lift/lower), the `wasi:http/*` handler interfaces | 13 |
 | VirtIO 1.2 | virtqueue layout, MMIO/PCI transports | 8 |
 
-## D.4 Open-Source Projects (ordered by "run it first, then read the source")
+## D.4 Projects: Run, Read Source
 
 - **Bubblewrap (`bwrap`)**: the minimal SUID-free isolation engine. Read the namespace assembly and the bind-mount ordering in `bubblewrap.c`. → Chapter 5
 - **runc**: read the `specconv`/`createLinux` code paths and the CVE-2024-21626 fix commit (fd leak, `closeFrom`). → Chapter 6
@@ -54,7 +54,7 @@
 - **Landlock (`landlock` crate / the `sandboxer` example)**: read ruleset construction and ABI probing. → Chapters 4, 19
 - **Falco / Tetragon**: read the syscall-event rule DSL and how eBPF probes are attached. → Chapter 18
 
-## D.5 New Threats of the AI Era (keep tracking; highly time-sensitive)
+## D.5 New Threats of the AI Era
 
 - OWASP *Top 10 for LLM Applications* (especially LLM01 Prompt Injection and LLM06 Excessive Agency — numbered LLM08 in the 2023 edition).
 - Simon Willison's series of essays on **prompt injection** and the "**lethal trifecta**" (private data + untrusted content + an outbound communication channel). → Chapters 2, 15, 20
@@ -62,7 +62,7 @@
 - Security-research reports on malicious **MCP servers / the tool ecosystem** (supply chain + indirect injection). → Chapters 2, 13, 20
 - The NVIDIA *Confidential Computing* whitepaper and remote-attestation (RIM/SPDM) documentation. → Chapter 10
 
-## D.6 Three Reading Routes (by goal)
+## D.6 Three Reading Routes
 
 - **Building foundations (2 weeks)**: Saltzer & Schroeder → Miller's POLA → `namespaces(7)`/`cgroups(7)`/`seccomp_unotify(2)` → run every experiment in Chapters 3/4 once through.
 - **Going to production (1 week)**: the Firecracker paper → the security fields of the OCI Runtime Spec → the Appendix C checklist → Chapters 15/17/19.

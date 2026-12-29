@@ -7,7 +7,7 @@
 > - Compose equivalent restrictions on Windows from Restricted Tokens, Integrity Levels, Job Objects, and AppContainers, and identify where the three are semantically incommensurable;
 > - Design a "platform adaptation layer" across the three platforms, making explicit which abstract capabilities must degrade on which platform, and what is left after the degradation.
 
-## 5.0 Opening: An Untrusted `npm install` Has to Run on the User's Laptop
+## 5.0 `npm install` on Laptop
 
 The scenario is concrete: a local Coding Agent (Claude Code, Codex CLI, and their ilk) runs on the developer's own machine. The user asks it to "fix this build error," so the Agent decides to run `npm install`, `make`, `cargo build`, some `postinstall.sh`. These scripts are still untrusted today — the repo may just have been fed a malicious PR, some package in the dependency tree may just have been taken over, or the Agent itself may have been hit by Indirect Prompt Injection from a single sentence in a README (see Chapter 2).
 
@@ -21,9 +21,9 @@ And the ammunition the three platforms hand you is completely asymmetric. Linux 
 
 The true engineering shape of a local Agent sandbox therefore is: **a policy deserves to enter the abstraction layer only if it can still be expressed on the weakest platform; what can't be expressed must be explicitly degraded, and the degradation written into the product copy.** That is the route of this chapter: 5.1 dissects the four Linux wrapper tools; 5.2 and 5.3 dissect the native macOS and Windows mechanisms and their failure modes; 5.4 gives the mapping table; 5.5 presents two wrappers that actually run (the macOS one verified assertion-by-assertion on macOS 26 / Apple Silicon); 5.6 reviews two real, public incidents — both pointing at the same thing: **the paths an Agent can write are its execution entry points.**
 
-## 5.1 Linux: Anatomy of the Unprivileged Wrapper Tools
+## 5.1 Linux: Unprivileged Wrappers
 
-### 5.1.1 bwrap: Trading the User Namespace for SUID
+### 5.1.1 bwrap: User NS for SUID
 
 Bubblewrap (`bwrap`, the engine underneath Flatpak) solves an old problem: `chroot` needs root, `pivot_root(2)` and `mount(2)` need `CAP_SYS_ADMIN` — so on what grounds can an unprivileged user change root?
 
@@ -73,7 +73,7 @@ Three boundary conditions that are easy to miss:
 - **`--dev /dev` fails where devtmpfs is unavailable (inside some containers);** the fallback is `--dev-bind /dev /dev`, but that passes device nodes straight through — an explicit capability downgrade.
 - **Distro toggles can switch this whole mechanism off outright.** Ubuntu 24.04 defaults to `kernel.apparmor_restrict_unprivileged_userns=1`, allowing only programs with an AppArmor profile to create unprivileged user namespaces; Debian-line distros carry the historical baggage of `kernel.unprivileged_userns_clone`. A local Agent on such a machine either ships an AppArmor profile with the package or, in its startup self-check, reports clearly "sandbox unavailable on this platform" and refuses to continue insecurely — **silent degradation is worse than no sandbox at all**.
 
-### 5.1.2 nsjail, Firejail, Sandlock: Three Wrapper Philosophies
+### 5.1.2 nsjail/Firejail/Sandlock
 
 **nsjail** (Google, open source) takes the "config-driven, one-shot sandbox" route: a single `--config x.cfg` (Protocol Buffers text format) declares the mount table, namespaces, `rlimit`s, cgroup controllers, network, and seccomp policy, and the process is disposable once it finishes. Its README describes the typical use as "sandboxing compilation/testing steps (`cc`/`as`) with another binary"; publicly it is a regular on CTF platforms and fuzzing infrastructure — workloads highly isomorphic to this chapter's Agent: untrusted, short-lived, and needing resource limits. The price: the policy is an external cfg file, network namespaces need extra cooperation such as `net.ipv4.ping_group_range`, and "generate a policy per workspace on the fly" is less ergonomic than with bwrap.
 
@@ -106,7 +106,7 @@ The `learn` subcommand is noteworthy: it turns "the profile is incomplete" from 
 
 **Conclusion**: choosing bwrap as the default implementation for a local Coding Agent is an engineering judgment, not an emotional one — dynamic assembly, zero configuration, purely unprivileged, ten years of Flatpak production use; but you must supply your own cgroup limits and seccomp policy, or all you have is "a very clean filesystem view with the entire syscall surface naked."
 
-## 5.2 macOS: Seatbelt, the App Sandbox, and the MAC Layer Nobody Documented
+## 5.2 macOS: Seatbelt & App Sandbox
 
 ### 5.2.1 sandbox-exec and SBPL
 
@@ -138,7 +138,7 @@ SBPL is an S-expression language. A usable minimal profile, line by line (the sc
 
 This empirical finding is itself one of the chapter's arguments: **a profile is code, and undocumented code must be pinned down by tests.**
 
-### 5.2.2 Under the Hood: TrustedBSD MAC and sandboxd
+### 5.2.2 TrustedBSD MAC & sandboxd
 
 Seatbelt is a policy module on the kernel's TrustedBSD MAC (Mandatory Access Control) framework: the policy hooks in as `mac_policy_ops` on vnode, vnode-label, process, signal, iokit, and other hooks, and the checks happen inside the VFS and IPC paths (rather than via user-space interception like ptrace), which means **it cannot be bypassed by the sandboxed process, nor by any `LD_PRELOAD`-style trick — but the decisions are made on *names* (paths and Mach service names), not on capability handles.** That is the counter-example for this book's second through-line: Seatbelt still lives in the paradigm of "judge access by name," while Landlock and WASI's Preopened Directory have already moved to "hold a handle to access" (see Chapters 4 and 13).
 
@@ -150,7 +150,7 @@ Failure modes and attack surface, ordered by the real risk to a local Agent:
 - **The allowlist skeleton is very hard to get right.** Switch to `(deny default)` and `/bin/sh` may fail to start at all: you need `process-exec`, `process-fork`, `sysctl-read`, several `mach-lookup`s, `ipc-posix-shm`, `file-map-*`, plus a pass for wherever the dyld shared cache lives (on modern macOS that is under `/System/Volumes/Preboot/Cryptexes/OS/…`, so opening only `/System/Library` hits a wall). That is exactly why local Agents almost universally choose "default allow + surgical denies" — **the security lost on that axis must be bought back elsewhere (egress funneling + human confirmation of writes).**
 - **No resource primitives at all.** Seatbelt does not care about memory, CPU, or process count. The only tools are the `setrlimit(2)` family (`RLIMIT_AS`, `RLIMIT_NPROC`, `RLIMIT_CPU`), which are **per-process** and do not aggregate across the process tree — a build that forks dozens of short-lived children can still drag the machine to its knees.
 
-### 5.2.3 Dividing Labor: App Sandbox, TCC, Endpoint Security, Virtualization.framework
+### 5.2.3 App SB, TCC, Endpoint, VZ
 
 **App Sandbox + Entitlements** is built for "packaged, store-shelf GUI apps": `com.apple.security.app-sandbox` turns the sandbox on, and capability bits (entitlements) such as `com.apple.security.network.client`, `com.apple.security.files.user-selected.read-only`, and `com.apple.security.temporary-exception.files.home-relative-path.read-only` are declared in the signature, verified by `amfid`/the kernel, and translated into a Seatbelt profile. It has no direct use for this chapter's scenario: you cannot use it to wrap an arbitrary shell command, and its granularity is "the application," not "one execution." **But its capability-bit idea is worth stealing**: write down "what this execution needs" as a signed, fixed-origin declaration rather than string concatenation scattered across the codebase.
 
@@ -199,9 +199,9 @@ esvz -> K: ES/vsock
 | Endpoint Security | ❌ (system-level observer) | event types | ✅ (Apple + user + system extension) | ❌ | audit trail and last-resort blocking |
 | Virtualization.framework | ✅ (moves the whole run into a guest) | virtual machine | ❌ (usable locally) | ✅ (vCPU/memory quotas) | fallback for high-value targets / untrusted-0day scenarios |
 
-## 5.3 Windows: Identity, Integrity, and the Process Tree
+## 5.3 Windows: Identity & Integrity
 
-### 5.3.1 Integrity Levels: The One Layer That Feels Like MAC
+### 5.3.1 Integrity Levels, MAC
 
 Integrity levels are the closest thing Windows has to mandatory access control (since Vista), implemented as a label on the special SID prefix `S-1-16-<rid>`; on the object side, the security descriptor carries an integrity-level ACE and can tighten direction with `SE_GROUP_POLICY_READ_UP`/`WRITE_UP`/`EXECUTE_UP`. The default semantics are **low integrity can read up but not write up** (UIPI, User Interface Privilege Isolation, applies the same rules to cross-process window messages).
 
@@ -228,7 +228,7 @@ icacls C:\work\proj /grant *S-1-15-2-<hash>:(OI)(CI)(RX,W)
 
 The key limitation, said plainly: **integrity levels police only the write direction** (under the default policy `NO_READ_UP` is not set), so "forbid reading `~/.ssh`" simply does not exist at this layer; labeling a sensitive directory High blocks only the Agent main process's (Medium) **writes** (write-up) — reads are not blocked: low integrity can still read high-integrity objects. To actually block reads you must combine object ACLs, or explicitly enable `NO_READ_UP` on the token (as Chromium's `HardenTokenIntegrityLevelPolicy` does), otherwise the collateral damage will not match what you expected.
 
-### 5.3.2 Restricted Tokens and Job Objects
+### 5.3.2 Restricted Tokens & Jobs
 
 `CreateRestrictedToken()` produces a token whose identity has been **narrowed**, with three groups of switches: `DISABLE_MAX_PRIVILEGE` sheds most privileges; `LUA_TOKEN` makes a process originally launched with a full administrator token fall back to the standard-user view; what actually decides the outcome of an access check is the **restricted SID list** — write-class rights pass only if a SID appears in **both** the token's enabled group list **and** the restricted SID list, so putting in a SID no user ever holds (the classic choice is the Restricted Code SID `S-1-5-12` (Restricted Code; Chromium's `WellKnownSid::kRestricted` is exactly this one — do not confuse it with Terminal Service users `S-1-5-13`, since an RDP logon token may actually carry the latter), or, as in Chromium's harshest tier, `S-1-0-0`/World) zeroes out write access entirely; the `WRITE_RESTRICTED` flag applies that dual-list rule to writes only, leaving reads alone. The other, easier spelling marks SIDs **deny-only**: in access checks they can only veto, never grant.
 
@@ -301,7 +301,7 @@ int main(void) {
 
 The Job Object's capability list should be read semantically: `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` is the most elegant Kill Switch — the moment the main process closes its handle, the whole tree disappears, no orphans; `JOB_OBJECT_LIMIT_ACTIVE_PROCESS` caps the number of concurrent processes (blocks fork bombs); `ProcessMemoryLimit`/`JobMemoryLimit` cap memory; `ProcessTimeLimit` caps **total CPU time**, and `UIProcessLimits` only gives working-set floors and ceilings — that is, a Job Object **cannot cap utilization the way `CPUQuota=200%` does**, and that is its real gap versus cgroups v2. Beyond that, the `kLockdown` tier also blocks `SystemParametersInfo()` system-wide changes, desktop creation/switching, the clipboard, message broadcasts, global hooks, USER handles into foreign processes, and the global atom table. The alternate desktop solves a different problem: window messages are not constrained by security checks, and same-desktop means same security context (the root of "shatter attacks"), while cross-desktop messaging is not allowed — which is why Chromium creates a third desktop that is never made visible.
 
-### 5.3.3 AppContainer / LPAC: Default Deny on Windows
+### 5.3.3 AppContainer/LPAC Deny
 
 A restricted token narrows *your identity*; an AppContainer *locks objects by default out* — the only shape on Windows that can express "if it isn't granted, you can't read it." The mechanism: `CreateAppContainerProfile()`/`DeriveAppContainerSidFromAppContainerName()` take the container name (lowercased), run it through SHA-256, and encode an AppContainer SID — `S-1-15-2-` followed by 8 sub-authority values derived from that name's hash; it is **not** a three-part concatenation of "machine hash / user hash / name hash," and the same name maps deterministically to the same SID on a given Windows version. An object's DACL must explicitly contain `ALL APPLICATION PACKAGES` (`S-1-15-2-1`) or that container's specific SID before access is even on the table; fine-grained rights are expressed with **capability SIDs**, where `DeriveCapabilitySidsFromName()` expands names like `internetClient`, `picturesLibrary`, and `runFullTrust` into SIDs under the `S-1-15-3-*` namespace (a different family from the `S-1-15-2-*` of AppContainer SIDs; e.g. `internetClient` = `S-1-15-3-1`). The kernel additionally applies extra object-namespace and handle restrictions to Low Box tokens. **The most useful side effect:** network checks are enforced only on Low Box tokens, and without the `INTERNET_CLIENT` capability there is no egress — Chromium's exact trick is to take an existing restricted token, add the Low Box attribute, grant zero capabilities, purely to take the network away.
 
@@ -315,13 +315,13 @@ LPAC (Less Privileged AppContainer, Windows 10 RS2+) tightens another notch: obj
 | AppContainer / LPAC | ✅ (not granted = denied) | ✅ | ✅ (no `internetClient` = no network) | ❌ | ❌ | object ACL + capabilities |
 | Windows Sandbox | ✅ (the whole guest) | ✅ | ✅ (`<Networking>` in `.wsb`) | ✅ | ✅ (Hyper-V features) | virtual machine |
 
-### 5.3.4 Windows Sandbox: A Disposable Desktop
+### 5.3.4 Win Sandbox: Disposable
 
 Windows Sandbox is a disposable desktop environment built on "lightweight Hyper-V + a dynamic base image": no ISO download; Dynamic Base Image composes a whole bootable image on the spot from the host's existing Windows files plus clean copies of a small number of mutable files (about a 30 MB compressed download before install, about 500 MB installed); memory is not statically reserved — when the host is under pressure it can be reclaimed much like process memory; the shared OS image means system binaries can share physical pages with the host (direct map); graphics go through a WDDM 2.5 virtual GPU, falling back to WARP software rendering when incompatible. It runs in its own lightweight utility virtual machine (a kernel isolation boundary), the internal user is `WDAGUtilityAccount`, and closing it discards everything. Configuration is `.wsb` XML (element names are case-sensitive; Microsoft's `wsb.xsd` is authoritative): `<vGPU>`, `<Networking>` (values `Enable`/`Disable`/`Default`), `<MappedFolders>`, `<LogonCommand>`, `<MemoryInMB>`.
 
 Its significance and its limits for a local Agent are equally clear: the bar is Windows 10/11 Pro, Enterprise, or Education (Home is not supported), AMD64, virtualization enabled in the BIOS with the Hyper-V features turned on, and more than 4 GB of memory; **there is no persistence** — every cold start is a clean system, build caches and `node_modules` start from zero; and turning on `MappedFolders` hands host directories into the guest as writable — mapping your home directory means nothing was sandboxed at all. Engineering judgment: Windows Sandbox fits "execute one unknown installer/binary once and throw it away," not "iterate continuously on real builds in a real workspace."
 
-## 5.4 A Cross-Platform Abstraction Layer: Capabilities, Mappings, and Degradation
+## 5.4 Caps, Mapping, Degradation
 
 The value of an abstraction layer lies not in "flattening differences" (they cannot be flattened) but in **making the differences explicit as types**: the caller must decide at authoring time "when this capability is unavailable, do I refuse to execute, or warn and continue." A shippable interface:
 
@@ -408,7 +408,7 @@ R -> PR
 
 One lesson from Chromium must land in the interface: process launch often needs "assemble with a wider identity first, then downgrade permanently" (`LowerToken()`), so `LaunchPlan` should carry an explicit list of "handles/descriptors that must be closed before the tightening" — otherwise you personally build an escape channel.
 
-## 5.5 Hands-On: Wrappers for Two Platforms
+## 5.5 Hands-On: Platform Wrappers
 
 Both scripts implement the same policy intent: **the current directory is writable; home-directory credentials are unreadable; system directories are read-only; the network is allowed by default but can be funneled to a local proxy with one flag.** Target environments: Linux 5.13+ with bubblewrap 0.8+ (the scripts use `--disable-userns`, added only in 0.8.0 — the older 0.6/0.7 error out on the unknown flag; `sudo apt install bubblewrap`, run as non-root); macOS 12+ (tested on macOS 26 / Apple Silicon, non-root).
 
@@ -587,7 +587,7 @@ rc=0; sandbox-exec -f "$SBP" "$@" || rc=$?
 exit "$rc"
 ```
 
-### 5.5.3 Verification: One Assertion Set, Two Platforms
+### 5.5.3 One Assert, Two Platforms
 
 A set of assertions — not eyeballing — is the real test of a sandbox implementation (and the only defense line against the syntax traps from 5.2.1). First set up a fake home directory and project:
 
@@ -644,9 +644,9 @@ built.txt
 
 Three observations: **(a)** the `ENOENT` vs `EPERM` of assertion 1 is precisely the semantic difference from 5.2.2 — the tests must assert each one separately and must not just assert "it fails"; **(b)** assertion 5 (compilation) is the one a sandbox is most likely to fail — `-w` strict mode on macOS will also deny `cc`'s temporary files under `/var/folders/…`, because libSystem's `confstr(_CS_DARWIN_USER_TEMP_DIR)` ignores the `TMPDIR` environment variable, so confining the temp directory cannot rely on environment variables alone; **(c)** for assertion 9 to truly land on Linux, `--share-net` must be replaced with a user-space network stack or a host-side proxy — the subject of Chapter 15.
 
-## 5.6 Incident Retrospectives: The Paths You Can Write Are the Execution Entry Points
+## 5.6 Writable Paths: Entry Points
 
-### Case 1: XCSSET — Writing Malicious Code into the Build Script (2020–present, public)
+### Case 1: XCSSET Script Poisoning
 
 **Timeline**: Trend Micro disclosed XCSSET in June–July 2020; subsequent tracking reports by Microsoft and Trend Micro in 2021 and 2025 documented variants that adapted to macOS 11/Apple Silicon, changed the injection method, and added obfuscation and persistence techniques.
 
@@ -656,7 +656,7 @@ Three observations: **(a)** the `ENOENT` vs `EPERM` of assertion 1 is precisely 
 
 **Isomorphism with a local Agent**: exactly this is what a Coding Agent does — it reads `package.json`, edits `project.pbxproj`, writes `Makefile`s, touches `.git/hooks/`, edits CI configuration. A hole appears in this chapter's sandbox that no amount of mechanism can close: the `postinstall.sh` the Agent writes inside the sandbox will, the next time, be executed by **the user's shell (outside the sandbox)**. This is sandbox escape in its persistent form — not bypassing the policy, but causing the policy to lapse at the next moment. Engineering offers only two mitigations: put "build-entry files" (`package.json` scripts, `project.pbxproj`, `*.xcscheme`, `Makefile`, `.git/hooks/*`, CI workflows, `setup.py`/`pyproject.toml` entry points, `Pods` integration scripts) on a **diff-must-be-human-confirmed** list (writes are allowed, but changes are displayed and gated); or put these paths directly into `deny_write_extra`. This constraint also explains why `deny_write_extra` exists alongside `workspace` in 5.4 — a writable workspace does not mean all paths inside the workspace are equivalent.
 
-### Case 2: A Logic Flaw in a Seatbelt Profile — CVE-2020-9772 (macOS Catalina 10.15.4, 2020-03-24)
+### Case 2: Seatbelt CVE-2020-9772
 
 Apple's original description of this entry in the 10.15.4 security content reads: component **Accounts**, impact "A sandboxed process may be able to circumvent sandbox restrictions," cause "A logic issue was addressed with improved restrictions," credited to Allison Husain of UC Berkeley. Systematic research in the same direction around the same period (e.g. *State of the Sandbox* at WPES 2019, DOI 10.1145/3338498.3358654; and public work around 2021 on sandbox bypasses and TCC bypasses) reaches the same conclusion: macOS sandbox bypasses rarely come from kernel memory corruption; more often they come from **the policy logic itself** — an overly broad `mach-lookup`, requests that can be run on the sandbox's behalf by an unsandboxed helper process (Confused Deputy), and paths the profile author never thought of.
 
@@ -666,7 +666,7 @@ Apple's original description of this entry in the 10.15.4 security content reads
 
 An equivalent Windows lesson in passing: in CVE-2020-12388, Firefox's content-process restricted token set the token's **default DACL** too permissively, so processes inside the sandbox could create objects that could be abused to obtain capabilities outside the sandbox (Project Zero has the full analysis; the same class of problem also appeared in Chrome's GPU process). In any restricted-token design, "the default DACL on objects the process creates" is a knob that must be explicitly tightened — Chromium's documentation deliberately locks the default DACL and distinguishes the initial token from the lockdown token precisely for this reason.
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs and Selection Guidance
 
 | Tier (local, weakest to strongest) | Mechanism mix | Cold start | Needs privilege | Stops whom | When **not** to use it |
 | --- | --- | --- | --- | --- | --- |

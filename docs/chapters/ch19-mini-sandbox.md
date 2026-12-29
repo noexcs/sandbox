@@ -184,7 +184,7 @@ pub fn validate(p: &Policy) -> Result<(), Vec<PolicyError>> {
 
 下面四个模块就是全书四条能力线的物化。
 
-### 模块一：进程隔离器（clone3 + 全命名空间 + pivot_root + cgroup v2）
+### 模块一：clone3/pivot_root/cgroup
 
 这是第 3 章的集大成。机制细节主责在第 3 章，此处只讲**组合顺序**——而组合顺序恰恰是安全性的所在。`minisb` 的选择是 `clone3(2)`（Linux 5.3 引入）一次性带上全部命名空间标志，而非先 `fork` 再多次 `unshare(2)`：一次系统调用进入新命名空间，消除"已 fork 但尚未进命名空间"这个中间态窗口（TOCTOU，见第 4 章）。
 
@@ -352,7 +352,7 @@ fn close_range(first: u32, last: u32) -> Result<(), std::io::Error> {
 
 父进程那三件事里藏着模块一最阴的一个失效模式：**`uid_map` 竞态**。`clone3` 带回 `CLONE_NEWUSER` 后，子进程立刻处于新用户命名空间，但此时 `uid_map` 还是空的——内核把它的 uid 映射到 overflowuid，任何对宿主机属主文件的访问都会 `EPERM`。若子进程在父进程写好 `uid_map` 之前就抢先 `pivot_root` 或 `openat`，会得到与"权限真被拒"无法区分的错误，导致偶发启动失败。`minisb` 用一个匿名 `socketpair` 握手把它钉死：子进程进入后第一件事是在 socket 上 `read` 阻塞，父进程写完 `uid_map`/`gid_map`（且先 `deny` 写 `setgroups`，否则非特权下写 `gid_map` 直接 `EPERM`）再 `write` 一字节放行，子进程才继续后面的挂载序列。这类"顺序对了才安全、顺序错了偶发失败"的坑，正是组合式沙箱比单层封装更容易翻车、也因此更需要 19.4 红队回归的地方。
 
-### 模块二：Landlock + seccomp（文件系统与系统调用收紧）
+### 模块二：Landlock + seccomp 收紧
 
 第 4 章讲透了两者的分工：**seccomp 拦"能不能调这个 syscall、参数长什么样"，Landlock 拦"能对这个路径/这个端口做什么"**。前者是系统调用粒度的白名单，后者是能力叠加式的、随进程继承收紧的文件/网络访问控制。`minisb` 用 Landlock 表达策略里的 `mounts`/`network.egress`，用 seccomp 表达"只暴露最小 syscall 面"。
 
@@ -502,7 +502,7 @@ async fn supervise(notify_fd: i32, id: &str, log: &AuditLog) {
 
 这里要特别体会**seccomp 与 Landlock 是正交的两刀**：fork bomb 由 seccomp 拦（`clone` 不在白名单，调用即 `EPERM`）+ `pids.max` 兜底（见模块四）；而"连到不该连的**端口**"由 Landlock 网络规则拦——它的规则对象只有端口号（`NetTcpConnect::new(port)`），不认主机名，表达不了 `pypi.org:80` 这种 host:port 组合；"连到不该连的**主机**"由模块三的代理按 host:port 核验。策略里 `egress` 写的是 `pypi.org:443`，落到 Landlock 的只是 443 这一个端口号。seccomp 层根本不管具体地址（`connect` 地址是用户态指针，BPF 看不见）。任何把"网络隔离"只交给 seccomp 的设计都是半空的——这正是第 15 章"出站即边界"反复强调的点，在 `minisb` 里由 Landlock + 模块三代理共同兑现。
 
-### 模块三：占位符凭据代理（tokio 透明代理）
+### 模块三：占位符凭据代理
 
 第 15 章给出了"密钥永不进沙箱"的范式：沙箱只见占位符 `__PYPI_TOKEN__`，真密钥由本地代理在出站时替换，且只对命中 `match` 规则的请求替换。`minisb` 的代理监听策略里的 `proxyListen`，做两件事：**CONNECT 白名单校验**（不在 `egress` 的 host:port 一律 `403`）与 **HTTP header 占位符替换**（真值从上游凭据保管者经 mTLS 取回）。
 
@@ -597,7 +597,7 @@ async fn substitute_placeholders(h: &[Header], target: &HostPort, creds: &[CredR
 2. **凭据租约与审计**：每次替换写一条审计事件（哪个占位符、命中哪条 egress、第几次调用），绝不记录真值。这是第 18 章"审计不能成为泄漏点"的直接应用。
 3. **防 DNS 重绑定**：白名单校验必须在 `connect()` 时对**解析后的 IP** 再查一次，否则 `pypi.org` 解析到 `169.254.169.254` 会绕过 host 级白名单（经典云元数据 SSRF 手法）。
 
-### 模块四：审计 + 回收（cgroup events / PSI → 杀进程树 → JSONL）
+### 模块四：审计+回收（PSI→JSONL）
 
 第 18 章立论"宿主机侧独立观测"。`minisb` 用两条腿回收与审计：cgroup v2 的事件与压力失速信息（Pressure Stall Information, PSI）做**主动熔断**，JSONL 做**证据留存**。相比自研 eBPF 采集器（`execsnoop` 集成思路见下），cgroup 接口零特权、语义清晰，是 3000 行预算内的正确取舍。
 
@@ -703,7 +703,7 @@ minisb/
 
 `main.rs` 里被省略的 `env_for_sandbox`、`ChildCtx` 装配、同步 socket 握手，以及各 `*.rs` 里 `mount_bind`、`read_counter`、`resolve_target`、`find_placeholder` 等 helper，都按上面这张图就近放在对应模块里——它们机械但无悬念，本章正文只保留能体现设计取舍的关键片段。读者若把这棵树补全，就能得到一个真正能跑通 19.4 红队套件的引擎：遏制由 isolator+filters+proxy 提供，可证明性由 auditor 独立旁路提供，二者刻意解耦，正如全书主线三所强调——**产生隔离的组件，不应该同时是自己是否被绕过的唯一裁判**。
 
-## 19.3 可插拔后端：SandboxDriver 与策略驱动混合调度
+## 19.3 可插拔后端：SandboxDriver
 
 隔离光谱（见第 1 章）告诉我们：进程原语、MicroVM、Wasm 各有冷启动、隔离强度与兼容性的甜点区。`minisb` 用 `SandboxDriver` trait 把三者收进同一入口，让**同一条策略**根据负载被派到最合适的后端——这就是"策略驱动的混合隔离调度"。
 
@@ -807,7 +807,7 @@ pub fn choose(policy: &Policy, drivers: &[Box<dyn SandboxDriver>]) -> Result<Box
 
 快照这条线要额外提防一个安全陷阱，呼应第 9 章：**快照不是纯性能特性，它把内存原样冻结再原样解冻**。Firecracker 的 `PUT /snapshot/create` 把整块 Guest 内存写进 `mem_file_path`，里面可能有刚解密的数据、会话密钥、Landlock 也挡不住的已打开 fd 状态——恢复出来的 VM 会重新拥有这一切。所以 `minisb` 把快照文件视为机密：落在 jailer chroot 内、`0600`、属主受控，且默认不进 Git、不进普通对象存储。Wasmtime 在 `capabilities()` 里直接报 `memory_snapshot: false`，一部分原因也是它的线性内存语义与"冻结整块内存"根本不是一回事，硬凑只会制造"以为能快照、其实语义不对"的错觉——这正是要拒绝静默降级的又一例。**混合调度的实际样子**是这样的：一次 Agent 运行里，"给模型算一段 Python 取结果"是任意 ELF + 多租户，走 Firecracker；"解析一段用户已上传的 Wasm 插件"走 Wasmtime，冷启动微秒级、天然无网络；"跑一个团队自己维护的可信 lint 工具"走进程级，省去 VM 开销。三者共用同一份 `policy.yaml` 字段集，调度器只做能力匹配，不替负载发明新语义。
 
-## 19.4 红队验收套件：把"组合失效"挡在合入之前
+## 19.4 红队验收：拦下组合失效
 
 `minisb` 的信心不来自代码审查，而来自**把攻击写进 CI**。每个用例都在一次真实沙箱运行里发起一类攻击，断言两件事：**攻击失败**（拿到预期错误），且**审计里留下被拦截的证据**。前置接线：子进程的新 netns 由引擎用 veth 接回宿主机，出站流量只能到达代理（Landlock 只放行代理端口与白名单端口，见 19.1）——`EgressBlocked` 事件因此必须由**代理**产生，`SyscallBlocked` 事件则由模块二的 seccomp 监督进程产生（见上）：是代理拦的有代理日志、是 seccomp 拦的有 seccomp 审计，各证各的，恰好符合本章「控制面证据」纪律。另注意：seccomp 故意不放行 `clone`，故下面合法探测命令一律写成**单条、无管道、无子进程**形式（shell 直接 `execve` 目标，不派生子进程）；只有 T4 的 fork bomb 故意去触发这条线。下面是六个用例的核心脚本；`expect` 列在 CI 里以精确字符串匹配。
 
@@ -916,7 +916,7 @@ jobs:
 
 读这套用例的产物时有两个纪律。**其一，区分"拦截证据"与"环境缺失"**：T3 期望 `403`/`000`，但如果 CI runner 根本没有外网，`curl` 也会返回 `000`——那不代表防线生效。所以脚本对 T3 还额外要求审计里出现 `EgressBlocked` 事件：真正证明"是代理拦的"，而不是"网络本来就不通"。**其二，红队脚本自身要防漂移**：`set -euo pipefail` 加精确字符串断言，任何一条断言失败立刻让 CI 变红；而需要 `/dev/kvm` 的 Firecracker 后端用能力探测后 `skip` 而非 `fail`，把"这台机器跑不了"和"防线失效"分成两种信号，否则套件会退化成一个人人无视的长红。只有当"该拦的必红、环境不具备的必灰、一切正常的必绿"三者界限清晰，这套红队脚本才真正承担得起"把组合失效挡在合入前"的职责——它是 19.1 静态校验器与 19.2 结构性 `close_range` 之外的第三道、也是唯一在真机内核上跑起来的一道防线。
 
-## 19.5 事故复盘：CVE-2024-21626 与"组合失效"
+## 19.5 事故复盘：CVE-2024-21626
 
 **时间线**。2024 年 1 月 31 日，安全研究团队（Snyk 的 Rory McNamara 报告了最初的攻击形态）把一组 runc 漏洞以 "Leaky Vessels" 之名公开，其中 **CVE-2024-21626** 是文件描述符泄漏，对应 CWE-403"文件描述符暴露给非预期的控制域（Exposure of File Descriptor to Unintended Control Sphere）"。影响 `runc` 从 v1.0.0-rc93 到 1.1.11，修复于 1.1.12。
 

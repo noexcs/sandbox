@@ -2,7 +2,7 @@
 
 > Numbering follows the man-page convention: `(2)` system calls, `(7)` overviews, `(5)` file formats. Where possible, features are annotated with the kernel version in which they reached the mainline; actual availability depends on the target distribution's kernel and configuration (`CONFIG_*`) — always verify with `man` and `/boot/config-$(uname -r)` before use.
 
-## B.1 Processes, Namespaces, and Threads
+## B.1 Processes/Namespaces/Threads
 
 | Interface | Section | Purpose / key points |
 | :--- | :---: | :--- |
@@ -33,7 +33,7 @@
 | `copy_file_range(2)` | 2 | In-kernel file copy (CoW may take effect), affecting quota/deduplication semantics |
 | `ioctl_ficlonerange(2)` | 2 | File-range reflink (CoW clone), relevant to snapshots/deduplication |
 
-## B.3 Privilege, Capabilities, and Interception
+## B.3 Privilege & Interception
 
 | Interface | Section | Purpose / key points |
 | :--- | :---: | :--- |
@@ -48,7 +48,7 @@
 | `process_vm_readv(2)`/`process_vm_writev(2)` | 2 | Cross-process memory read/write, one information-leak surface; seccomp commonly denies it |
 | `ptrace(2)` | 2 | Tracing/injection; `PTRACE_TRACEME`; sandboxes usually forbid it (`yama ptrace_scope`) |
 
-## B.4 cgroups, Resources, and Memory
+## B.4 cgroups, Resources & Memory
 
 | Interface | Section | Purpose / key points |
 | :--- | :---: | :--- |
@@ -76,7 +76,7 @@
 | `/dev/vhost-net` and other vhost nodes | - | Data-plane kernel acceleration (virtio); interfaces in the kernel docs at `Documentation/…/vhost` |
 | `KVM_XEN_HVM_*` | ioctl | Xen PV support (modern kernels) |
 
-## B.6 Networking and Credentials (Sandbox-Relevant)
+## B.6 Networking and Credentials
 
 | Interface | Section | Purpose / key points |
 | :--- | :---: | :--- |

@@ -6,7 +6,7 @@
 > - Sketch the key primitives of an Agent-Native computing substrate at three confidence levels (shipped / in progress / speculative);
 > - On a CHERI platform, provoke a capability violation by hand and watch it turn from a silent memory-corruption into a locatable trap.
 
-## 21.0 Opening: The Spectrum Has Not Disappeared — Its Two Ends Are Changing Shape
+## 21.0 Both Ends Reshaping
 
 [Chapter 1](ch01-nature-of-sandbox.md) laid down an iron law: the more you share the host kernel, the faster the cold start, the lower the overhead, and the weaker the boundary; stronger isolation trades exactly the other way. This Isolation Spectrum governed nearly every selection conclusion in the book's first twenty chapters. Measured from the arrival of `chroot` in BSD in 1979, more than forty years have passed and the spectrum itself has not vanished — today, still, no system is both as light as a thread and as hard as an air gap. What is changing are the two ends of the spectrum:
 
@@ -42,9 +42,9 @@ morph.D -> E
 today.B -> E
 ```
 
-## 21.1 Hardware-Level Capability Architecture: When the Pointer Steps Out of Bounds, the Hardware Interrupts It Immediately
+## 21.1 Hardware Capabilities
 
-### A Capability = a Pointer + Bounds + Permission Bits + an Unforgeable "Trust Bit"
+### Capability: Ptr+Bounds+Bit
 
 A traditional pointer is just a 64-bit integer: wherever it points, you can read and write; once overwritten by an overflow, wherever it points is for the attacker to decide. CHERI's move is to promote the pointer into a first-class hardware type — the **Capability**. A 128-bit compressed capability encodes four things:
 
@@ -103,7 +103,7 @@ A -> E: forge/overwrite tag=0 {
 
 Every memory access — including a function return, a virtual call, or the internals of `memcpy` — passes this check. Going out of bounds no longer means "quietly corrupting an adjacent vtable," but "trapping on the spot."
 
-### What the Instruction Set Looks Like
+### Instruction Set Design
 
 The ISA extensions of a capability architecture fall roughly into the following families (mnemonics differ across vendors; below is a stylized rendering in the flavor of CHERI-RISC-V / Arm Morello — the precise names are per each vendor's ISA documentation):
 
@@ -124,7 +124,7 @@ CLD / CST  cd, off(cb)      ; capability load/store: bounds, permissions, and ta
 
 Three things are worth pausing to look at twice: `CSetBounds` can only tighten, `CAndPerm` can only clear permissions, and after `CSeal` a capability can serve only as a "capability token" and cannot be read or written directly. These three "may-only-shrink, never-grow" properties give the delegation and the Principle of Least Authority (POLA) we discuss in section 21.3, for the first time, hardware-semantic backing: **how far a capability can be trimmed before you hand it to someone else is guaranteed by the hardware, not by the caller's self-discipline.**
 
-### Morello: The Industrial Proving Ground for Capability Architecture
+### Morello Proving Ground
 
 CHERI began around 2011 as a research project by the Cambridge Computer Laboratory and SRI International under DARPA funding; from 2014 Arm joined Cambridge's CHERI research, and in 2019 it launched the Morello programme (funded by the UK government, with Microsoft and others joining afterward), turning it into touchable hardware — **Morello**: an Arm-architecture experimental SoC with 128-bit capabilities integrated into a Neoverse N1-class out-of-order core, accompanied by FPGA and system-level FVP/QEMU models. The software stack is complete: **CheriBSD** (the CHERI edition of FreeBSD, which manages the initial distribution of capabilities and trap handling), a CHERI edition of LLVM/clang (mapping C/C++ pointers to capabilities), and the **Morello SDK**. Around the same period Microsoft and Cambridge were also pushing **CHERIoT** in the embedded direction: an RV32E-based capability processor and the open-source **CHERIoT RTOS**, aimed at MCU-class fine-grained isolation. Status: the SoC and software stack are **shipped** (for research/evaluation use); entering mainstream product lines is **in progress**.
 
@@ -134,7 +134,7 @@ Binaries on CheriBSD come in three ABI tiers, and understanding them is understa
 - **purecap**: every user-space pointer — including return addresses, frame pointers, and GOT entries — is a 128-bit capability, with complete spatial safety;
 - **purecap-benchmark**: a measurement variant of purecap that sidesteps microarchitectural flaws unrelated to the capability model (such as the branch predictor), used to attribute the source of the overhead.
 
-### The Death of the "One-Hop Out of Bounds" and the Zero-Overhead Vision for In-Process Compartments
+### OOB Death & Zero Cost
 
 Recall the software fault isolation (SFI) of Chapter 11: to keep untrusted code inside a linear memory region, the compiler must insert mask/compare instructions before every memory access. CHERI turns the very same thing into a free instruction, in hardware. Even cleverer is the **cross-compartment call**: one process can be carved into several compartments (kernel/driver/parser/crypto-primitive each in its own, each holding a narrow capability that covers only its own data), with the compartment boundary enforced by the PCC (program-counter capability) switch on `CCall`/`CReturn` — so much of the "least-privilege carving" that once required IPC or a process boundary can degrade into a single hardware check at function-call granularity. The OpenSSL and FreeBSD-component compartmentalization demonstrated by the CheriBSD team and Arm is exactly this route (in progress). The "zero overhead" of in-process compartments is a vision: the checks live in hardware, but the 128-bit pointer doubling is a physical fact — a 2025 IISWC empirical study of Morello (Singer et al., covering SPEC CPU2017, SQLite, QuickJS, and LLaMA.cpp for a total of 20 workloads) reports the pure-capability-mode end-to-end overhead range as "**from negligible to 1.65×**"; pointer-dense and access-sensitive workloads fare worst, the root cause being the extra memory-access volume and L1/L2 cache pressure that 128-bit capabilities bring; the authors also argue that most of the penalty comes from microarchitectural flaws of "patching a capability model onto an off-the-shelf 64-bit core," not from the capability model itself. The memory side is the same: purecap's resident set and data segment bloat markedly, a magnitude frequently seen in academic evaluations is **roughly 30% (depending on struct pointer density; a research-measurement figure, not an official benchmark number)**. In short, the bill for taking the boundary from "per page" to "per object" is paid by the memory subsystem, and the next generation of microarchitectures designed natively for the capability width will thin that bill. The ecosystem's migration cost is equally real: the C world must be recompiled wholesale, third-party binaries and JITs must realign to the ABI, and the full-stack port of Linux/distributions is years out and still under way — this, not any dispute over the technology, is the fundamental reason CHERI has so far stayed an "evaluation platform" and not a shelf product.
 
@@ -151,7 +151,7 @@ Recall the software fault isolation (SFI) of Chapter 11: to keep untrusted code 
 
 Selection implication: MTE/PAC are "the tourniquet you can apply today," whereas CHERI is "the root-cause surgery that means swapping the ISA." In the years before you can get your hands on a CHERI machine, the defense-in-depth stack (Chapter 2's idea) of MTE + PAC + V8/MPK compartments remains the real-world answer.
 
-## 21.2 Formal Verification: Handing the Isolation Boundary Over to Mathematics
+## 21.2 Formal Verification
 
 ### Three Tiers of Proof
 
@@ -179,15 +179,15 @@ L2 -> L3: implementation diverges, theorem decouples {
 - **Tier 2 (design completeness)**: prove that the specification itself satisfies the isolation property. The seL4 team filled in, starting in 2012, the integrity and (constrained) non-interference confidentiality theorems, turning "the kernel guarantees the compartment" into a theorem rather than a belief.
 - **Tier 3 (runtime-invariant preservation)**: the most pragmatic tier, and the best fit for a sandbox. It does not require the whole system to be correct, only that an invariant such as "linear-memory accesses always land inside the guard region" holds at every instruction position. **Hyperkernel** (SOSP 2017, Nelson et al.) proved a shortcut to be possible: reuse x86's off-the-shelf hardware isolation (page tables + ring protection), write a kernel core of a few thousand lines in C (the paper has a separate section explaining why they abandoned their earlier Rust attempt), then verify its isolation property "at the push of a button" (an SMT solver, not an interactive proof assistant) — the paper reports performance near Linux on syscall-heavy workloads, at a proof cost far below seL4's hand-crafted refinement. **VeriWasm** (NDSS 2021, Johnson et al., a UCSD and Fastly collaboration) moved the verified object from "the kernel" to "the sandbox artifact": it performs post-compile static verification of the x86-64 native binary compiled from Wasm, proving that every memory access is bounded by a bounds check and that the check itself cannot be bypassed — i.e. it turns the isolation of a Wasm sandbox from "trust that the JIT has no bug" into "issue a proof about the final binary," and it is deployed in Fastly's production; its follow-up work (Bosamiya et al., USENIX Security 2022) extends this route to the scenario of multiple languages compiling to Wasm.
 
-### The Cost Paradox: Why Only Components with a Tiny TCB Are Worth a Complete Proof
+### Cost Paradox: TCB Worth Proof
 
 The cost of a proof is roughly proportional to "the amount of correct code that must be proved together": every extra line of untrusted code forces every theorem to be redone around it. A sober fork thus appears — **a complete proof belongs only to components whose Trusted Computing Base (TCB) is small, a few thousand to ten thousand lines** (a microkernel, an isolation core, an interpreter, a key-policy engine). A monolithic kernel with millions of lines of Linux, a million lines of drivers, and a combinatorial explosion of feature matrices is neither feasible nor necessary for a functional-correctness proof in any foreseeable era: what a sandbox system ever needs to prove is not "everything is correct," but the narrow property that "**the boundary invariant cannot be bypassed**." A row can therefore be added to Chapter 17's selection matrix: when your TCB can shrink below ten thousand lines (an isolation core + a policy engine + a receipt issuer), proof turns from "an unprofitable luxury" into an asset that "costs once and grants long-term immunity to a whole class of vulnerabilities" — the seL4 team's own operational data: since the functional-correctness proof was completed, **no functional-correctness defect has ever been found in the verified code**, while unverified configurations/components in the same period kept yielding defects (the public figure on the official verification page).
 
-### Outlook: Rust Pushes Proof Down to the Driver Level
+### Outlook: Rust Proof in Drivers
 
 Rust's ownership and borrow checking is itself a "compile-time proof of a runtime invariant," and its soundness was formally established by RustBelt (POPL 2018). On top of it, an intermediate "proof-to-the-people" route is growing: **Verus** — an SMT-based Rust verifier that proves unsafe boundaries and data-structure invariants with specifications written in `requires/ensures` and proofs in `proof fn` (shipped, actively open-source); **Kani** — AWS's open-source bounded model checker for Rust, which turns Rust code into symbolically-exhausted per-function checks (shipped, already used in AWS production code). They do not reach seL4's theorems, but at a cost of "seconds to minutes per PR" they push the memory-safety proof from ten thousand kernel lines down to **drivers, compartment boundaries, and policy engines** — precisely the few thousand lines most worth proving in a sandbox system (in progress). Chapter 19's Mini-Sandbox `SandboxDriver` interface, rewritten in Rust + Kani, would be this route's most natural practice ground.
 
-## 21.3 An Agent-Native Computing Substrate: A Confidence-Tagged Extrapolation
+## 21.3 Agent-Native Substrate
 
 The following constructs are all tagged **speculative** (no mature production implementation; they are convergence points the book's authors extrapolate from the three main threads). But each one can find parts in the preceding text that have already shipped — and that is exactly why they are credible.
 
@@ -201,7 +201,7 @@ The following constructs are all tagged **speculative** (no mature production im
 
 **Fifth, from a human-interaction operating system to an Agent operating system (speculative).** One tacit assumption deserves suspicion: the CLI, the TTY, exit codes, stdout — the whole Unix interface is designed for "a human seated at a terminal": the eye scans text once, the `|` pipe stitches stages together, exit codes follow convention. The Agent does not need these anthropomorphic interfaces; it needs a **typed capability interface**: tools are functions with schemas, inputs and outputs are structured data, errors are enumerable semantics, permissions are arguments, and auditing is a return value. Chapter 13's WIT and the Component Model (Wasm Interface Type / Component Model) already offer the blueprint: capability is interface, interface is boundary, and cross-boundary is provable. When the kernel schedules not merely processes but the **delegation graph of capabilities**; when an interface's "type check" is simultaneously the access control's "authorization check" — a human-interaction operating system begins to deform into an Agent operating system. This endgame has no timeline, but its direction is head-to-tail consistent with the first four.
 
-## 21.4 Hands-On Lab: Run Into a Capability Violation on CHERI
+## 21.4 Lab: CHERI Violations
 
 **Environment requirements**: a Linux/macOS development machine (Apple Silicon is served only by the QEMU image of Route B below; Route A's Morello FVP requires an x86_64 Linux host); reserve ≥ 10 GB of disk; you need Docker or a cross-compiling CHERI clang. This lab does not aim to build a full Morello environment, but to **see what a capability-violation trap looks like at minimal cost**.
 
@@ -268,7 +268,7 @@ zsh: segmentation fault (core dumped)  ./demo
 
 **Verification points**: the in-bounds loop lets all 16 memory accesses through, while `bounded[16]` traps on the spot; the core fact is that the store **did not happen** — the kernel gets the full violating-capability scene (bounds, permissions, tag), and the attacker is left with a crash and a log, not a write primitive into adjacent memory. Change `sizeof(buf)` back to an ordinary-pointer write (the hybrid ABI accesses directly by integer offset), and the same out-of-bounds line slips through silently — that contrast is the entire CHERI pitch in miniature.
 
-## 21.5 Risk Retrospective: "Verified" Is Not "Secure" — the Price of a Proof's Assumptions Failing
+## 21.5 Verified Is Not Secure
 
 Formal verification is often written up as a silver bullet, yet the real lessons fall precisely **outside** the boundary of the proof. Two cases.
 
@@ -278,7 +278,7 @@ Formal verification is often written up as a silver bullet, yet the real lessons
 
 Merging the two lessons yields one engineering rule: **"verified" is always relative to a specification, a set of assumptions, and a concrete artifact**. To evaluate any sandbox component that claims to be verified, first ask three questions — what property does the specification omit? which hardware/compiler/side-channel assumptions stand in the way? do the verified artifact and the binary you deploy hash-match? This is still Chapter 2's defense-in-depth idea: no single technique — mathematics included — can endorse a threat model on your behalf.
 
-## Architecture Trade-offs and Selection Advice
+## Trade-offs & Selection
 
 | Direction | Status | What you can do today | What you should not do today |
 | --- | --- | --- | --- |

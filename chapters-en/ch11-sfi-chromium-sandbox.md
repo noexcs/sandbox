@@ -6,7 +6,7 @@
 > - Point out, on Chromium's process model, the enforcer, the adversary model, and the failure mode of each of the three walls: the process sandbox, Site Isolation, and the V8 heap sandbox;
 > - Design a deployment for a Computer-Use / Browser Agent that does not turn the browser into a back door: one-shot profile, double nesting, debug endpoints never exposed, egress allowlist.
 
-## 11.0 Opening: That 1995 Framework, and the Three Walls Thirty Years Later
+## 11.0 1995 and the Three Walls
 
 In 1995, Netscape Navigator 2 shipped two things at once: `<FRAME>` (frames) and LiveScript (renamed JavaScript at the end of that same year). They shared an assumption that looked entirely reasonable at the time — **the script inside a page lives in the same address space, under the same user identity, as the browser and your operating-system account**. A frame was just a layout device, a script just made buttons move, so the answer to "what can a script in one frame do" was in effect equal to "whatever the person running the browser can do": in that spring when the Same-Origin Policy (SOP) had not yet settled, a script could follow `file://` to touch other files on disk, open windows that loaded arbitrary URLs, and ship their contents to any server. The SOP was the first patch slapped on in a hurry that year, but by design it only governed "page against page" — it was never intended to govern "page against the browser process."
 
@@ -20,9 +20,9 @@ The chapter's fundamental tension surfaces here: **the more walls, the safer —
 
 (Echoing the isolation spectrum of Chapter 1: this chapter stands at two positions on the spectrum at once — the far-left "in-process compartment" and the middle "multi-process over one kernel." The V8 Isolate of Chapter 12 and the Wasm of Chapter 13 are direct descendants of the former.)
 
-## 11.1 Software Fault Isolation: Building a Wall Inside the Same Address Space
+## 11.1 SFI: One Address Space
 
-### 11.1.1 Wahbe 1993: The Three Rewriting Rules
+### 11.1.1 Wahbe 1993 Rewrite Rules
 
 The SFI proposed by Wahbe, Lucco, Anderson and Graham at SOSP 1993 targeted a hardware problem: page tables are expensive. If every library and every module were isolated by a separate address space or by frequent page-table edits, context switches and Translation Lookaside Buffer (TLB) flushes would cancel out all the point of "sharing one process." Their observation was: **you need not make the hardware believe the code is safe — you need only make "the few unsafe instructions" simply not exist in the binary.** The method is offline rewriting, and there are only three rules.
 
@@ -39,7 +39,7 @@ The boundary between cost and guarantee matters even more than the mechanism its
 
 Google's Native Client (Yee et al., IEEE S&P 2009) was SFI's largest deployment on x86-64: 32-byte bundles; "no store into branch target" (no store may write to an executable page, so even a jump into the immediate region lands only on a preset trap instruction); code and data segments masked separately; system calls entered only through a handful of trampoline entry points. As a plugin-runtime system, PNaCl was removed from Chrome in early 2018 (Chromium's "Goodbye PNaCl, Hello WebAssembly!" announcement, with Apps/Extensions excepted), and NaCl retired in 2020 — but their constraints were fully inherited by two descendants: WebAssembly (which simply refuses to hand out native instructions, killing the instruction-boundary problem at the source; see Chapter 13) and the V8 heap sandbox (which moves the mask from "inserted into every instruction" to "encoded once," see 11.2.4).
 
-### 11.1.2 The Hardware Starts to Help: Memory Protection Keys, Memory Tagging Extension, Pointer Authentication Codes
+### 11.1.2 PKeys, MTE, PAC
 
 The overhead of pure-software SFI comes from "a few extra instructions per memory access." If the hardware is willing to do the check as a byproduct of address translation or the memory-access pipeline, that cost moves from software to hardware. The three directions differ entirely in strength, and treating them as the same kind of thing is the most common engineering error.
 
@@ -66,13 +66,13 @@ Table 11-1 puts the several "in-process compartment" mechanisms side by side. **
 | MTE | Pointer tag matches memory tag (corruption detection, not a boundary) | 16 B granule / 4-bit tag | Tag load/store cost, varies with the allocator's access pattern | sync exact exception / async delayed report | Guessing the tag probabilistically (1/16); untagged memory | Armv8.5-A+, shipping from Pixel 8 |
 | PAC | The pointer has not been altered to an arbitrary value (guards return addresses / function pointers) | Per pointer / a few keys | Hardware instructions, near-free | High-bit corruption → illegal-address exception | Moving legitimate signed pointers, type confusion, pure-data attacks | Armv8.3-A+ (Apple/some Android enabled); x86 counterpart CET |
 
-### 11.1.3 Why the Browser Builds a Wall in Three Places
+### 11.1.3 Why Three Walls
 
 Chain the conclusions above: **what the hardware gives you is either coarse-grained (MPK's page) or probabilistic (MTE/PAC), and the strong guarantees software gives you must be paid for per memory access.** So the engineering answer of the 2020s is not "pick the best one," but: hand the coarse wall to the hardware, keep the fine checks in software, and move the real trust boundary to a process change. Chromium's three-layer structure is precisely this sentence implemented.
 
-## 11.2 Chromium: Building the Wall in Three Places
+## 11.2 Chromium: Three Walls
 
-### 11.2.1 The Process Model: One Broker, N Targets
+### 11.2.1 Broker & Target
 
 ```d2
 # Chromium process model (privileged Broker + low-privilege Target sandbox)
@@ -123,7 +123,7 @@ How a Target process becomes "zero privilege" is best illustrated by the Linux s
 
 On macOS the counterpart is Seatbelt (an SBPL profile); on Windows it is a Restricted Token + low Integrity Level + Job Object + AppContainer, plus win32k syscall locking that also closes the graphics subsystem's kernel entry points — both covered in Chapter 5. This chapter stresses only one point: **these platform mechanisms are composable optional layers within Chromium, the policy semantics are all centralized in the Broker, and the platform differences are sealed behind `sandbox/policy/`.**
 
-### 11.2.2 Site Isolation: Moving the Same-Origin Policy into the MMU
+### 11.2.2 Site Isolation in MMU
 
 The Spectre of January 2018 bankrupted an implicit assumption of the browser security model: **"JavaScript cannot read cross-origin data" had been guaranteed by "the code won't go and read it."** A transient read under speculative execution is not constrained by software checks, and back then one renderer process on desktop Chrome could host several sites at once (cross-origin `<iframe>`s within the same tab). All an attacker needed was one arbitrary-read primitive, and the sibling site's data in the same process was waiting for him in the same address space.
 
@@ -137,7 +137,7 @@ But a process boundary by itself does not constitute a trust boundary; three gap
 
 Two costs must be written down honestly. The first is that **site granularity is not origin granularity**: different origins of the same site (`a.example.com` and `b.example.com`) share a process, so an in-process arbitrary read can still cross SOP to read the same-site sibling — a risk written into the threat model and explicitly accepted. The second is that **capability negotiation got stricter**: only when `Cross-Origin-Opener-Policy` / `Cross-Origin-Embedder-Policy` pull a page into strict-isolation mode does `crossOriginIsolated` become true and capabilities usable as high-precision clocks, such as `SharedArrayBuffer`, get unlocked. Another solution to the same game in edge runtimes is covered in Chapter 12.
 
-### 11.2.3 Mojo: Across the Wall, Only Strongly Typed Words
+### 11.2.3 Mojo: Typed Words Only
 
 A process boundary solves only "memory is not shared," not "messages can be abused." Mojo is Chromium's IPC framework, and its security design has two points worth copying out separately.
 
@@ -158,7 +158,7 @@ The Security section of `mojo/core/README.md` states it bluntly: any Node may se
 
 **Second: every inbound message is structurally validated first, and policy decisions are made on the Broker side.** Before a message enters the interface implementation, Mojo validates the header and version, field sizes and alignment, pointers and union discriminators, enum value ranges, and the number of handles carried; a validation failure disables the interface outright, so implementation code never sees uninitialized or out-of-range fields. Reachability is controlled by an allowlist: a renderer can obtain only the interfaces on its own allowlist, via `BrowserInterfaceBroker.GetInterface(name)`; the same-origin/same-site policy is enforced by the Browser and the Network Service, **not judged by the renderer itself.** This division of labor is why the design withstands the premise that "the renderer is fully compromised," and is the browser's answer to the "Confused Deputy" of Chapter 2.
 
-### 11.2.4 The V8 Heap Sandbox: The Return of In-Process SFI
+### 11.2.4 V8 Sandbox: SFI Returns
 
 **Motivation.** V8 is a million-line-plus C++ codebase: an interpreter, three generations of JIT (Sparkplug/Maglev/TurboFan), a garbage collector, builtins written in Torque/CSA. A single type confusion or a single missed bounds check yields arbitrary read/write within the renderer process, and from there control flow of the whole process and all of its Mojo send capability. The process sandbox is of no help here — it takes effect only at the instant you "leave the process." The V8 team wrote this class of risk explicitly into the docs, and in 2024 folded the V8 heap sandbox into the Chrome vulnerability reward program (bypasses are rewarded), which is a public admission: it is not a completeness proof, only a means of raising the attacker's cost by roughly one notch.
 
@@ -206,7 +206,7 @@ The safety of the wall in Figure 11-2 comes from three arithmetic properties, no
 | Main cost | One IPC per wall crossing; process count and memory | Rising process count; cross-origin capabilities need explicit negotiation (COOP/COEP) | One extra shift/add-base per dereference; the 1 TiB address space and implementation discipline |
 | Granularity | Process (one per site/plugin) | Site (scheme + eTLD+1) | The whole V8 heap (one per renderer) |
 
-## 11.3 Computer-Use / Browser Agent: What It Means to Hand the Browser to an Agent
+## 11.3 Computer-Use / Browser Agent
 
 The threat model must be swapped out first. For thirty years Chromium defended against "a web page attacking the browser"; once you open the Chrome DevTools Protocol (CDP) / Playwright to an Agent, what you must defend against is **"you have personally handed a logged-in, arbitrary-JS-executing, clickable, egress-capable, general-purpose remote agent to a program driven by Indirect Prompt Injection"** (Chapter 2). The attacker no longer needs any browser vulnerability: he only has to get a sentence onto the page.
 
@@ -279,7 +279,7 @@ Key points, one by one: a temporary `--user-data-dir` (`mktemp -d`, destroyed to
 
 ## 11.4 Hands-On Labs
 
-### Lab 1: A One-Shot Session, and Verifying the Process Sandbox Really Is There (Linux)
+### Lab 1: One-Shot Session
 
 Environment: Ubuntu 24.04 / Linux 6.8+, x86-64; unprivileged user (**do not use root**: under root Chromium refuses outright to enable the sandbox and prints `Running as root without --no-sandbox is not supported`). Setup: `pip install playwright && playwright install chromium`.
 
@@ -395,7 +395,7 @@ if __name__ == "__main__":
 
 How to read the results correctly: `Seccomp_filters` is the length of the BPF filter chain the kernel has attached to that process; after `--no-sandbox` it is `0` — meaning arbitrary code in that renderer can submit **any** system call to the kernel directly, and steps 2, 3, and 4 of 11.2.1 all vanish (`NoNewPrivs` also returns to `0`, i.e. `PR_SET_NO_NEW_PRIVS` was not set, and the escalation path is open again). On some distributions the value when enabled is `2` (the zygote and the target process each install one layer); what matters is that it is not `0`. There is an even easier trap: Playwright's `chromiumSandbox` option defaults to `false`, and `launch()` injects `--no-sandbox` automatically — without explicitly passing `chromiumSandbox=True`, a session that should read "on" also measures `Seccomp_filters:0`, and the "sandbox difference" you think you measured never existed; both `launch()` calls in this Lab enable it explicitly. As an aside: Playwright drives Chromium over a debugging pipe (`--remote-debugging-pipe`) rather than a TCP port by default, which itself avoids exposing 9222; you only need to worry about risk 1 of 11.3 if you explicitly pass `--remote-debugging-port`.
 
-### Lab 2: Observing Site Isolation — Cross-Origin iframes Really Are in Different Processes
+### Lab 2: Observing Site Isolation
 
 ```bash
 #!/usr/bin/env bash
@@ -444,7 +444,7 @@ kill "$browser_pid" 2>/dev/null || true
 
 Expected: with Site Isolation on, at least 3 renderers (one for the `file://` document, one for `example.com`, one for `wikipedia.org`); with the trial disabled, clearly fewer. Besides counting processes, two more intuitive vantage points are `chrome://task-manager` (tick the PID column and click the rows the different iframes live in to see PID ownership) and `chrome://process-internals/#dag` (the process-assignment graph, where you can see which ProcessNode each Frame is assigned to). On Linux you can also run `ps -Ao pid,args | grep '[t]ype=renderer'` directly, comparing each line's `--renderer-client-id` and `--site-per-process`.
 
-### Lab 3: The Hardest Half of the Broker/Target Split — the Target Process's Minimal Syscall Surface
+### Lab 3: Broker/Target Syscalls
 
 Linux only. Runs unprivileged: setting `PR_SET_NO_NEW_PRIVS` is enough to be allowed to install a BPF filter, no root required.
 
@@ -535,7 +535,7 @@ int main(void)
 
 This program is the second half of the Broker/Target paradigm: **once a Target can only `read`/`write` file descriptors it already holds, then to open a new file, network, or `fork`, it must ask another process** — so every "should we" is forced to centralize in one place, which is precisely the reason for the strongly typed interfaces and allowlists of 11.2.3 to exist. Swap `SECCOMP_RET_TRAP` for `SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)` and the program no longer crashes; instead the call returns `EPERM`: a failure-mode difference worth comparing by hand — Chromium chooses to fail loudly on an unknown call rather than quietly return an error code.
 
-## 11.5 Case Retrospective: Knowing the port name Is Holding the Capability
+## 11.5 Port Name Is Capability
 
 **Case**: Stephen Röttger, *Escaping the Chrome Sandbox with RIDL* (Google Project Zero, 2020-02-15), and its pure-software version, crbug.com/779314.
 
@@ -561,7 +561,7 @@ This program is the second half of the Broker/Target paradigm: **once a Target c
 
 **Historical parallel (the 2012 version of the same lesson).** The Java Applet sandbox went the "type safety + runtime verification" route, and it too fell to type confusion: a field type of Java 7's `AtomicReferenceArray` was mis-trusted by the JIT, and an attacker got an array holding `String`s to be read out as an array holding `sun.misc.Unsafe`; getting `Unsafe` meant arbitrary read/write, then loading a native library, and the `SecurityManager` was fully voided (CVE-2012-0507, exploited in the wild in early 2012). Today's V8 moving `Code`/`BytecodeArray` outside the sandbox, calling `Publish` only after verification passes, and forbidding generic trusted containers from exposing handles — that is exactly this lesson turned into an architectural constraint.
 
-## Architecture Trade-offs and Selection Advice
+## Trade-offs & Selection
 
 | Approach | Isolation granularity | Per-instance cost | Cold start | Cross-domain call cost | Workload suited to run | Typical failure mode |
 | --- | --- | --- | --- | --- | --- | --- |

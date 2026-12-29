@@ -91,13 +91,13 @@ flowchart TB
     VC -->|"ioctl(2)，仅<br/>30 个 KVM 调用"| HK
 ```
 
-### 9.1.4 Snapshot API：把「恢复」也做成极简
+### 9.1.4 Snapshot API：恢复也极简
 
 Firecracker 的快照功能（v0.25 起逐步成型）只有四个 API：`PATCH /vm` 的 Paused/Resumed 切换，`PUT /snapshot/create` 与 `PUT /snapshot/load`。设计上克制到近乎冷酷：快照就是两个文件（设备与 vCPU 状态文件 + 客户机内存镜像文件），块设备后端文件由用户自己管理；状态文件里嵌一个 64 位 CRC 做意外损坏的最低校验，但官方明确声明**快照文件在威胁模型里属于可信输入，完整性与机密性（快照里有全部内存明文，密钥、令牌都在里面）必须由集成方负责**——加密、签名、访问控制都在平台层做。机制细节与安全陷阱是 9.4 的主责。
 
-## 9.2 Cloud Hypervisor 与 libkrun：设备光谱的中段
+## 9.2 Cloud Hypervisor 与 libkrun
 
-### 9.2.1 Cloud Hypervisor：给「需要更多设备的强隔离沙箱」
+### 9.2.1 Cloud Hypervisor：更多设备
 
 Cloud Hypervisor（CH）与 Firecracker 同源于 rust-vmm 社区，起点相似——Rust、virtio、最小模拟——但选择了相反的演化方向：**往设备丰富度上长**。它的官方目标清单直接写着 CPU、内存、PCI 热插拔与虚拟机间迁移。相对 Firecracker 的关键差异：
 
@@ -116,7 +116,7 @@ libkrun 走了另一条路：**VMM 不是守护进程而是嵌入库**——应�
 
 设备模型与 Firecracker 同样克制（virtio-block/net/vsock/console/balloon/rng，可选 virtio-gpu），网络可以走 `virtio-net` 加用户态代理（passt/gvproxy），或者用 TSI（Transparent Socket Impersonation）把 guest 的 socket 调用直接翻译成宿主机网络栈上的操作，跳过虚拟网卡。生态上，`crun` 以 `krun` 运行时直接把 OCI 容器跑进 microVM；`krunkit` 在 macOS 上跑带 GPU 加速的 VM；`virtx` 等项目用它在笔记本上给 AI Agent 开一次性虚拟机。libkrun 的 README 有一条值得每个平台团队抄进设计文档的警示：**虚拟机边界只约束 CPU 与内存，不约束任何经设备暴露的宿主机资源——共享目录挂什么、TAP/网络用什么权限，必须由嵌入方自己收敛**。这正是本地 Agent 沙箱（第 5 章）里「设备即权限」原则（POLA）的又一次出现。
 
-## 9.3 Kata Containers：把 microVM 缝回 Kubernetes
+## 9.3 Kata Containers：缝回 K8s
 
 Firecracker 和 CH 都刻意不做编排与容器语义。谁来向 kubelet 假装「我是一个普通容器运行时」？Kata Containers 就是这件转接器。
 
@@ -165,9 +165,9 @@ Kata 通过 RuntimeClass（K8s 调度接入点，详见第 16 章）暴露多种
 
 注意表里最有信息量的一格：Firecracker 既无 virtio-fs 也没有 9p（9.1.1），Kata 在其上只能用块设备（官方 Firecracker how-to 要求以 devmapper 等块后端作 backing store）承载 rootfs，文件级卷共享没有去路——设备清单的取舍不会因为「我们只是在用 K8s」而豁免。Kata 3.x 起还有 Rust 运行时的 `runtime-rs` 与内嵌 VMM 库 Dragonball 组合，把「shim 进程里直接跑一个 VMM 库」做到了官方实现里——与 libkrun 殊途同归。
 
-## 9.4 快照与极速恢复：Agent 沙箱的秒开引擎
+## 9.4 快照与极速恢复：Agent 秒开
 
-### 9.4.1 为什么 Agent 沙箱把快照当一等公民
+### 9.4.1 快照为何是一等公民
 
 对第 1 章隔离光谱而言，快照做了一件改变坐标系的事：它把「冷启动成本」从函数签名里删掉了。Agent 代码解释器类产品（E2B 一类平台，托管平台解剖详见第 17 章）的标准玩法是：golden 镜像 boot 到「语言运行时与依赖全部预热完毕」的时刻打快照存成模板；此后每个用户任务不再走冷启动，而是从快照**恢复**——恢复不需要加载内核、不需要解压依赖、不需要暖池占内存，一台模板快照可以孵化成千上万个克隆。闲置的会话则反向做成快照落盘，实现缩容至零（Scale-to-Zero）。Firecracker 论文时代快照还是实验特性，今天它已经是整个品类的商业底座。
 
@@ -179,7 +179,7 @@ Kata 通过 RuntimeClass（K8s 调度接入点，详见第 16 章）暴露多种
 2. **设备状态**：virtio 每个队列的 desc/avail/used 环位置、特征协商结果、串口与定时器的模拟状态。恢复时设备状态与驱动状态必须自洽，这解释了 vsock 的粗暴处理：`SnapshotCreate` 时向 guest 驱动发 `VIRTIO_VSOCK_EVENT_TRANSPORT_RESET`，**已建立的 vsock 连接全部断开，监听 socket 保留**（VirtIO 规范定义的标准复位事件）。
 3. **内存页**：全量快照写出整幅内存镜像并 fsync（可选 `sync_snapshot_files:false` 跳过，靠宿主机页缓存换速度）；增量（Diff）快照只写「自上次快照以来变脏的页」，生成稀疏文件，再用 `snapshot-editor edit-memory rebase` 逐层合回基底。脏页来源二选一：`track_dirty_pages:true` 启用 KVM 脏页日志（精确但每次写页都记账，且与透明大页互斥）；不开则退化为 `mincore(2)` 判断「页在不在内存里」——只能粗于真实脏集，且关 swap 才能用。增量快照至今仍是开发者预览状态。
 
-### 9.4.3 恢复：MAP_PRIVATE、CoW 与 userfaultfd
+### 9.4.3 MAP_PRIVATE/CoW/userfaultfd
 
 恢复侧的魔法在于**内存根本不全量加载**。`PUT /snapshot/load`（只允许在新进程 boot 之前调用）拿到内存文件后，File 后端的做法是对文件建立 `mmap(2, MAP_PRIVATE)` 映射：客户机读到某页时才由页缓存从文件缺页调入，写任何页则经写时复制（Copy-on-Write, CoW）落到匿名页。恢复时间因此与「快照文件多大」几乎无关，只取决于头几页的缺页延迟——这正是 9.4.1 里「秒开」的物理来源，代价是那份内存文件在整个克隆的生命周期里都不能动（它持续充当只读后备，改写文件等于篡改客户机记忆）。
 
@@ -198,7 +198,7 @@ stateDiagram-v2
     Running --> SnapshotFiles: 会话闲置时反向快照<br/>（Scale-to-Zero）
 ```
 
-### 9.4.4 一个快照、N 个克隆：fork 语义与三个陷阱
+### 9.4.4 快照克隆：fork 语义与陷阱
 
 从快照恢复一次与从同一快照恢复一万次，是两种性质完全不同的操作。前者像进程 exec 出子进程后再没人动过原点，后者是**时间线分叉**：所有克隆从同一微秒继续生长，它们共享快照瞬间的内存明文、内核 PRNG 状态、已建立连接的序列号、墙钟读数。Firecracker 官方文档的措辞非常严厉：无法保证「本应唯一的东西保持唯一」时，**同一快照被恢复执行多次即视为不安全**——唯一标识符、随机数及随机数种子、guest OS 熵池、一次性令牌全部算在内。平台工程要逐项接住：
 
@@ -219,7 +219,7 @@ sudo ip netns exec fc0 ip link set vmtap0 up
 #   "network_overrides": [{ "iface_id": "eth0", "host_dev_name": "vmtap0" }]
 ```
 
-## 9.5 动手实验：冷启动、vsock 回声与快照计时
+## 9.5 动手实验：冷启动与快照计时
 
 **环境要求**：Ubuntu 24.04（内核 6.8+）；x86_64 或 aarch64；可访问 `/dev/kvm`——裸金属实例（AWS 仅 `.metal` 型号有 KVM），或支持嵌套虚拟化的云主机/本地机器；需要 root（sudo）；工具：`curl`、`jq`、`ssh`、`ssh-keygen`、`unsquashfs`（squashfs-tools）、`mkfs.ext4`、`python3`。guest 内核与 rootfs 直接取 Firecracker 官方 CI 产物（方法即官方 `docs/getting-started.md`）。
 
@@ -258,7 +258,7 @@ sudo mkfs.ext4 -q -d squashfs-root -F rootfs.ext4
 ls -l ./firecracker ./vmlinux ./rootfs.ext4
 ```
 
-### 步骤二：启动 microVM（冷启动计时）+ vsock 设备
+### 步骤二：启动 microVM + vsock
 
 ```bash
 #!/usr/bin/env bash
@@ -319,7 +319,7 @@ echo "echo server 已在 guest 的 vsock 端口 52 监听"
 
 内核参数说明：`console=ttyS0` 接串口控制台；`reboot=k panic=1` 让 guest 的 `reboot` 与内核 panic 都终止 VMM 进程（Firecracker 不实现电源管理）；`pci=off nomodules` 跳过 PCI 枚举并声明无模块可用（当前 CI 内核本就无需这两项，保留是为了演示——更老的集成还常见 `noapic`，用于跳过对不被模拟的遗留中断控制器的探测）。官方最小集只有前三项。
 
-### 步骤三：宿主机经 UDS 验证 vsock 回声
+### 步骤三：经 UDS 验证 vsock 回声
 
 ```bash
 #!/usr/bin/env python3
@@ -339,7 +339,7 @@ print("回声:", u.recv(128))
 回声: b'hello-microvm |guest_time=2026-12-28T02:1x:xx.xxxxxx'
 ```
 
-### 步骤四：快照创建与恢复计时（含 vsock 复位与时钟跳变观察）
+### 步骤四：快照创建与恢复计时
 
 ```bash
 #!/usr/bin/env bash
@@ -374,7 +374,7 @@ echo "load+resume→首次回声往返 $(( ($(date +%s%N)-T1)/1000000 )) ms"
 
 工程加固版请用 jailer 起跑（生产铁律）：`sudo ./jailer --id lab --exec-file $(pwd)/firecracker --uid 400000 --gid 400000 --cgroup-version 2 --parent-cgroup vm-lab --netns /var/run/netns/fc0 -- ...`，注意快照 load 要求相对路径一致，跨 jail 恢复用 `drive_overrides`/`vsock_override`/`network_overrides`。
 
-## 9.6 事故复盘：CVE-2026-5747——「最小攻击面」是进行时
+## 9.6 事故复盘：CVE-2026-5747
 
 Firecracker 自 2018 年 11 月首发以来近八年无公开逃逸 CVE 的纪录，在 PCI 传输落地后不到一年被打破。这不是巧合，值得完整复盘。
 

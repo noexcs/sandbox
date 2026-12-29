@@ -6,7 +6,7 @@
 > - 能用 Landlock 在无 root 的前提下为进程施加默认拒绝（Default-Deny）的路径与端口策略，并说清它与 seccomp、AppArmor/SELinux 的分工边界；
 > - 建立「按系统调用号拦截」与「按语义钩子拦截」两种范式的判断力，为组合出可用的多层沙箱打底。
 
-## 4.0 开篇：权限对了，为什么 SSH key 还是被偷了
+## 4.0 开篇：权限对了，SSH key 仍被偷
 
 某公司的 CI 流水线上跑着一个自托管 runner，负责构建内部 Web 应用。runner 以专用账号 `ci-runner` 运行，目录属主、文件模式、防火墙规则都配置得无懈可击——安全评审的结论是「权限没问题」。
 
@@ -28,7 +28,7 @@ seccomp（secure computing）最初由 Jeff Dike 提出、2005 年进入 2.6.12 
 
 多个过滤器按安装顺序叠加执行：后装的先跑，链上任何一环给出 `KILL`/`ERRNO`/`TRAP` 等否定动作，系统调用就地处置，后面的过滤器不再执行；要放行，每一环都必须返回 `ALLOW`。多线程进程可用 `SECCOMP_FILTER_FLAG_TSYNC` 标志把过滤器同步到全线程，免去逐线程安装的竞态。
 
-### 4.1.2 加载路径：`seccomp(2)`、`sock_fprog` 与内核里的 `seccomp_data`
+### 4.1.2 加载路径：`seccomp(2)`
 
 一条 cBPF 过滤器要经历「构造 → 拷贝 → 验证 → 挂载」四步才真正生效：
 
@@ -202,7 +202,7 @@ int main(void)
 
 值得注意的两处工程细节：过滤器在 `main()` 里安装，glibc 启动阶段（重定位、`set_robust_list`、`rseq` 等）的系统调用都发生在安装之前，因此白名单只需覆盖**应用运行期**；上线前的正确姿势是用 `SECCOMP_RET_LOG` 或 `strace -c` 画像出实际调用集合，再逐条收紧——直接抄一份别人的白名单几乎必然把程序打死。
 
-### 4.1.3 三类经典绕过：架构、多路复用、io_uring
+### 4.1.3 绕过：架构、复用、io_uring
 
 **架构/ABI 混淆——「只读 rax」的过滤器等于没装。** 一个进程可以在运行期切换 ABI：x86_64 上 `int $0x80` 走的是 i386 系统调用表，`execve` 编号从 59 变成 11；x32 ABI 与 x86-64 共用同一张系统调用表，编号是 **x86-64 的编号按位或 `__X32_SYSCALL_BIT`（`0x40000000`）**（另有 512–547 的 x32 专用补充编号），并非在 i386 编号上加标志位；i386 上所有套接字调用折叠在 `socketcall(102)` 里；ARM 的 OABI/EABI 还有复合复用调用。如果过滤器只比较 `nr` 不管 `arch`，攻击者（哪怕是个只能控制一次间接跳转的利用链）换条入口指令，被封锁的调用就换了一套编号大摇大摆通过。正确姿势：开头三条指令做架构门（`arch != AUDIT_ARCH_X86_64 → KILL`），把「哪些 ABI 被允许」当作显式策略。但要警惕：x32 调用在 `seccomp_data.arch` 里同样报告 `AUDIT_ARCH_X86_64`，光有架构门挡不住 x32——比较 `nr` 时还须显式拒绝带 `__X32_SYSCALL_BIT`（`nr & 0x40000000`）的编号，或在装载前就禁用 x32 ABI。上面的 demo 正是这个架构门结构。这是 Chrome、Android Zygote 过滤器的强制第一句，也是 2012 年前后多起真实利用链的共同根因。
 
@@ -212,9 +212,9 @@ int main(void)
 
 还有一个不姓「绕过」但常被当成绕过的行为：**vDSO 快路径不经过拦截点**。`clock_gettime`、`gettimeofday`、`time`、`getcpu` 等在 x86_64 上由内核映射的 vDSO 页在用户态算完直接返回，压根不产生陷入——seccomp 看不见它，也拦不了它；这类调用的可用性由内核而非过滤器决定。（注意 `getpid` 并不在 x86_64 的 vDSO 里，它是 glibc 从 2.25 起在用户态缓存了结果，才同样"看不见"。）同理，`SIGSYS` 处理器可以伪造「被拦调用的返回值」骗过自身检查——不要基于「进程自己的 syscall 一定进了内核」做安全假设。
 
-## 4.2 seccomp unotify：用户态代理与安全边界
+## 4.2 seccomp unotify：用户态代理
 
-### 4.2.1 机制：把高危调用转交给监控进程
+### 4.2.1 机制：高危调用转交监控进程
 
 `SECCOMP_RET_USER_NOTIF`（Linux 5.0）把过滤器决策升级成一次跨进程 RPC：过滤器命中时目标线程原地挂起，内核把一份通知（含 `seccomp_data` 与一个 64 位 `id`）排进监控文件描述符；监控进程——通常是安装过滤器之前就 `fork` 出来的可信父进程——通过 `ioctl(2)` 与之交互：
 
@@ -226,7 +226,7 @@ int main(void)
 
 生命周期规则要刻在脑子里：listener fd 是「监控权」的全部载体，可经 `SCM_RIGHTS` 或继承转移，但**一旦最后一个引用被关闭，目标线程所有待决通知立即以 `ENOSYS` 失败，后续命中同样失败**——监控进程崩溃不会挂死沙箱，但沙箱里凡依赖 unotify 的功能会静默变成 `ENOSYS`，要给监控进程配好守护与重连。典型用例：容器运行时 `runc`/`crun` 的 rootless 挂载代理、`mknod(2)` 设备节点审批（LWN 2019 年的设计讨论）、以及本节的头号场景——**代理受控的 `openat(2)`**：沙箱进程只能提出「我想打开某个路径」，真正执行打开的是监控进程，打开结果以文件描述符形式送回。
 
-### 4.2.2 TOCTOU：指针篡改竞争，以及它为什么是结构性难题
+### 4.2.2 TOCTOU 结构性难题
 
 unotify 最危险的诱惑是第 3 步的「看参数再放行」：通知里 `args[0]` 只是一个**指向目标进程内存的裸指针**。经典攻击序列（一种反复出现在各沙箱项目中的攻击模式，而非单一 CVE）：
 
@@ -244,9 +244,9 @@ unotify 最危险的诱惑是第 3 步的「看参数再放行」：通知里 `a
 - **把「检查」变成「代办」。** 对路径类调用，监控进程用通知快照里的字符串做出判断，然后**由自己执行** `openat`——检查时刻与使用时刻合二为一，都发生在监控进程的上下文里；至于字符串本身在快照后可能被改掉，攻击者改的是「自己申请过什么」，监控进程打开的永远是它检查过的那份，不存在被反转的方向。
 - **需要重读内存时，读前先 `NOTIF_ID_VALID`，并预期它只证明「通知仍挂起」，不证明「内容没变」。** 真正的防篡改依赖下一条：注入而非复用。
 
-### 4.2.3 `pidfd_getfd(2)`：无 ptrace 的描述符注入范式
+### 4.2.3 `pidfd_getfd`：无 ptrace 注入
 
-代办打开还剩最后一公里：监控进程 `openat` 得到的 fd 数字只在**它自己**的 fd 表里有效，如何交给沙箱进程？Linux 5.6 的 `pidfd_getfd(2)` 给出了内核背书的答案。它与 `pidfd_open(2)`（5.3）构成一对：后者把进程抽象成「一个不可伪造、不会编号复用的 fd」（第 3 章讨论 pidfd 语义），后者（5.6）允许调用方在通过 `ptrace_may_access(PTRACE_MODE_ATTACH_REALCREDS)` 权限检查后，把目标进程 fd 表里某个 fd **复制进自己**的 fd 表：
+代办打开还剩最后一公里：监控进程 `openat` 得到的 fd 数字只在**它自己**的 fd 表里有效，如何交给沙箱进程？Linux 5.6 的 `pidfd_getfd(2)` 给出了内核背书的答案。它与 `pidfd_open(2)`（5.3）构成一对：前者把进程抽象成「一个不可伪造、不会编号复用的 fd」（第 3 章讨论 pidfd 语义），后者（5.6）允许调用方在通过 `ptrace_may_access(PTRACE_MODE_ATTACH_REALCREDS)` 权限检查后，把目标进程 fd 表里某个 fd **复制进自己**的 fd 表：
 
 ```c
 int pf = pidfd_open(target_pid, 0);            /* 监控进程侧 */
@@ -263,9 +263,9 @@ int fd = pidfd_getfd(pf, target_sock_fd, 0);   /* 得到与目标同一 open fil
 
 这个范式的关键性质：**能力以打开的文件描述符为载体传递**——一个绑定了 inode 与打开模式的内核句柄，而不是一个「可被随时改写的路径字符串」或「可被伪造的数字」。第 1 章的能力安全（Capability-Based Security）论述在此落地为具体系统调用：路径是环境权限，fd 是能力句柄；拦截架构从「检查请求」演进为「颁发能力」，TOCTOU 的攻击面随之消失。顺带一提，这也是 4.3 节 Landlock 用目录 fd 而非路径字符串表达规则的同一设计哲学。
 
-## 4.3 Landlock LSM：面向无特权进程的声明式沙箱
+## 4.3 Landlock LSM：无特权声明式沙箱
 
-### 4.3.1 设计哲学：应用自我降权，策略只增不减
+### 4.3.1 设计哲学：自我降权，只增不减
 
 Landlock（Mickaël Salaün 主导，Linux 5.13 进入主线）解决的正是开篇场景的后半段：`ci-runner` 进程**本身**就该没有资格读 `~/.ssh`——哪怕它此刻正以 `ci-runner` 的身份合法运行。它与 seccomp 的分工可以用一句话划界：seccomp 管「允许提出哪些请求」，Landlock 管「允许在哪些资源上做哪些事」。设计上有四条铁律：
 
@@ -304,7 +304,7 @@ int abi = landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION);
 
 注意网络 ABI 的能力边界：v4 管的是**本地端口的 bind/connect**（「这个进程不许在 :25 上监听」「不许连出任何 TCP 端口」），不检查远端地址——按域名/远端 IP 的出站白名单不归它管，那是第 15 章网络层（netns + egress 代理）的主责。执行面也别漏：`LANDLOCK_ACCESS_FS_EXECUTE` 自 ABI v1 就存在，内核在独立的 `bprm_check_security` 钩子上兑现它——把 `EXECUTE` 纳入 `handled_access_fs` 后，未授权路径上的二进制 `execve` 会被直接 `-EACCES` 拒绝。下面演示程序不拦 exec，是因为它的 `handled` 集合**有意未圈定 `EXECUTE`**（聚焦文件读写面），不是内核没有这个能力。
 
-### 4.3.2 完整可用示例：只读 `/usr` 与 `./project`
+### 4.3.2 示例：只读 `/usr` 与 `./project`
 
 下面程序把当前进程锁进「`/usr`、`./project` 只读，其余文件系统读写全无」的笼子，完整演示 ABI 探测、按位降级、`O_PATH` 规则挂载与自我限制（Ubuntu 24.04 / 内核 6.8，非特权）：
 
@@ -403,7 +403,7 @@ int main(void)
 
 读这个程序时抓住三个反直觉的点。第一，**策略里没有任何一条「拒绝」规则**——`handled` 圈定的权限位构成默认拒绝域，白名单只列举被允许的子树与权限组合；家目录读、`/etc` 写、`/tmp` 写统统不需要表达。第二，规则锚定的是**目录 fd 背后的 inode**，不是路径字符串——加规则之后把 `./project` 改名、换目录、甚至把挂载点搬走，规则都跟着那个 inode 走，这堵住了 DAC 时代「改目录名绕过路径规则」的整类把戏。第三，继承方向不可逆：`main` 之后哪怕 `execve("/bin/bash")`，bash 也永远活在 `/usr+project` 的笼子里（本例 exec 不被拦只是演示未圈定 `EXECUTE`，见上文 ABI 边界说明）。
 
-### 4.3.3 组合架构：seccomp 管入口，Landlock 管语义
+### 4.3.3 seccomp 入口，Landlock 语义
 
 两层各守一道门，合起来才完整：
 
@@ -427,7 +427,7 @@ int main(void)
 
 选择心法：**表达得出「路径/端口 × 读写」就交给 Landlock**（策略声明式、免画像、免疫 TOCTOU）；**表达不出的动态行为（某次 `ioctl`、某个编号本身、线程创建）**才动用 seccomp；两者都表达不了的（远端地址、DNS、按进程生命周期的审计）是 netns/代理（第 15 章）与 eBPF 遥测（第 18 章）的活。4.5 节把「Landlock 路径面 + seccomp 入口面」两层各设一处违规，验证互相不可越俎代庖。
 
-## 4.4 传统强制访问控制与 eBPF LSM：主机侧的另外两票
+## 4.4 传统强制访问控制与 eBPF LSM
 
 ### 4.4.1 AppArmor 与 SELinux
 
@@ -444,7 +444,7 @@ AppArmor 与 SELinux 是 Linux 强制访问控制（Mandatory Access Control, MA
 | 对沙箱开发者的定位 | 主机加固层、发行版地板 | 同左，密级/多租户场景更表达得出 |
 | 需要 root | 是 | 是 |
 
-### 4.4.2 KRSI / eBPF LSM：主机侧策略的运行时可编程
+### 4.4.2 KRSI/eBPF LSM：运行时可编程
 
 一句话定位：内核运行时安全插桩（Kernel Runtime Security Instrumentation, KRSI，Linux 5.7 合并，常称 BPF LSM）允许在**不写内核模块、不重启**的前提下，把 eBPF（扩展 BPF）程序挂进 LSM 钩子，对全机系统调用语义做动态策略判断——可以理解为「把 4.3 的语义拦截点做成可编程插座」：钩子在内核里，逻辑在用户态提交、验证器把关、即时热更新。启用条件是 `CONFIG_BPF_LSM=y` 且启动参数 `lsm=...,bpf` 含 `bpf`，程序类型为 `BPF_PROG_TYPE_LSM`。
 
@@ -471,7 +471,7 @@ int BPF_PROG(block_shadow_write, struct file *file)
 
 它与 AppArmor/SELinux 的分工是「静态地板 vs 动态巡警」：系统级 MAC 策略适合长期不变的地基；KRSI 适合按威胁情报即时下发的临时规则、按进程谱系（谁 fork 了谁）的动态上下文判断，以及研究调试——Cilium Tetragon 的阻断能力就建在这组钩子上。代价是把策略 TCB（可信计算基, Trusted Computing Base）换成了 eBPF 验证器 + 你自己的 BPF 代码，生产使用需同样严肃地对待。
 
-## 4.5 动手实验：让一个不可信 Python 进程既读不了 `~/.ssh` 也连不出网
+## 4.5 实验：禁读 `~/.ssh`，禁连外网
 
 目标：封装一个 `sandbox` 包装器，先给自身叠加 Landlock 规则集（`/usr`、`/etc` 只读，当前目录读写），再安装 seccomp 封禁名单（`socket(AF_INET/AF_INET6)`、`ptrace`、`process_vm_readv/writev`、io_uring 三件套），最后 `execvp` 目标命令。让不可信脚本 `victim.py` 同时尝试两条攻击路径——读 SSH 私钥、向外 connect——并各撞一堵墙。
 
@@ -656,7 +656,7 @@ cc -O2 -Wall -o sandbox sandbox.c
 
 三条输出各证一事：`[1]` 的 `Errno 13`（`EACCES`）来自 **Landlock 的 LSM 钩子**——python 能正常发起 `openat`（入口未被拦），死在语义检查；`[2]` 的 `Errno 1`（`EPERM`）来自 **seccomp 的 `ERRNO` 动作**——`socket(2)` 根本没进内核实现，连 `connect` 都无从发起；`[3]` 证明白名单内的业务读写不受影响，两层限制都不是误伤。反向对照：裸跑 `python3 -E -S victim.py` 两条路径都会成功（私钥内容出现在输出里），证明拦阻确实来自沙箱而非环境。`strace -e trace=openat,socket ./sandbox python3 -E -S victim.py 2>&1 | tail` 可从系统调用层复核同一结论。最后做组合实验理解 4.3.3 的分工表：**注释掉 `seccomp_denylist()` 重跑**——`[2]` 不再报 `EPERM`，改为 connect 挂起后超时（策略缺失，网络可达性取决于宿主机）；**注释掉 `landlock_setup()` 重跑**——`[1]` 变为 `LEAKED!! 'PRIV-BAIT-DO-NOT-LEAK\n'`。两层各管一段，谁也替不了谁。
 
-## 4.6 事故复盘：io_uring——被 seccomp「合法放行」的万能后门
+## 4.6 复盘：io_uring 放行成后门
 
 - **2019-05** Linux 5.1 合并 io_uring：一个 `io_uring_setup(2)` + 反复 `io_uring_enter(2)`，即可在内核态代为完成 open/read/write/connect/epoll 等几乎全部 I/O 语义，参数经用户态共享内存环传递。
 - **2019–2020** 沙箱社区发现结构性问题：白名单里「仅允许 read/write/io_uring_enter」的进程，一旦获得建环权利，就能把**任意文件与网络操作**折叠进 `io_uring_enter` 提交——seccomp 的入口决策点看不见 SQE 内容。LWN 2020-07 记录了配套修补的合入（5.10 起 `IORING_SETUP_R_DISABLED` 建环 → `IORING_REGISTER_RESTRICTIONS` 安装不可逆操作码白名单 → 启用）。

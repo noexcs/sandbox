@@ -6,7 +6,7 @@
 > - Be able to design a "snapshot template + sub-second clone" restore path for an Agent sandbox platform, and to recognize the three snapshot-clone traps: entropy duplication, clock jumps, and TCP sequence-number replay.
 > - Complete, hands-on, one microVM cold start, two-sided vsock communication, and full timing of the "pause → create → load → resume" flow.
 
-## 9.0 Opening: The Arithmetic of Cold Start
+## 9.0 Opening: The Cold-Start Math
 
 Around 2018, AWS Lambda faced a textbook scaling dilemma: function invocations were growing on the order of trillions of requests/events per month, and a single customer function had to spin up a large number of execution environments within seconds when burst traffic arrived, only to drop back to zero once the traffic passed. Lambda's original isolation scheme was "Linux containers to isolate functions, EC2 virtual machines to isolate customers" — but containers share the host kernel, so a single kernel bug could let different customers' functions see each other; while traditional virtual machines have boot latencies measured in seconds and memory overhead measured in hundreds of MB, which cannot be amortized at all on a workload where "the average execution may last only a few tens of milliseconds."
 
@@ -18,7 +18,7 @@ This chapter unfolds across four layers: Firecracker's minimalist implementation
 
 ## 9.1 A Deep Dive into Firecracker
 
-### 9.1.1 The Device Inventory: An Inventory of What Is Missing
+### 9.1.1 What Is Missing
 
 Firecracker is written in Rust, about 50,000 lines of code (including tests and auto-generated bindings), against QEMU's 1.4 million-plus lines compared in chapter 8 — the paper claims a 96% reduction in code volume. It was born from Chrome OS's crosvm, and the main line of work was "delete code": USB, GPU, and the 9p file-system protocol were all removed. The process model is simple process-per-VM: one Firecracker process per microVM; killing the process destroys the VM; there is no live migration and no orchestration logic — orchestration lives in the container stack already above.
 
@@ -39,7 +39,7 @@ Just as important is what is **not** there: no BIOS/UEFI, no booting of arbitrar
 
 This has one direct consequence: **Firecracker does not natively support GPU passthrough.** The reason is worth expanding, because it is a textbook case of the "minimalism-for-security" logic. A GPU can only be attached through a PCI topology: the VMM must implement PCI configuration-space reads/writes, BAR-mapped MMIO windows, and MSI/MSI-X interrupt routing, and passthrough further requires exposing the device's DMA to vIOMMU constraints — every piece of this suite (configuration-space parsing, BAR relocation, DMA remapping) has historically been a hot zone for VM escapes, and it clashes with the scale assumption of "thousands of short-lived small VMs" (the paper's own words: the hardware at the time was not yet up to the passthrough needs of thousands of ephemeral VMs). The alternatives when you need a GPU are: switch VMM — use Cloud Hypervisor's VFIO passthrough (9.2); or switch isolation paradigm — in the shared-kernel camp, use gVisor's `nvproxy` device proxy (chapter 7). CVE-2026-5747 in section 9.6 will prove the point: even introducing just the small slice of virtio's PCI transport brings the incident in on schedule.
 
-### 9.1.2 Firmware-Free Direct Boot and the Performance-Critical Path
+### 9.1.2 Firmware-Free Boot
 
 Booting a traditional x86 VM runs the three-stage road of firmware (BIOS/UEFI) → bootloader → kernel. Firecracker skips all of it: the VMM loads an uncompressed vmlinux ELF (or PVH/bzImage) directly into guest memory, lays out the zero page and command line per the Linux boot protocol, and starts execution at the kernel entry point. No firmware means no device enumeration; virtio-mmio devices are "hard-wired" into the device layout at fixed addresses, and the kernel discovers them via the command line and platform description.
 
@@ -49,7 +49,7 @@ In the runtime structure, each Firecracker process has three kinds of threads: t
 
 A word on the other face of performance: minimalism is not free. The paper's own measurements (EC2 m5d.metal, 2020) found that the then-current `virtio-block` processed I/O serially and did not implement flush-to-disk, giving about 13,000 IOPS on 4 kB random reads — an order-of-magnitude gap from a bare disk's 340,000 IOPS; networking was about 15 Gb/s on a single stream. Six years on, throughput has improved substantially, but the "good enough is enough" trade-off has not changed.
 
-### 9.1.3 jailer: Locking the Gatekeeper
+### 9.1.3 jailer: Lockdown
 
 The VMM is still a process on the host — if the guest kernel (treated as the attacker) finds a bug to punch into VMM code, where does defense in depth catch it? The answer is the `jailer` helper process. The NSDI paper gives a quantified promise: **the default seccomp-bpf configuration allows only 24 system calls, each with argument filtering; the ioctl allowlist has 30 entries, 22 of which are needed by the KVM ioctl interface** (data from the v0.20 era, changing slightly across versions but not by magnitude — by contrast, the paper cites QEMU as needing as many as 270 distinct system calls).
 
@@ -92,13 +92,13 @@ fc.VC -> HK: ioctl KVM
 fc.VMMT -> jail: process-level constraints { style.stroke-dash: 3 }
 ```
 
-### 9.1.4 The Snapshot API: Even Restore, Made Minimal
+### 9.1.4 Snapshot API
 
 Firecracker's snapshot feature (taking shape from v0.25 onward) has only four APIs: the Paused/Resumed toggle on `PATCH /vm`, plus `PUT /snapshot/create` and `PUT /snapshot/load`. It is restrained to the point of near-cruelty: a snapshot is just two files (the device-and-vCPU state file + the guest memory image file), and the block-device backend file is managed by the user; the state file embeds a 64-bit CRC for minimal checking against accidental corruption, but the official docs state plainly that **in the threat model the snapshot files are trusted inputs, and their integrity and confidentiality (the snapshot contains all of memory in plaintext — keys and tokens are in there too) must be the integrator's responsibility** — encryption, signing, and access control all happen at the platform layer. The mechanism details and security traps are 9.4's main responsibility.
 
-## 9.2 Cloud Hypervisor and libkrun: The Middle of the Device Spectrum
+## 9.2 Cloud Hypervisor and libkrun
 
-### 9.2.1 Cloud Hypervisor: For the Strong-Isolation Sandbox That Needs More Devices
+### 9.2.1 Cloud Hypervisor
 
 Cloud Hypervisor (CH) shares its rust-vmm-community roots with Firecracker and starts from a similar place — Rust, virtio, minimal emulation — but chose the opposite direction of evolution: **grow toward device richness**. Its official goals list states CPU, memory, and PCI hotplug, plus migration between VMs, outright. The key differences relative to Firecracker:
 
@@ -111,17 +111,17 @@ Cloud Hypervisor (CH) shares its rust-vmm-community roots with Firecracker and s
 
 Position it in one line: the world Firecracker deleted is exactly the world CH sells you. If a sandbox platform needs GPU passthrough, device hotplug, or a "just like a real cloud VM" guest experience, CH is the default choice in the Rust camp — which also makes it the workhorse backend for Kata Containers and confidential-computing containers (chapter 10).
 
-### 9.2.2 libkrun: Making the VMM a Library
+### 9.2.2 libkrun: VMM as Library
 
 libkrun takes another road: **the VMM is not a daemon but an embedded library** — the application declares vCPUs, memory, and devices and starts a VM directly inside its own process via a C/Rust API. Platform backends: Linux uses KVM, macOS uses Apple's Hypervisor.framework (Apple's other higher-level framework, Virtualization.framework, is used by products such as Colima/Tart for the `vz` driver), Windows Hypervisor Platform is in development; there are also variant libraries that boot encrypted VMs directly with AMD SEV and Intel TDX (linking to chapter 10).
 
 Its device model is as restrained as Firecracker's (virtio-block/net/vsock/console/balloon/rng, with optional virtio-gpu); networking can go through `virtio-net` plus a user-space proxy (passt/gvproxy), or use TSI (Transparent Socket Impersonation) to translate the guest's socket calls directly into operations on the host network stack, skipping the virtual NIC entirely. In the ecosystem, `crun` runs OCI containers straight into a microVM via the `krun` runtime; `krunkit` runs GPU-accelerated VMs on macOS; projects such as `virtx` use it to spin up one-off VMs on a laptop for AI Agents. libkrun's README carries a warning every platform team should copy into its design docs: **the VM boundary constrains only CPU and memory, not any host resource exposed through a device — what shared directories are mounted, and with what privileges the TAP/network is used, must be tightened by the embedder itself**. This is yet another appearance of the "device equals permission" principle (POLA) from the local Agent sandbox chapter (chapter 5).
 
-## 9.3 Kata Containers: Stitching the MicroVM Back into Kubernetes
+## 9.3 Kata into Kubernetes
 
 Both Firecracker and CH deliberately omit orchestration and container semantics. Who will pretend to kubelet that "I am an ordinary container runtime"? Kata Containers is that adapter.
 
-### 9.3.1 Architecture and Creation Sequence
+### 9.3.1 Architecture & Sequence
 
 Kata's runtime is a containerd shim v2 ("shimv2")-compatible binary, `containerd-shim-kata-v2`: one shim instance per Pod, over a bidirectional gRPC channel. The shim embeds the virtcontainers library, translating Pod/container semantics into VMM operations; inside the guest runs a Rust-written `kata-agent` daemon (communicating over the ttrpc protocol) that acts as the guest-side "runc".
 
@@ -155,7 +155,7 @@ Three sentences on the key mechanisms. **rootfs**: a Pod-level guest image (cont
 
 "One kernel per Pod" also means the number of containers sharing a VM within a Pod, and the number of cross-Pod containers sharing the host kernel, both drop to zero, shrinking the blast radius of a kernel bug from the whole node to a single Pod. The cost is the fixed per-Pod-VM overhead and the hotplug pressure, which is exactly why K8s integration places on the backend VMM requirements opposite to Lambda's.
 
-### 9.3.2 Multiple Hypervisor Backends
+### 9.3.2 Hypervisor Backends
 
 Kata exposes multiple backends via RuntimeClass (the K8s scheduling entry point, detailed in chapter 16), selected by configuration file (for example `configuration-qemu.toml`, `configuration-fc.toml`):
 
@@ -170,13 +170,13 @@ Kata exposes multiple backends via RuntimeClass (the K8s scheduling entry point,
 
 The most informative cell in the table: Firecracker has neither virtio-fs nor 9p (9.1.1), so on it Kata can carry rootfs only on a block device (the official Firecracker how-to requires a block backend such as devmapper as the backing store), and file-level volume sharing has nowhere to go — the device-inventory trade-off is not waived because "we're just using K8s." From Kata 3.x there is also the Rust runtime `runtime-rs` combined with the embedded VMM library Dragonball, putting "run a VMM library directly inside the shim process" into the official implementation — arriving at the same place as libkrun by a different road.
 
-## 9.4 Snapshots and Near-Instant Restore: The Sub-Second Engine for Agent Sandboxes
+## 9.4 Snapshots & Sub-sec Restore
 
-### 9.4.1 Why Agent Sandboxes Treat Snapshots as First-Class
+### 9.4.1 Why Snapshots Are Key
 
 Against chapter 1's isolation spectrum, the snapshot does something that changes the coordinate system: it deletes "cold-start cost" from the function signature. The standard play for Agent code-interpreter products (platforms in the E2B mold; the anatomy of hosted platforms is in chapter 17) is: boot a golden image to the moment "language runtime and dependencies fully warmed," take a snapshot and store it as a template; after that, each user task no longer goes through cold start but **restores** from the snapshot — restoring needs no kernel load, no dependency decompression, and no warm pool holding memory, and a single template snapshot can hatch tens of thousands of clones. Idle sessions are reverse-snapshotted to disk, achieving scale-to-zero (Scale-to-Zero). In the Firecracker-paper era snapshots were still an experimental feature; today they are already the commercial foundation of the whole category.
 
-### 9.4.2 What a Snapshot Actually Contains
+### 9.4.2 Snapshot Contents
 
 Before `PUT /snapshot/create` you must first `PATCH /vm {"state":"Paused"}`: all vCPU threads stop, device emulation halts, in-flight block I/O is drained, and the block-device backend file is `fsync`ed. The snapshot is then written out along three streams:
 
@@ -184,7 +184,7 @@ Before `PUT /snapshot/create` you must first `PATCH /vm {"state":"Paused"}`: all
 2. **Device state**: the desc/avail/used ring positions of every virtio queue, the feature-negotiation result, and the emulated state of the serial port and timers. On restore, device state and driver state must be self-consistent, which explains vsock's blunt handling: at `SnapshotCreate` a `VIRTIO_VSOCK_EVENT_TRANSPORT_RESET` is sent to the guest driver — **every established vsock connection is torn down, while listening sockets are preserved** (the standard reset event defined by the VirtIO specification).
 3. **Memory pages**: a full snapshot writes out the entire memory image and fsyncs it (optionally skipped with `sync_snapshot_files:false`, trading the host page cache for speed); an incremental (diff) snapshot writes only "the pages dirtied since the last snapshot," producing a sparse file, which is then folded back onto the base layer by layer with `snapshot-editor edit-memory rebase`. Dirty-page sourcing is a choice of two: `track_dirty_pages:true` enables the KVM dirty-page log (precise, but it bookkeeps every page write, and it is mutually exclusive with transparent huge pages); without it, the method degrades to using `mincore(2)` to judge "whether a page is resident in memory" — which can only be coarser than the true dirty set, and requires swap to be off. Incremental snapshots are still in developer-preview state to this day.
 
-### 9.4.3 Restore: MAP_PRIVATE, CoW, and userfaultfd
+### 9.4.3 MAP_PRIVATE, CoW, uffd
 
 The magic on the restore side is that **the memory is not loaded in full at all**. After `PUT /snapshot/load` (which may only be called before the new process boots) obtains the memory file, the File backend's approach is to establish an `mmap(2, MAP_PRIVATE)` mapping of the file: a guest page is faulted in from the file via the page cache only when the guest reads it, and writing any page falls onto an anonymous page via Copy-on-Write (CoW). Restore time is therefore almost independent of "how big the snapshot file is," depending only on the fault-in latency of the first few pages — this is the physical source of the "sub-second boot" in 9.4.1, at the cost that the memory file cannot be touched for the entire lifetime of the clone (it keeps serving as a read-only backing store, and rewriting the file is tampering with the guest's memory).
 
@@ -212,7 +212,7 @@ p2 -> r2: Resumed·page-in on demand
 r -> s: idle reverse snapshot\nScale-to-Zero
 ```
 
-### 9.4.4 One Snapshot, N Clones: Fork Semantics and Three Traps
+### 9.4.4 Snapshot Fork Semantics
 
 Restoring once from a snapshot and restoring ten thousand times from the same snapshot are two operations of entirely different character. The former is like a process exec'ing a child that never touches the origin again; the latter is a **timeline fork**: every clone keeps growing from the same microsecond, and they share the memory plaintext of the snapshot instant, the kernel PRNG state, the sequence numbers of established connections, and the wall-clock reading. The Firecracker official docs are very stern in wording: when it cannot be guaranteed that "what is supposed to be unique stays unique," **restoring and running the same snapshot more than once is considered unsafe** — unique identifiers, random numbers and random-number seeds, the guest OS entropy pool, and one-time tokens are all included. Platform engineering must catch each one:
 
@@ -233,11 +233,11 @@ sudo ip netns exec fc0 ip link set vmtap0 up
 #   "network_overrides": [{ "iface_id": "eth0", "host_dev_name": "vmtap0" }]
 ```
 
-## 9.5 Hands-On Lab: Cold Start, vsock Echo, and Snapshot Timing
+## 9.5 Lab: Start & Snapshot Timing
 
 **Environment requirements**: Ubuntu 24.04 (kernel 6.8+); x86_64 or aarch64; access to `/dev/kvm` — a bare-metal instance (on AWS only `.metal` models have KVM), or a cloud/local machine that supports nested virtualization; root (sudo) required; tools: `curl`, `jq`, `ssh`, `ssh-keygen`, `unsquashfs` (squashfs-tools), `mkfs.ext4`, `python3`. The guest kernel and rootfs are taken directly from Firecracker's official CI artifacts (the method is the official `docs/getting-started.md`).
 
-### Step 1: Fetch the binary, kernel, and rootfs
+### Step 1: Fetch Assets
 
 ```bash
 #!/usr/bin/env bash
@@ -272,7 +272,7 @@ sudo mkfs.ext4 -q -d squashfs-root -F rootfs.ext4
 ls -l ./firecracker ./vmlinux ./rootfs.ext4
 ```
 
-### Step 2: Boot the microVM (cold-start timing) + the vsock device
+### Step 2: Boot microVM + vsock
 
 ```bash
 #!/usr/bin/env bash
@@ -333,7 +333,7 @@ echo "echo server now listening on the guest's vsock port 52"
 
 Kernel-parameter notes: `console=ttyS0` attaches the serial console; `reboot=k panic=1` makes both the guest's `reboot` and a kernel panic terminate the VMM process (Firecracker implements no power management); `pci=off nomodules` skips PCI enumeration and declares no modules available (the current CI kernel needs neither of these two anyway; they are kept for demonstration — older integrations also commonly added `noapic` to skip probing the legacy interrupt controllers that are not emulated). The official minimal set is only the first three items.
 
-### Step 3: Verify the vsock echo from the host over the UDS
+### Step 3: vsock Echo Over the UDS
 
 ```bash
 #!/usr/bin/env python3
@@ -353,7 +353,7 @@ Handshake: b'OK 1073741824\n'
 Echo: b'hello-microvm |guest_time=2026-12-28T02:1x:xx.xxxxxx'
 ```
 
-### Step 4: Snapshot creation and restore timing (with vsock reset and clock-jump observation)
+### Step 4: Snapshot & Restore
 
 ```bash
 #!/usr/bin/env bash
@@ -388,7 +388,7 @@ Expected output and three observations:
 
 For the production-hardened version, start under the jailer (an iron rule for production): `sudo ./jailer --id lab --exec-file $(pwd)/firecracker --uid 400000 --gid 400000 --cgroup-version 2 --parent-cgroup vm-lab --netns /var/run/netns/fc0 -- ...`; note that snapshot load requires relative paths to match, and for cross-jail restore use `drive_overrides`/`vsock_override`/`network_overrides`.
 
-## 9.6 Incident Postmortem: CVE-2026-5747 — "Minimal Attack Surface" Is an Ongoing Tense
+## 9.6 Postmortem: CVE-2026-5747
 
 Firecracker's record of nearly eight years with no public escape CVE since its first release in November 2018 was broken less than a year after the PCI transport landed. This is no coincidence and deserves a full postmortem.
 
@@ -408,7 +408,7 @@ Firecracker's record of nearly eight years with no public escape CVE since its f
 
 **Related case (Kata, for contrast with 9.3)**: KCSA-CVE-2020-28914 (fixed in 1.11.5/1.12.0/2.0, reported by Alex Chapman): when a Kubernetes hostPath volume is mounted into a Kata Pod with `readOnly: true`, it is a read-only bind mount inside the container, but the shared path itself inside the guest VM is still mounted writable (`/run/kata-containers/shared/sandboxes/<pod-id>/...`). Once a container escapes into the guest root environment, the "read-only" volume can be arbitrarily rewritten or even deleted, and other Pods on the same node sharing that volume read straight into a poisoned view — the fix was to carry read-only semantics all the way down to the guest mount layer rather than leaving a fig leaf only at the container-view layer. The lesson is isomorphic to chapter 6: **permission semantics must be re-enforced at every boundary, and any read-only that "holds only at this layer" is not read-only at all.**
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs & Selection
 
 | Dimension | Firecracker | Cloud Hypervisor | Kata Containers (QEMU/CLH backends) | libkrun |
 | --- | --- | --- | --- | --- |

@@ -82,7 +82,7 @@
   - Verify: tampering with one log entry makes chain verification fail.
 - [ ] Clock and ordering are guaranteed by the collector (timestamps inside the sandbox are not trusted); monotonic sequence numbers prevent reordering.
 
-## C.7 Supply Chain / Tool Ecosystem (AI-Specific)
+## C.7 Supply Chain / Tool Ecosystem
 
 - [ ] 🔴 Every third-party **MCP server / tool** is assigned its own least-privilege boundary, validating that its "declared capabilities" match its "actual behavior."
   - Verify: an alert on the diff between the tool's runtime capabilities and its manifest.
@@ -90,7 +90,7 @@
 - [ ] Untrusted documents/README/web content undergo **indirect prompt-injection** sanitization before entering the context ("lethal trifecta" in Chapter 2; mitigations in Chapters 15/20).
 - [ ] High-risk actions (deletion, egress to a new domain, spending quota, sending messages) require human confirmation or stronger authorization.
 
-## C.8 One-Page Red-Team Acceptance (Run Once Before Release)
+## C.8 One-Page Red-Team Acceptance
 
 See the red-team script in Chapter 19 §19.4; cover at least:
 

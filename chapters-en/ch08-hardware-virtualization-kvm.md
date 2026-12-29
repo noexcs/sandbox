@@ -7,7 +7,7 @@
 > - Master the `/dev/kvm` control-plane ioctl sequence and the vCPU run loop, and understand how the VirtIO paravirtualized device model strips "device emulation" out of the VMM or reduces it to a minimum.
 > - Understand the two fatal problems of a traditional full-featured VMM (QEMU) in sandbox scenarios — boot time and attack surface — and the answer given by the rust-vmm ecosystem; write a minimal ~100-line VMM by hand.
 
-## 8.0 Opening: The Engineering Problem and the Core Tension
+## 8.0 Opening: Core Tension
 
 When an AI-agent code-execution platform team runs its first isolation POC, it usually ends up with a set of numbers like these. Boot a standard VM with `qemu-system-x86_64 -m 512`: BIOS self-test, PCI enumeration, GRUB, kernel decompression, systemd lighting up every service in series — the shell is usable only after about 20 seconds; the QEMU process holds more than 200 MiB of resident memory; a single host creates VMs at a rate in the single digits per second. The official Firecracker spec, by contrast, quotes: <125 ms cold start per instance, <5 MiB of extra memory overhead per MicroVM (micro virtual machine), and 150 VMs created per second on one host. Both run on KVM, both use hardware virtualization extensions — a gap of a full two orders of magnitude.
 
@@ -15,9 +15,9 @@ This contrast prompted the whole industry around 2018 to re-examine a question h
 
 This chapter answers what hardware virtualization gives a VMM and what it does not: CPU and memory virtualization are today almost entirely carried by the hardware (Section 8.1); how KVM organizes the remaining mechanical work into a tiny ioctl control plane, and how device interfaces are standardized with VirtIO (Section 8.2); and how QEMU's historical baggage gave rise to the rust-vmm component ecosystem (Section 8.3). Section 8.4 builds a minimal ~100-line VMM by hand, and Section 8.5 dissects a real vulnerability that carries "device emulation is attack surface" to its extreme. This thread leads straight into Chapter 9: the MicroVM big three are the engineered products of this chapter's principles.
 
-## 8.1 Hardware-Assisted CPU and Memory Virtualization
+## 8.1 CPU and Memory Virtualization
 
-### 8.1.1 The End of Ring Compression: VT-x, AMD-V, and ARM EL2
+### 8.1.1 VT-x, AMD-V, and ARM EL2
 
 Popek and Goldberg gave the formal conditions for a virtualizable ISA in 1974: a privileged instruction executed in user mode must produce a perceptible change of behavior (a benign trap). x86 is precisely the most famous counterexample — more than a dozen sensitive instructions (`SGDT`, `SIDT`, `POPF`, and others) fail silently when executed at ring 3 instead of raising an exception, which the guest kernel would notice immediately. Before the hardware extensions landed, industry propped up the VM market with two detours: binary dynamic translation in hosted VMMs (VMware Workstation; Sugerman, Venkitachalam, Lim, USENIX ATC 2001) and ring-compression tricks (early Xen ran the guest kernel at ring 1 using task gates; User-Mode Linux replaced privileged instructions with system calls — see Chapter 3). The common thread: software tutoring on the CPU's behalf, with both performance and correctness taking a discount.
 
@@ -43,7 +43,7 @@ AMD-V's counterparts: the VMCB + two interception bitmaps (MSRPM, IOPM) + ASID (
 
 Under nested virtualization, exit costs carry one more multiplier: an L2 exit must first be seen by L1's VMM and then handled by L0's, and the KVM Forum 2017 dissection of nested KVM found the hot spots almost entirely piled in the emulation work of the exit path — which is also why this chapter does not expand on nesting: it magnifies every concept by one level yet produces almost no new concepts. The practical way to profile exits is the `kvm_stat`/`perf` tracepoint combination from the Lab's fallback plan: measure the exit rate first, attribute causes against the 8.1.1 inventory, then eliminate the categories one by one with the weapons from Section 8.2 (virtio-ization, halt-polling, in-kernel irqchip, ioeventfd).
 
-### 8.1.2 Memory Virtualization: From Shadow Page Tables to EPT/NPT Two-Dimensional Page Tables
+### 8.1.2 EPT/NPT Page Tables
 
 Memory is the hardest piece of virtualization to get for free, because x86 carries the congenital burden of two stacked page-table systems: the segmentation-plus-paging GVA→GPA translation is already managed by the guest kernel independently, and the "physical address" the guest believes in (the GPA) simply does not exist on the host — it is only an offset into some `mmap`ed region of the host process's address space (the memory-slot registration in Section 8.2 registers exactly this mapping table). The complete translation chain is three-stage:
 
@@ -67,11 +67,11 @@ Hardware's answer is **two-stage translation**: Intel EPT (Extended Page Tables,
 
 One-sentence summary of this section: CPU and memory virtualization are already **constants fixed by the hardware**; for any modern VMM the remaining work on both boils down to "configure the tables + handle the exits." What actually determines a VMM's size, speed, and fragility is the one thing the hardware never took charge of — devices.
 
-## 8.2 Linux KVM and the Paravirtualized Device Model
+## 8.2 KVM & Paravirt Devices
 
 KVM is not a complete virtual machine monitor but a set of Linux kernel modules (on x86: the generic `kvm.ko` plus the architecture modules `kvm-intel.ko`/`kvm-amd.ko`; on arm64 the architecture code is merged directly into `kvm.ko`, with no separate architecture module): it wraps the bare-hardware enter/exit primitives into a set of `ioctl(2)` calls, schedules vCPUs on ordinary kernel threads (so cgroups, the scheduler, and CPU pinning are all reused for free — see Chapter 3), but **deliberately does no device emulation** — devices always live in a user-space process (QEMU, crosvm, Firecracker... collectively, the user-space VMM). This "kernel mechanism + user-space policy" split is the fundamental divergence between KVM and monolithic hypervisors (such as Xen and Hyper-V), and it determines the shape of every API later in this chapter.
 
-### 8.2.1 The /dev/kvm Control Plane: ioctl Sequence and the vCPU Run Loop
+### 8.2.1 /dev/kvm vCPU Loop
 
 A user-space VMM's entire dependence on `/dev/kvm` compresses into seven `ioctl(2)` steps (a dozen or so calls when expanded):
 
@@ -108,7 +108,7 @@ loop {
 
 Two fast paths deserve a named shout-out. **ioeventfd**: `KVM_IOEVENTFD` registers a (GPA, value) pair as an eventfd write event, so when the guest writes the virtio doorbell register, KVM calls `eventfd_signal` directly on the exit path to wake the device thread — **producing no user-space exit**; **irqfd** works the same way in reverse: the device thread writes an eventfd and KVM injects the interrupt directly. On the ideal path, a virtio device can carry each packet of data without triggering a single VM-Exit — that is the entire secret of the paravirtualized device model's performance. Additionally, `KVM_X86_SET_MSR_FILTER` lets the VMM declare a whitelist of MSRs the guest may touch — a neat example of user space putting a lock on kernel-mode mechanism.
 
-### 8.2.2 VirtIO: Replacing "Emulated Hardware" with an "Agreed Protocol"
+### 8.2.2 VirtIO: Not Emulation
 
 The predicament of device emulation is this: the guest driver must be presented with an object it **believes** is hardware, and full hardware fidelity means a register-level parser — VENOM (Section 8.5) is exactly such a parser going wrong. The paravirtualization idea concedes that both sides are our own code: let the guest driver know the peer is not real hardware, and agree directly on an interface that is friendly to software. VirtIO is the standardized version of that agreement (drivers built into the Linux kernel, the specification maintained by OASIS), with exactly one core data structure: the **virtqueue**, a shared-memory protocol composed of three parts — a descriptor table, an available ring, and a used ring.
 
@@ -140,17 +140,17 @@ The virtqueue is decoupled from the transport, and two transports are common in 
 
 Beneath the transport sits the question of where the data plane lives. **vhost-net** moves the virtio-net data plane out of the user-space VMM into a kernel thread (`/dev/vhost-net`; the VMM hands over the TAP fd and the memory table via ioctl, after which packet RX/TX never passes through the VMM main loop again); **vhost-user** moves the data plane into a separate daemon (DPDK/OVS/SPDK), passing shared-memory fds over a Unix socket. Note that "moving it out of the VMM" changes performance and VMM code volume but **does not automatically widen or tighten the security boundary**: a vhost data plane either lives in the kernel (enlarging the kernel TCB) or in another process (needing its own sandbox and authentication — see Chapter 15). In multi-tenant untrusted scenarios, the Firecracker-style answer — "everything inside the VMM process, the process itself locked down by seccomp" — is actually the simpler one.
 
-### 8.2.3 The Cost of Full Device Emulation: Two Bills for Compatibility
+### 8.2.3 Full Emulation: Two Bills
 
 Let us spread open the two ledgers of Section 8.2. The first is **boot time**: the traditional x86 boot chain POST → PCI enumeration → SMBIOS/ACPI tables → bootloader → kernel → init — every link depends on hardware behavior emulated by the previous one, and QEMU's full chain takes tens of seconds; but in a sandbox scenario the guest kernel is one we compile ourselves, so it can be loaded straight into memory per the Linux boot protocol, with the VMM constructing the paging and register state to jump into the kernel entry in one move — firmware and the entire legacy stage drop to zero. That is the first piece of the Firecracker 125 ms puzzle. The second is **attack surface**: a device emulator is essentially **a network service whose client is the guest** — guest kernel-mode code feeds it arbitrary byte sequences through MMIO/PIO, and it must parse every one correctly. The legacy devices QEMU maintains for this purpose (floppy drive, IDE, USB host controllers, the VMware backdoor...) are not one of them used in a sandbox, yet every one is on by default. VENOM was merely the earliest visitor found behind that door: see Chapter 20 for the systematic survey; Section 8.5 of this chapter revisits it in full.
 
-## 8.3 From Traditional QEMU to the Rust Minimalist VMM Revolution
+## 8.3 From QEMU to Rust VMM
 
 ### 8.3.1 QEMU's Structural Burden
 
 QEMU is millions of lines of C code developed over more than twenty years since 2003, supporting instruction translation (TCG) for over a dozen CPU architectures and emulation of hundreds of devices — the uncrowned king of desktop and private-cloud virtualization, and the largest holder of the "compatibility bill" this chapter keeps mentioning. For multi-tenant sandboxes its problem is not quality (its community is one of the strictest code-review communities in virtualization anywhere in the world) but the fact that **it was never designed to need only a minimal device set**: the QOM object model, the machine-type matrix (`pc-i440fx-*`/`pc-q35-*`), and the default machine's device inventory are all decided by twenty years of compatibility inertia, not by the scenario at hand. VENOM (CVE-2015-3456) was the bill's early cash-out (one-sentence version: a floppy controller nobody used yet emulated by default let root inside the guest overflow the host's heap — detailed in Section 8.5); afterward, the slirp user-mode-network CVE-2019-14378 (IPv6 fragment heap overflow) and CVE-2020-7211 (TFTP directory traversal, Windows hosts only) proved the same rule: **every guest-reachable parser you keep is another CVE lottery ticket.** Chapter 20 will continue unfolding the full attack-surface landscape of VMMs and container kernels.
 
-### 8.3.2 rust-vmm: Breaking the VMM into Composable Building Blocks
+### 8.3.2 rust-vmm Blocks
 
 Around 2019, Google's crosvm and AWS's Firecracker engineered the consensus of "cut the device list down to the bone" one step further: since what remains of a VMM is ioctl wrappers, page-table configuration, and virtqueue state machines, use Rust to extract these shared parts into independent components on crates.io, leaving each project to write only its differentiated pieces. The rust-vmm project is the collection of those building blocks:
 
@@ -193,7 +193,7 @@ The expectation that needs calibrating: **rust-vmm is not "a Rust version of QEM
 
 The engineering details of the big three plus libkrun (jailer, snapshots, GPU-passthrough boundaries) are all Chapter 9's responsibility and are not expanded here.
 
-## 8.4 Hands-On Lab: A ~100-Line VMM That Runs a Real Virtual Machine
+## 8.4 Hands-On Lab: a ~100-Line VMM
 
 **Goal**: use rust-vmm's `kvm-ioctls` to create a VM, load a 512-byte hand-assembled boot sector into guest memory at `0x7C00`, let the guest write out a greeting byte by byte in 16-bit real mode (through I/O port `0x402`, the long-renowned conventional debug port of the KVM world), and finally exit on `HLT`. No BIOS, no virtio anywhere — you will see that the essence of a "virtual machine" needs no more code than this.
 
@@ -365,7 +365,7 @@ sudo kvm_stat -d 5           # one histogram round every 5 seconds (needs root a
 
 `perf stat -e 'kvm:*' -a sleep 5` yields equivalent counts. Have the guest run `yes > /dev/null`, compile a kernel, or run `stress-ng --switch`, watch how the `kvm_exit`/`kvm_entry` rates change, then guess the dominant cause against the 8.1.1 exit-source inventory — this is the first-hand method for profiling the performance of any virtualized workload.
 
-## 8.5 Incident Retrospective: VENOM — The Floppy Disk Controller Nobody Turned Off
+## 8.5 VENOM Floppy Controller
 
 **CVE-2015-3456 (VENOM): an out-of-bounds write in the QEMU floppy disk controller (FDC) command FIFO — guest→host code execution.**
 
@@ -379,7 +379,7 @@ sudo kvm_stat -d 5           # one histogram round every 5 seconds (needs root a
 
 **Lessons**. First, **a device emulator is a protocol parser whose attacker is the guest**: it runs inside a privileged host process yet lacks the mature isolation and auditing of a network service; treating it with the standard attack-surface modeling playbook (default off, enable on demand, fuzz every parser facing untrusted input) is mandatory. Second, **code never used is code never tested**: a path untriggered for a decade is in nobody's fuzz coverage, and "shipped by default, explicitly used by no one" configurations are vulnerability breeding grounds (in Chapter 2's four-quadrant attack-surface taxonomy this is exactly the "unused yet exposed" quadrant). Third, deletion beats patching: every deletion from the device list simultaneously shrinks the TCB, shortens the boot chain, and eliminates a CVE class — the footnote to every argument in Section 8.3. Chapter 20 will put VENOM back into the full attack-chain context of VMM/gVisor/container-kernel vulnerabilities and revisit its follow-on exploitation techniques.
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs & Selection
 
 The three ledgers of this chapter (exit overhead, boot chain, attack surface) all cash out into the same selection question: **what code are you willing to let exist in your VMM?**
 

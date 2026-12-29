@@ -6,7 +6,7 @@
 > - Be able to assemble a "default deny + domain allowlist + egress proxy" governance stack for sandbox egress, and see through bypass tricks such as direct-IP connections and DNS tunneling;
 > - Know how to use the Placeholder Token architecture to remove real secrets entirely from the sandbox's reachable range.
 
-## 15.0 Opening: One Egress Connection, One Full-Scale Leak
+## 15.0 One Connection, One Leak
 
 In April 2021, the code-coverage vendor Codecov discovered that its Bash Uploader script had been tampered with (the incident is dissected in section 15.6). The payload the attacker inserted was a single line:
 
@@ -20,7 +20,7 @@ This incident is an exception neither to anything nor to the era: it is the norm
 
 The chapter's fundamental conflict unfolds from here: **isolation mechanisms constrain "which resources the sandbox can reach," while the egress network is a global resource exit that authenticates nothing, audits nothing, and has plenty of bandwidth**. While that hole stays open, everything the carefully narrowed attack surfaces of the previous chapters managed to read — source code, keys, private data — flies out within minutes. We will do three things: consolidate the data plane (15.2), stand up the policy plane (15.3), and physically remove credentials from the sandbox's reachable range (15.4).
 
-## 15.1 Egress Is the Perimeter: Three Channels of Data Exfiltration
+## 15.1 Egress Perimeter: 3 Channels
 
 First, nail down the threat model. The attacker inside the sandbox (exploited code, or an Agent tool call hijacked by indirect prompt injection — see Chapter 2) holds a **combination** of two capabilities: arbitrary file/memory read + arbitrary egress network. Either one alone is not fatal; together they form a complete Data Exfiltration primitive. And exfiltration is not limited to HTTP:
 
@@ -40,9 +40,9 @@ Another mental bias that must be corrected: egress is not the same as "accessing
 
 Summing the section up in one sentence: **default deny is the precondition, the allowlist is the capability, and never letting credentials land is the backstop**. What follows unfolds layer by layer: data plane, policy plane, credential plane.
 
-## 15.2 The Sandbox Network Data Plane: From veth to eBPF
+## 15.2 Data Plane: veth to eBPF
 
-### 15.2.1 Kernel Virtual Device Foundations
+### 15.2.1 Virtual Device Basics
 
 The **veth pair (virtual ethernet pair)** is the minimal primitive of container networking. `ip link add veth0 type veth peer name veth1` creates two virtual NICs directly wired to each other; push `veth1` into the sandbox with `ip link set veth1 netns $PID`, rename it `eth0`, and leave `veth0` on the host side hooked into a bridge — that is the whole truth of Docker/runc's default network (the container-side assembly is in Chapter 6; only the device itself is discussed here). Three mechanistic details worth remembering:
 
@@ -91,7 +91,7 @@ The **Linux Bridge vs OVS** trade-off is "simplicity vs expressiveness." A bridg
 
 **CNI (Container Network Interface) is a specification, not an implementation**: the runtime hands environment variables such as `CNI_COMMAND=ADD`, `CNI_CONTAINERID`, and `CNI_NETNS=/proc/<pid>/ns/net` to a plugin binary, which is responsible for creating the veth and configuring the IP (IPAM can be built-in, host-local, or DHCP) and returns a result JSON. A Kubernetes NetworkPolicy declaration by itself produces no data plane; what actually lands is the policy engine of the chosen CNI plugin (Cilium/Calico...). This "declaration separated from execution" model is precisely the deployment shape of section 15.3's policy plane.
 
-### 15.2.2 Unprivileged Networking: slirp4netns, pasta, gvproxy
+### 15.2.2 slirp4netns/pasta/gvproxy
 
 veth, bridge, and TAP all require `CAP_NET_ADMIN`. Rootless containers can in principle obtain this capability **within a User Namespace + network namespace they own** (see Chapter 3), but many distributions restrict unprivileged user namespaces by default, and bridge neighbor discovery plus port forwarding inside a userns all have to be redone. Hence the three generations of "move the entire stack to user space":
 
@@ -106,7 +106,7 @@ veth, bridge, and TAP all require `CAP_NET_ADMIN`. Rootless containers can in pr
 | pasta | None (pure user space) | Header translation → host socket | Near kernel | Rootless Podman 5.0+ default |
 | gvproxy | Host-process level | gVisor netstack virtual routing | Medium | Podman Machine |
 
-### 15.2.3 eBPF/XDP Interception: Where the Policy Enforcement Point Belongs
+### 15.2.3 eBPF/XDP: Enforcement
 
 First the iron rule: **the policy enforcement point must live outside the sandbox's network namespace**. iptables/nftables inside the sandbox take `NET_ADMIN` to modify, and once code escapes or obtains that capability, a wall inside a wall is as good as nothing — the same argument as Chapter 18's "monitoring probes must not sit inside the sandbox." The usable hook points line up from earliest to latest:
 
@@ -165,7 +165,7 @@ host.dns -> host.wan
 - **TC eBPF**: attach a `clsact` qdisc on both ends of the veth and BPF programs execute on ingress and egress alike (`tc filter add dev veth0 egress bpf da obj policy.o sec to_network`); they can read connection tracking, rewrite packet headers, and `bpf_redirect` straight to forwarding. Cilium's data plane is exactly tc: `bpf_lxc.o` attaches to every Pod's veth, compiles labels into numeric identities, and uses BPF maps for O(1) policy lookup and stateful passthrough — whereas iptables scans linearly with rule count, this does not degrade even at tens of thousands of rules. This is the orthodox Kubernetes form of a "sandbox egress allowlist" (the L3/L4 part of NetworkPolicy, executed by tc eBPF).
 - **L7**: eBPF does not parse HTTP; Cilium's approach is to use sockmap/sk_msg to redirect sockets matching L7 policy to a per-node Envoy, which performs the HTTP/gRPC/Kafka-level allow/deny/replace. **This layer and the egress proxy of sections 15.3/15.4 are the same thing in two deployment shapes**: Cilium's Envoy and this chapter's Lab mitmproxy play the same role of "Confused Deputy defense line" — it knows the real keys; the sandbox does not.
 
-## 15.3 Egress Governance: Default Deny, Domain Allowlist, and TLS MITM
+## 15.3 Egress: Allowlist & MITM
 
 ### 15.3.1 Default-Deny Egress
 
@@ -224,7 +224,7 @@ table inet sbx_egress {
 
 Note that the difference between `REJECT` and `DROP` is deliberate: return an explicit refusal for IMDS (so benign probes fail fast) and silently discard the private ranges (no echo for a scanner).
 
-### 15.3.2 Domain Allowlist: DNS Synthetic IPs + Proxy SNI Validation
+### 15.3.2 Synthetic IP + SNI
 
 Enterprise allowlists must be expressed by **domain**, but the kernel only filters by IP, and the IPs behind CDN domains change daily. The industrial-standard architecture has DNS and the proxy cooperate — neither alone suffices:
 
@@ -233,7 +233,7 @@ Enterprise allowlists must be expressed by **domain**, but the kernel only filte
 
 Transparent hijacking (the REDIRECT in this section's first code block) becomes indispensable here: **an explicit proxy (`HTTPS_PROXY` environment variable) is simply deleted by attack code**; only network-layer hijacking makes "ignoring the proxy" equivalent to "losing the network."
 
-### 15.3.3 TLS MITM: It Sees, It Modifies — and It Can Be Seen Through
+### 15.3.3 TLS MITM Detection
 
 A Man-in-the-Middle (MITM) proxy has the sandbox trust an enterprise/platform self-signed root CA, letting it inspect HTTPS in cleartext — the enforcement basis for section 15.4's credential substitution, and the source of content auditing. Two boundaries must be stated honestly:
 
@@ -242,7 +242,7 @@ A Man-in-the-Middle (MITM) proxy has the sandbox trust an enterprise/platform se
 
 A forward-looking note in passing: ECH (Encrypted Client Hello) will encrypt the SNI as well; at that point "the proxy reads the SNI" degrades, and the authority for name-level HTTPS filtering must move back to the DNS side (combined with disabling DoH escapes) or to end-to-end capability grants. Today's mainstream deployments still rest on cleartext SNI.
 
-### 15.3.4 Direct IPs and DNS Tunnels: Two Tunnels Under the Allowlist, Two Walls Against Them
+### 15.3.4 IP & DNS Tunnel Bypass
 
 What if the attacker skips name resolution entirely and just runs `curl https://203.0.113.9`? DNS rewriting fails completely. The counter is a combination of "range blocking + name policy": the chains from 15.3.1 already physically cut private and link-local space; for public IP space, transparent hijacking drags **all** 80/443 into the proxy, where the proxy finds the `Host`/SNI is an IP address — not in the domain list — and refuses outright. In other words: **the DNS allowlist is in charge of "conveniently letting the good through"; IP-range blocking and proxy name validation are in charge of "deterministically stopping the bad"** — mutually redundant.
 
@@ -266,7 +266,7 @@ def suspect(qname: str) -> bool:
 
 Detection can only slow tunnels down and raise alarms — **only the allowlist resolver eliminates them** — the single conclusion worth memorizing from this section.
 
-## 15.4 Zero Credential Exposure: The Placeholder Token Architecture
+## 15.4 Zero Credential Exposure
 
 First, the anti-pattern that happens every day:
 
@@ -332,7 +332,7 @@ The key points, one by one:
 
 The same philosophy has long existed in other isolation stacks: WASI socket capabilities must be explicitly imported into the sandbox instance by the host (see Chapter 13), and Firecracker assigns the control plane to vsock so the data plane can refuse everything (see Chapter 9). Egress governance is not a new special case; it is the last piece of the "ambient authority → capability" paradigm shift.
 
-## 15.5 Lab: A Keyless Sandbox + Trusted Egress Proxy Prototype
+## 15.5 Lab: Keyless Egress Proxy
 
 **Environment requirements**: a Linux host (Ubuntu 24.04, kernel with `nf_tables`; Docker Engine 24+ and Compose v2). No host network surgery beyond the host's own root. The two gates are installed in two separate containers: **default deny** in the sandbox's own network namespace (`NET_ADMIN` is given only to the entry script; if the sandbox's rules are exposed to untrusted code along with that capability, they cannot be relied upon — a production deployment should move the same chain to the host bridge and let the `DOCKER-USER` version take over, see 15.3.1), and **transparent hijacking** in the proxy container's namespace — the reason is in the `proxy/gw.nft` section below; in one line: the policy enforcement point must be outside the sandbox.
 
@@ -608,21 +608,21 @@ denied: host not in allowlist [403]
 
 Mapping each line to the chapter's arguments: steps 1–2 prove that **even if the malicious script succeeds in POSTing its entire `env`, it only gets placeholders**, while legitimate jobs work as usual; step 3 shows token scoping; step 4 shows direct IPs and "reachable but refused by policy"; step 5 shows the DNS tunnel eliminated by the allowlist resolver; in step 7 the proxy log is simultaneously the policy enforcement point and the credential-usage audit — the concrete form of 15.4's promise that "auditing comes for free."
 
-## 15.6 Incident Postmortems: How Credentials Flew Out of "Well-Isolated" Environments
+## 15.6 Postmortem: Credential Leak
 
-### The Codecov Bash Uploader Supply-Chain Incident (2021-04)
+### Codecov Bash Uploader Incident
 
 **Timeline**: the attacker first extracted cloud-storage credentials from Codecov's publicly published Docker images — the official post-incident report confirmed the intrusion began with a mistake in the image build process that baked the credentials into the image; the unauthorized tampering persisted from 2021-01-31 to 04-01, and what was replaced with malicious-payload versions was the whole set of uploaders Codecov collectively calls the "Bash Uploaders" — the Bash Uploader script on Linux, plus the Codecov GitHub Action, the CircleCI Orb, and the Bitrise Step — not limited to one class of runtime; the payload was exactly the line from 15.0 POSTing `$(env)` to a hardcoded attacker IP; Codecov detected it on 04-01 and disclosed publicly on 04-14 — Codecov itself had over 29,000 enterprise customers, the initial notice scoped the impact by the then-share of customers using the Bash Uploader (about 4%), and later corrections narrowed it further; the customer-side aftermath ended with rotating every cloud credential exposed to CI.
 
 **The root cause is a conjunction of three things**: upstream script integrity defeated (supply chain), CI environments stuffed with long-lived cloud credentials (ambient authority), and container egress networks wide open (this chapter's theme). No single factor makes a complete leak chain — tamper with the script alone but deny all egress, and the data can't leave; open egress alone but keep credentials out of the environment, and there is nothing to steal; long-lived credentials but an uncompromised upstream, and nobody comes to steal. **Lessons**: ① while egress is unsealed, every environment variable inside a sandbox/CI environment should be treated as public; ② "this line came from an internal trusted script" is not an input to network policy — code provenance is itself an attack surface (supply chain), and egress policy must hold independently of provenance, which is exactly where the name Zero Trust comes from; ③ note the ordering of the remediation: Codecov's and its customers' first move was rotating credentials, not hardening sandboxes — because everyone knew process isolation was never designed to protect `env`, and credentials should not have been there in the first place.
 
-### The Travis CI Build-Log Leak (2022)
+### Travis CI Build-Log Leak (2022)
 
 In June 2022 Travis CI reported a misconfiguration in the access control of its build logs: third parties were able to read build logs of private repositories. Build logs are precisely where secrets most easily slip into CI — countless scripts `echo` GitHub, AWS, and Docker tokens or print them verbatim in output, and the logs get aggregated by the platform and read by people outside it. GitHub's secret scanning subsequently bulk-revoked credentials that appeared in the leaked logs; Travis fixed the access control and required that every token which might have appeared in logs be rotated. This case differs from Codecov exactly in the leak path: **no attacker actively stole the env — the credentials walked out on their own through the log-aggregation system, a "second egress channel."** The countermeasure therefore does not sit in the network layer: make credentials short-lived (minute-scale TTL, revoke on leak, automatic rotation), so that even when a leak path succeeds, the Blast Radius is locked by the time window. Section 15.4's "proxy fetches short-lived STS tokens on demand + per-task caps" is this idea put into practice.
 
 Merging the two cases yields the chapter's final verdict: **egress is the perimeter; zero credential exposure is the backstop; the end state of governance is not "hide it better" but "leaking it is worthless."**
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs & Selection
 
 Egress governance comes in strength tiers, each building on the last:
 

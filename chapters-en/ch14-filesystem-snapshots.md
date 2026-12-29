@@ -6,7 +6,7 @@
 > 3. Use eStargz/Nydus to take "full image extraction" off the critical path of a cold start, and explain the mounting point of the OCI Snapshotter plugin.
 > 4. Build a "time-travel" checkpoint tree for agentic exploratory execution, and block disk and I/O noisy neighbors with Project Quota and `io.max`.
 
-## 14.0 Opening: One "Roll Back to Three Minutes Ago" and a Real 2GB Problem
+## 14.0 Rolling Back to 3 Minutes
 
 At two in the morning, an Agent tasked with "getting this Python data-processing script to run" made more than forty tool calls in a row inside its sandbox. It `pip install`ed three packages, rewrote two files in the repository, accidentally `rm -rf`ed the cache directory, and finally got stuck on an `ImportError`. A human reviewer looked at the trace and said a single sentence: "Go back to before it first edited `parser.py`."
 
@@ -16,9 +16,9 @@ The second tension is subtler but more often crushes production. Many people thi
 
 So this chapter answers two questions at once: **how the storage layer supports "time travel" without blowing up, and how to make an image "already ready" before a single byte of it has been downloaded**. Behind both lies the same thing — dismantling the assumption that "data must be fully physically present to be accessed." The former uses CoW to dismantle "every snapshot needs a full copy"; the latter uses on-demand loading to dismantle "everything must be fully written to disk before access."
 
-## 14.1 Copy-on-Write and Virtual Filesystem Selection
+## 14.1 CoW & FS Selection
 
-### 14.1.1 Three Granularities of CoW
+### 14.1.1 Three CoW Granularities
 
 "Copy-on-write" describes one and the same thing: don't copy data when creating a copy; instead, copy it only when shared data is written for the first time, pointing the writer to the new copy. The only difference lies in **the smallest unit that is shared and copied**, which determines snapshot cost, fragmentation behavior, and operational cost.
 
@@ -45,7 +45,7 @@ Comparison of the three:
 
 Conclusion: use OverlayFS for the container rootfs (fast, isomorphic to the image-layer model); use dm-thin or a qcow2 backing chain for MicroVM disk snapshots and forks (granularity independent of fs); when retaining history long-term as a "checkpoint archive pool," ZFS/Btrfs's low snapshot cost is the most comfortable. The three are often combined — OverlayFS handles image layering, dm-thin handles time travel for VM disks.
 
-### 14.1.2 Sharing Across the VM Boundary: virtio-fs, 9P, and FUSE
+### 14.1.2 virtio-fs, 9P, FUSE
 
 A MicroVM sandbox must read and write, inside the Guest, directories prepared on the Host (code repositories, uploaded files, Agent output). There are three main shared-filesystem approaches:
 
@@ -132,15 +132,15 @@ Reproduction essentials: the `cat` line **does** print the contents of `/etc/sha
 
 **FUSE `allow_other` and UID mapping**. By default, only the user who mounted FUSE can access the mount point. For a sandbox to expose files across users, you must add `-o allow_other`, whereupon other UIDs on the host can also access it. First get the real semantics of each option straight: `allow_other` only **widens the set of subjects that may access** (allowing non-mounters to access); it does not rewrite a file's owner; `user_id`/`group_id` are the numeric UID/GID of the **mount owner** in FUSE mount options, used by the kernel for permission decisions — **not** a switch that translates a uid/gid sent by the Guest into some host identity. What host identity a Guest uid/gid actually shows up as depends on **user namespaces / idmapped mounts**, or on the mapping configuration of the specific FUSE daemon itself (for example virtiofsd's uid/map parameters); general FUSE has no `-o uid=1000` mount option at all — that is a private option each specific filesystem such as sshfs defines for itself, and cannot be copied verbatim to virtiofsd and the like. To control owner mapping, the correct means are idmapped mounts or namespace mapping, combined with `default_permissions` to let the kernel check permissions by owner; expecting `allow_other` to also solve mapping only collapses "per-user isolation" into "sharing one identity." Rootless Podman does not add `allow_other` by default precisely because this shortcut is unsafe on a multi-user host. The secure default for a shared directory should be: `allow_other` off, or combined with a separate user namespace that confines the mapping to the sandbox's own UID range.
 
-## 14.2 Extremely Fast Image Distribution and On-Demand Loading
+## 14.2 Lazy Pull & Distribution
 
-### 14.2.1 Why Full Extraction Is the Real Cold-Start Bottleneck
+### 14.2.1 Extraction Bottleneck
 
 The timeline of `docker pull`-ing an image is roughly: **fetch (download each layer blob over the network) → unpack layers (each layer is a `tar` or `tar.gz`, unpacked into a directory tree) → merge (mounted as a lower layer of OverlayFS)**. The traditional flow forces "all three stages complete" before making the container usable. For a 2GB ML image compressed to 800MB, network fetch takes seconds to tens of seconds, and unpacking layers additionally uses a single CPU thread to spit every file out of the gzip stream and `write` them to disk one by one, often slower than the fetch. Yet the container may really need only `/usr/bin/python` and a few `.so` files — we downloaded and extracted 100% of the data for 5% of the files.
 
 This is the motivation for **Lazy Pulling**: make an image "in the registry" yet "already ready locally," so the container can `exec` immediately, and only the bytes actually `read()` are pulled on demand. There is a counterintuitive metric for measuring it: what is truly fatal in a cold start is often not the total byte count, but **the read latency of the few files synchronously blocking the path between `exec` and the first meaningful output** — a Python image only needs `/usr/bin/python`, `ld.so.cache`, and a few `.so` files in place to start running; the remaining tens of thousands of site-packages files can wait until they are actually `import`ed. So the benefit of lazy pulling correlates strongly with the ratio of the "working set" to the "full image": interpreter/compiler images have a small working set and benefit greatly; an image that `import torch` right away, loading several GB of weights, has a working set near the full amount, and lazy pulling is actually worse than sequential prefetching.
 
-### 14.2.2 The OCI Snapshotter Plugin Model: Where the Mount Point Is
+### 14.2.2 OCI Snapshotter Model
 
 containerd abstracts "how to prepare a container's root filesystem" into an interface called snapshotter; implementers provide methods such as `Prepare`/`View`/`Mounts` that return a set of mounts to attach to the container's rootfs. **This abstraction is exactly the seam lazy pulling plugs into**: a lazy snapshotter's `Mounts` does not return OverlayFS but a FUSE mount point or a virtio-fs/EROFS backend, pointing at a view where "the data is still remote, pulled on demand." You do not change a single line of containerd; you only register a proxy plugin in `config.toml`.
 
@@ -165,7 +165,7 @@ ss -> k: "⑥ Return content (first-byte latency)" { style.stroke-dash: 3 }
 
 **Nydus** goes further: it does not keep the tar structure but cuts files into content-addressed chunks, organizing them into a read-only custom format (RAFS) optimized for sequential reads. The benefits are cross-image deduplication of identical chunks and precise per-chunk pulling. Nydus's data plane has two backends: one is FUSE (`nydusd` acting directly as the FUSE server), and the other makes the image an **EROFS (Enhanced Read-Only File System) on-demand read via fscache** — presenting a Nydus blob as a read-only block device, with missing blocks filled on demand by a daemon, closing the loop entirely inside kernel EROFS + cachefiles, saving the FUSE context switch. EROFS's fscache on-demand-read mode entered mainline as of Linux 5.19. For a MicroVM pursuing extreme cold start and security boundaries, EROFS-over-virtio-fs is currently the most radical path: the Guest mounts a virtio-fs backend, and a page fault triggers the host-side Nydus to pull a chunk.
 
-### 14.2.3 Switching to stargz-snapshotter: Configuration Snippets
+### 14.2.3 stargz Config
 
 ```toml
 # /etc/containerd/config.toml —— register the stargz proxy plugin while keeping the default overlay snapshotter
@@ -193,9 +193,9 @@ ctr run --snapshotter stargz --rm \
 
 The real operational trade-off: lazy pulling turns "download latency" into "first-access latency + a hard dependency on the registry." When the registry is flaky, running containers stall on reads, so production must either configure `prefetch` + a local cache (Nydus's cache directory / stargz's local mode) or still warm up high-priority images in the background. It optimizes the first-byte time of cold-start P50/P99, not steady-state throughput.
 
-## 14.3 Sandbox State Branching, Rollback, and Disk Quotas
+## 14.3 Branching, Rollback, Quotas
 
-### 14.3.1 A "Checkpoint Tree" for Exploratory Execution
+### 14.3.1 Checkpoint Tree
 
 Think of an Agent session's sandbox filesystem as a git commit tree: each checkpoint is an immutable node, continuing execution from any node grows a child node, `roll back to three minutes ago` = return to some ancestor node, `I want to try two approaches at once` = fork from the same node. Three implementations correspond to three kinds of CoW:
 
@@ -228,7 +228,7 @@ cp1 -> alt: fork
 alt -> cp2b: Another edit
 ```
 
-### 14.3.2 Quotas and I/O Interference: Letting Neighbors Stay Out of Each Other's Way
+### 14.3.2 Quotas & I/O Noise
 
 In a high-density sandbox, a single runaway Agent `while true; do dd ...; done` can simultaneously **fill the disk** and **eat all the I/O bandwidth**. The two resource types must be governed separately.
 
@@ -275,9 +275,9 @@ sudo cat "$CG/io.stat"
 
 This way no single sandbox can slow others on the same host with an I/O flood — pairing with the high-density scheduling of Chapter 16: the scheduler decides who runs where, and the quota plus `io.max` decide whether they can truly stay out of each other's way.
 
-## 14.4 Hands-On Labs: dm-thin Time Travel and OverlayFS Rollback
+## 14.4 dm-thin + OverlayFS
 
-### Lab A: dm-thin Snapshot + Clone, Verifying Two Snapshots Are Independent of Each Other
+### Lab A: dm-thin Snapshot + Clone
 
 Environment: Ubuntu 24.04 / Linux 6.8+, requires root plus `device-mapper` and `e2fsprogs`.
 
@@ -334,7 +334,7 @@ echo "snap1 sees: $(cat /mnt/v2/marker.txt)"
 
 The key to the expected output is that the last two lines differ, proving the pre-write copy split the two volumes' data blocks apart; and that the `create_snap` step took almost zero time, proving the fork is O(metadata).
 
-### Lab B: A Minimal OverlayFS "Time Travel" Implementation
+### Lab B: OverlayFS Time Travel
 
 Environment: Ubuntu 24.04, requires root or a working `user.map` (root is more intuitive for a demo).
 
@@ -368,7 +368,7 @@ echo "Fast-forward to CP1: $(cat "$B/mnt/hello.txt")"        # Expected: v2 edit
 
 The two Labs demonstrate **block-level** and **file-level** time travel respectively — the former forks in seconds, the latter has portable, hashable checkpoints — exactly the trade-offs described in 14.3.1.
 
-## 14.5 Incident Postmortem: `/proc` Is a Filesystem Too — The runc CVE-2019-5736 Permission Confusion
+## 14.5 runc CVE-2019-5736
 
 Chapter 6 dissected CVE-2024-21626 from the "file-descriptor leak" angle; this section takes a classic case from a purely **filesystem perspective**, to see how procfs turns a "path" into an attack surface.
 
@@ -386,7 +386,7 @@ The crux: `/proc/self/exe` looks like just a file, but it crosses the namespace 
 
 **Lessons.** Pseudo-filesystems such as procfs and sysfs likewise have "permissions" and "cross-boundary references," and must not be exempted from threat modeling just because they are "metadata the kernel provides." Any privileged process touching symlinks near container context, or referencing host objects indirectly via `/proc/<pid>/`, must be audited as a symlink escape.
 
-## Architecture Trade-offs and Selection Recommendations
+## Trade-offs & Selection
 
 | Scenario | Recommended combination | Do not use / beware |
 | --- | --- | --- |

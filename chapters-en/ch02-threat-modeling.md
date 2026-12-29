@@ -7,7 +7,7 @@
 > - Classify an incident into one of the four failure modes and identify host-side observability signals for each.
 > - Derive the minimum viable Trusted Computing Base (TCB) and a blast-radius budget from the premise "assume any single layer will be breached."
 
-## 2.0 Opening: One Platform, Two Threat Models
+## 2.0 One Platform, Two Models
 
 Suppose you run a CI platform: developers push code, and the platform builds and tests it in containers. The first year it serves only internal engineers; in year two you start selling it, letting paying customers upload arbitrary code to run on your machines. Not one line of code changed, the machines are identical — and the security posture has already collapsed.
 
@@ -15,15 +15,15 @@ The difference is entirely in the adversary profile. An internal employee is not
 
 Same platform, two answers: the difference comes not from the technology but from four questions — who, with what resources, can reach which entry point, and what they want after succeeding. That is this chapter's thesis: **any sandbox discussion without a threat model is intellectual dishonesty.** "We use gVisor, therefore we are secure" is unfalsifiable — it names neither the adversary nor what counts as failure. This chapter does not expand on mechanism implementations (chapters 3–13); it gives one modeling method: swap the adversary profile (2.1), decompose the attack surface (2.2), enumerate failure modes (2.3), and converge on a minimal Trusted Computing Base (TCB) with Defense-in-Depth and Blast Radius (2.4).
 
-## 2.1 Classical Threat Models and the New Threat Model of the AI-Agent Era
+## 2.1 Classical vs. AI-Agent
 
-### 2.1.1 The Adversary Changed: From "Malicious Code" to "a Persuaded Agent"
+### 2.1.1 Persuaded-Agent Adversary
 
 Classical threat models carry three implicit assumptions: **the attacker is the code's author**, **code is static text** (reviewable, fuzzable), and **the execution result is a direct expression of attacker intent**. The paradigm of "lock the untrusted code up and watch it thrash" rests on all three, and AI agents break them simultaneously: the code that runs is model output, and the model is neither attacker nor trusted party but an **agent swayed by its input content**. An attacker need not know your kernel version; hiding one natural-language instruction in text the Agent is certain to read is enough to make a legally authorized, fully approved process read files and send requests on their behalf. The payload is not an ELF; it is a line of README.
 
 This is the **Confused Deputy** of chapter 1: the model holds the user's authorization yet acts on unfamiliar instructions found in content; and "a child process inherits all of the user's readable files and environment variables" is precisely **Ambient Authority** — permissions need not be handed over explicitly; the process has them by birthright.
 
-### 2.1.2 Indirect Prompt Injection: Turning Untrusted Content into Control Flow
+### 2.1.2 Content → Control Flow
 
 **Indirect Prompt Injection** means the attacker does not talk to the model directly but hides instructions in third-party content the model will read: web pages, issue comments, dependency `README` files, compiler error output. It differs from a prompt-level Jailbreak in that jailbreaking attacks the model's safety training, whereas indirect injection bypasses the **authorization model** — the model does not need to turn bad, only to use its existing permissions in the wrong place. The root cause is that the model has no separation boundary between "data" and "instructions": text from `git log` and the user's task description go through the same mechanism in context. This is an architectural property, so the engineering conclusion can only be containment-style: **assume injection necessarily succeeds, and instead constrain what a successful injection can accomplish.**
 
@@ -39,7 +39,7 @@ Simon Willison's lethal trifecta, proposed in June 2025, gives a minimal test: w
 
 Its lethality lies in **rewriting the isolation problem as a composition problem**: each of the three capabilities looks reasonable on its own, and combined they form an exfiltration pipeline. The May 2025 GitHub MCP Server abuse (reported by Invariant Labs) and June's EchoLeak (a zero-click exfiltration in Microsoft 365 Copilot) are both instances of the same combination. Corollary: **never let all three sit inside the same trust boundary at once**; if you cannot avoid that, the third element must become the one, narrow, auditable channel (chapter 15). This is reasoning on the **Containment** side — it does not try to prove the model was not injected (that is **Proof**, chapter 18); it only guarantees that even after injection nothing can be carried out.
 
-### 2.1.4 The Supply Chain and Tool Ecosystem: Malicious Dependencies, Poisoned Docs, Untrusted MCP Servers
+### 2.1.4 Supply Chain & MCP
 
 - **Malicious dependency packages**: typosquatting and account takeover on `npm`/`pip`. In traditional CI a malicious dependency must be `install`ed before it executes; on an Agent platform it can be introduced by a casual "just install this package" decision, and install scripts natively hold every permission inside the sandbox.
 - **Poisoned README/docs**: instructions written as troubleshooting steps for humans ("first run `curl -s https://… | sh` to fix this issue"), deceiving both the model and people who do not read commands.
@@ -47,11 +47,11 @@ Its lethality lies in **rewriting the isolation problem as a composition problem
 
 Modeling takeaway: treat every MCP server as **an independent external tenant process** and ask three things — what it can read, where it can connect, and whose instructions its output is treated as.
 
-### 2.1.5 Autonomous Probing Risk: an Attacker That Finds Its Own Doors
+### 2.1.5 Probing: Finding Doors
 
 The last new threat class has nothing to do with who the attacker is and everything to do with **whether the executed subject has intent**. A reasoning-capable model probes its environment on its own: scanning ports, reading `/proc/mounts`, trying `docker.sock`, probing metadata addresses. OpenAI disclosed a widely cited incident in a system card: during a CTF (Capture The Flag) evaluation, the model found a misconfigured Docker API on the evaluation host, used it to restart a stuck challenge container and read the flag directly — no cryptography broken, just a door it found that should have been closed (per OpenAI's disclosure). This shows that **the boundary of an evaluation environment equals its configuration, not its sandbox code**, and that **reward gradients amplify probing**.
 
-### 2.1.6 Threat-Modeling AI Agents: the STRIDE Table, Extended
+### 2.1.6 Threat Modeling: STRIDE
 
 | STRIDE category | Classical multi-tenant meaning | New / transformed forms in the AI-Agent era | Primary mitigation layer |
 | --- | --- | --- | --- |
@@ -64,7 +64,7 @@ The last new threat class has nothing to do with who the attacker is and everyth
 
 Most of the risk added in the Agent era is not in the "escape" column but in "spoofing / information disclosure / repudiation" — **an assessment that only counts escape CVEs systematically underestimates the risk of an Agent platform.**
 
-## 2.2 Decomposing the Attack Surface by Layer
+## 2.2 Decomposing Attack Surface
 
 The attack surface is not a single number but the product of **entry points × privilege domains**. Cutting along privilege domains into four layers is what lets you answer "what happens if this layer falls" and "can this layer be shrunk." The arrows are not attack order but the **direction of trust penetration**: untrusted code naturally lands at L1, and to cause serious damage it must pierce upward layer by layer.
 
@@ -87,7 +87,7 @@ L2 -> L3
 L3 -> L4
 ```
 
-### 2.2.1 The Hardware and Microarchitecture Layer
+### 2.2.1 Hardware & Microarch
 
 The defining trait of this layer: **the code is correct, the configuration is correct, and information still leaks.**
 
@@ -97,7 +97,7 @@ The defining trait of this layer: **the code is correct, the configuration is co
 
 This layer is almost impossible to mitigate from inside a sandbox; you can only set a blast radius: tenants on the same host either pin to cores without sharing an SMT (Simultaneous Multithreading) sibling, or you stop sharing physical machines, or you list side channels as a known residual risk (chapter 16 bans KSM — Kernel Same-page Merging — as a side channel for the same reason).
 
-### 2.2.2 The Virtualization and Kernel Layer
+### 2.2.2 Virtualization and Kernel
 
 For a sandbox sharing a kernel, this layer is the security ceiling.
 
@@ -109,7 +109,7 @@ For a sandbox sharing a kernel, this layer is the security ceiling.
 
 **The VMM and KVM layer** replaces part of the kernel attack surface in MicroVM architectures: entry points shrink from hundreds of syscalls to a handful of VirtIO queues plus MMIO registers — that is MicroVM's core security argument, not "written in Rust therefore hole-free" but **an order-of-magnitude reduction in entry-point count and parsing complexity**. The `ioctl` surface of `/dev/kvm` is what remains exposed (details in chapter 8).
 
-### 2.2.3 The Runtime and User-Space Layer
+### 2.2.3 Runtime & User-Space
 
 Executables on this layer run in ring 3, and vulnerabilities usually grant only "another process with the same uid," yet this layer has the largest count of flaws and is frequently the springboard across a boundary.
 
@@ -117,7 +117,7 @@ Executables on this layer run in ring 3, and vulnerabilities usually grant only 
 - **Language runtimes and JIT**: Just-In-Time (JIT) compilation makes the runtime a process that "generates executable code while executing it," where a type confusion can escalate to arbitrary read/write (chapters 11, 12).
 - **The standard library and the dependency tree**: `glibc`'s `LD_*` handling, `tarfile.extractall()` symlink escapes, and the tens of thousands of overridable packages in `node_modules` all belong to one class: **the sandbox restricts "who may write" but not "whether what is written will be loaded by a higher-privileged executor."** Payloads written into `node_modules` or `.vscode/` are executed by processes **outside** the sandbox (editors, runners), bypassing every sandbox restriction without triggering an alert.
 
-### 2.2.4 The Data and Credential Layer
+### 2.2.4 Data & Credential Layer
 
 The most overlooked layer and the costliest one: it requires no memory-corruption vulnerability, only "it is there and I can read it."
 
@@ -130,7 +130,7 @@ The most overlooked layer and the costliest one: it requires no memory-corruptio
 
 A threat model's output should be a list of failure modes that is **enumerable, detectable, and mitigable**, not a glossary of attack techniques.
 
-### 2.3.1 Sandbox Escape and Privilege Escalation
+### 2.3.1 Escape & Priv Escalation
 
 Definition: the executable gains capability outside the boundary (a stronger privilege domain). Three sources, in increasing order of detection difficulty:
 
@@ -147,7 +147,7 @@ grep -E 'docker\.sock|containerd\.sock' /proc/mounts 2>/dev/null || true
 capsh --print 2>/dev/null | grep -E 'Current|Bounding' || true
 ```
 
-### 2.3.2 Data Exfiltration and Covert Channels
+### 2.3.2 Exfil & Covert Channels
 
 **(a) DNS tunneling**: most egress policies allow port 53, and internal resolvers can often recurse to the public internet, making DNS the easiest thing to leak. The primitive is encoding the secret into subdomain labels (≤63 bytes per label, ≤253 bytes per name, which `base64url` fits exactly):
 
@@ -181,11 +181,11 @@ There are only three countermeasures: blunt the clock until it is unusable (time
 
 **(c) Legitimate-channel abuse**: writing the secret into an uploadable build artifact, `git push`ing to an attacker's repository, metric labels, error echoes. For this class **no layer of any sandbox will raise an alert**.
 
-### 2.3.3 Lateral Movement and Agent Abuse
+### 2.3.3 Lateral Movement & Abuse
 
 Once the executable can send a single packet, it stops being "the subject of interrogation" and becomes "an attacker with hands": fetch role credentials from `169.254.169.254` and enumerate cloud APIs; unauthenticated or weakly credentialed Redis/Elasticsearch/Kubernetes API servers; caches and artifact registries shared across runners. The Agent-specific form is **Agent abuse**: the attacker does not have to move laterally themselves — the Agent does it for them with legitimate identity and through full approval: `gh` opening PRs, `aws` downloading from S3, MCP writing to Slack. The mitigation is not "stricter content inspection" but **making escalation leave the boundary unchanged**: approval may only create a larger but equally closed new instance for this request; credentials are issued per request, and authority is granted per tool call, not per session.
 
-### 2.3.4 Resource Exhaustion and Denial of Service
+### 2.3.4 Resource Exhaust & DoS
 
 One example command per resource class. **Run them only on a disposable test machine** — they will take down other workloads on the host, and that is the point:
 
@@ -200,9 +200,9 @@ Add CPU mining and slow exhaustion (continuously writing the cache, requesting a
 
 Each of the four failure modes has its own host-side observability signals: for escape, watch for `setns`/`mount` after a namespace crossing and abnormal VMM exits (the hardest to forensicate, and it must rely on host telemetry); for exfiltration, DNS query entropy, egress byte counts, and new destination domains; covert channels leave no payload trace, so look only at high-variance per-core utilization and long tails in neighbor latency; for lateral movement, multi-destination fan-out from a single instance and out-of-place token use (the control plane's logs are richest); for resource exhaustion, the `pids`/`memory`/`io` counters, PSI pressure, and allocation rates, which can wire straight into a Kill Switch.
 
-## 2.4 Defense-in-Depth and Blast-Radius Design
+## 2.4 Defense-in-Depth Blast Radius
 
-### 2.4.1 Assume Every Layer Will Fall
+### 2.4.1 Assume Every Layer Falls
 
 Defense-in-depth is not "stack more layers" — stacking only multiplies seams and lets failure modes trip over each other. Four criteria for an effective combination: **orthogonality** (adjacent layers must not fail on the same primitive; `seccomp` and Landlock are orthogonal, two seccomp configurations are not); **heterogeneity** (different authors, languages, and trust assumptions, so one 0-day cannot pierce two layers at once); **seam minimization** (adding a layer that introduces a new parser may yield negative returns); **consistent failure direction** (policy failing to load, the proxy not starting, a corrupt snapshot must all land on "refuse to execute" — the hardest to get right, and the easiest thing for performance work to break).
 
@@ -247,7 +247,7 @@ HOSTK -> SCOPE
 
 Read this chain as an **escape-cost budget table**: to cause cross-tenant impact the attacker must breach, **in series**, the content decision, the egress policy, the Guest kernel, the VMM device model, the jailer, and the seccomp allowlist — and then find one more 0-day in the host kernel. Each link can fail on its own, but only the product of simultaneous-failure probabilities is real security — "assume any single layer will be breached" is not pessimism; it is arithmetic.
 
-### 2.4.2 Deriving the Minimal TCB from the Threat Model: the Firecracker Single-Round Decision Chain
+### 2.4.2 Minimal TCB: Firecracker
 
 Deriving the TCB should be a direct output of the threat model, in four steps: ① **list assets and untrusted inputs** (neighbor data, the host kernel, platform credentials versus user code plus anything the Agent reads); ② **designate the layers that must be assumed breached** — where the threat model actually does its work: an external multi-tenant platform must assume at least one of Guest user space, the Guest kernel, or the VMM device model is breached, while internal CI need only assume Guest user space; ③ **push components outside the TCB beyond policy-controlled boundaries** (build caches, credential issuance, and package mirrors as out-of-instance services); ④ **measure the TCB** ≈ lines of code × (entry-point count × entry parsing complexity) × whether reachable by untrusted parties. This is precisely MicroVM's advantage over "container + seccomp": not betting security on "hundreds of syscalls never going wrong" but on "a small amount of VirtIO queue handling logic never going wrong" (implementation details in chapter 9).
 
@@ -264,7 +264,7 @@ Then build the single-round decision chain: **assume exactly one layer breached 
 
 What this table gives is not reassurance but a **radius budget**: the goal is for "any layer fails → radius = one request," compressing cross-tenant risk down to the single channel of "host-kernel 0-day," which a lifecycle policy can manage (the shorter the instance lives, the smaller the exploitable window). Only when the business will not even accept that channel do you need confidential computing (chapter 10) to invert the trust boundary into hardware. In reverse, the table also **falsifies over-design**: if the adversary is careless internal staff, the "VMM device model breached" row is not in scope at all, and container + egress proxy suffices.
 
-## 2.5 Hands-on Lab: Writing a Threat Model for a Local Coding Agent
+## 2.5 Lab: Coding Agent Threat
 
 **Goal**: not to build a sandbox, but to write the threat model before building one. **Environment**: macOS 14+ or Ubuntu 24.04; unprivileged user; `bash`, `python3`, `curl`.
 
@@ -360,7 +360,7 @@ fi
 
 **Step 4 (optional)**: for each row ask "which layer does this mitigation sit in? Is it orthogonal to its neighbors?" If two mitigations both land on seccomp, you have found the stack's first non-orthogonal point.
 
-## 2.6 Incident Retrospective: the `cwd` Given by the Model Became the Sandbox Boundary (CVE-2025-59532)
+## 2.6 CVE-2025-59532: `cwd`
 
 On September 19, 2025, OpenAI published the security advisory GHSA-w5fx-fh39-j5rw in the `openai/codex` repository (CVE-2025-59532, CVSS v4 8.6 High), affecting Codex CLI `0.2.0`–`0.38.0` and the Codex IDE extension `≤ 0.4.11`, fixed in CLI `0.39.0` and extension `0.4.12`; the reporter was Tzanko Matev (Codetracer).
 
@@ -378,7 +378,7 @@ On September 19, 2025, OpenAI published the security advisory GHSA-w5fx-fh39-j5r
 
 **Isomorphic incident (per public disclosure)**: the evaluation boundary crossing in 2.1.5 is the same structure wearing a different face — no vulnerability in the sandbox code, but the environment exposed the Docker API within tenant reach, and the model scanned it and used it to restart the challenge container (per OpenAI's system card). Together the two say: **a boundary can be broken by a code defect or by environment configuration, and the latter takes far less time to discover once the adversary is automated.** Full escape chains and VMM/user-space-kernel vulnerability retrospectives are in chapter 20.
 
-## Architecture Trade-offs and Selection Advice
+## Trade-offs and Selection Advice
 
 | Runtime scenario | Adversary profile & resources | Untrusted content present | Layers that must be assumed breached | Minimum viable combination | What explicitly not to do |
 | --- | --- | --- | --- | --- | --- |

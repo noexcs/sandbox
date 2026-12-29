@@ -7,7 +7,7 @@
 > 3. Compare the mechanisms, hardware prerequisites, and performance costs of the ptrace, KVM, and Systrap syscall-interception platforms, and explain why the default platform was migrated.
 > 4. Assess the engineering boundaries of gVisor's applicability under GPU passthrough, snapshot/restore, and its real performance profile, and independently carry out a runsc deployment plus a syscall-visibility comparison experiment.
 
-## 7.0 Opening: Holding Untrusted Code on Public Clouds Without KVM
+## 7.0 Untrusted Code Without KVM
 
 Picture yourself as the kernel-team lead of a Serverless platform. Tenants submit arbitrary code — Python scripts, compiled artifacts, unaudited Agent-generated programs — and the platform must isolate them from one another and from the host, all on a fleet of shared, commodity virtual machines. Your options look like two, and neither is satisfying.
 
@@ -19,9 +19,9 @@ That third path is this chapter's protagonist, gVisor: since the syscall table e
 
 The fundamental contradiction of this path is thereby seeded: **the isolation strength comes from "reimplementing the kernel," and the performance risk comes from "reimplementing the kernel" just as much** — every system call must cross a real execution boundary, and every layer of the filesystem and network stack must be walked through user-space code all over again. This chapter first lays out the worldview of the paradigm (7.1), then disassembles gVisor's processes and data flows (7.2), tracks the evolution of three generations of interception platforms (7.3), and finally lands on features, performance, and security record (7.4), closing with hands-on labs and a postmortem of real vulnerabilities.
 
-## 7.1 The Core Ideas of User-Space Kernels
+## 7.1 Core Ideas: User-Space Kernel
 
-### Turning the syscall table from "shared" to "private"
+### Shared→Private Syscall Table
 
 First, quantify the problem. Inside a runc container, the surface of host-kernel functionality reachable by tenant code is roughly all entries of the Linux syscall table — on the order of four to five hundred items (depending on kernel version and architecture) — plus the complexity of the whole kernel behind that table. Chapter 4 explained that subtracting with seccomp filters can shrink the table, but general-purpose workloads need so many calls that by the time you have cut enough without hurting compatibility, the remaining attack surface is still substantial.
 
@@ -33,7 +33,7 @@ The user-space-kernel solution is more radical: **stop subtracting from the host
 
 In other words, the kernel-level functionality that the host kernel exposes to user space has been translated into "sending and receiving bytes over a few already-open descriptors." By the counting methodology of the official security-track-record page (Security Track Record), of the high-impact Linux kernel vulnerabilities listed in GKE security advisories since 2016, roughly 96% are directly defended by gVisor, 4% fall into fixes synchronized into its own implementation (Patched), about 1% need external mitigation (Mitigatable), and 0% are exploitable — the sample is admittedly vendor-chosen, but the direction is unmistakable: **the attack surface shrinks from a syscall table of four hundred-odd entries to a few dozen calls plus a handful of pre-opened descriptors**.
 
-### The dividend of a memory-safe language
+### Memory-Safe Language Dividend
 
 Replacing the entire syscall table means "moving" the attack surface from the host kernel into Sentry — and if Sentry were written in C, that would merely relocate the same species of vulnerability. gVisor's three engineering disciplines target exactly this (all from the official security-model documentation):
 
@@ -56,9 +56,9 @@ The table below sets this chapter's paradigm next to its neighboring chapters':
 | Host-kernel surface exposed to the "untrusted side" | Full syscall table | A few dozen calls + pre-opened descriptors | Hypervisor ioctl (`/dev/kvm`) + emulated devices |
 | Hardware prerequisite | None | None (except the KVM platform) | Virtualization extensions required |
 
-## 7.2 The Full Panorama of gVisor's Internal Architecture
+## 7.2 gVisor Internal Architecture
 
-### Four processes, each guarding one trust boundary
+### Four Processes, One Boundary
 
 A gVisor deployment consists of processes with clearly divided duties. `runsc` is the command-line entry point of the OCI (Open Container Initiative) runtime specification; `docker`/`containerd` use it to `create`/`start` containers, and its role is equivalent to runc's (see Chapter 6), so integrating into Kubernetes is a matter of registering a RuntimeClass. The real isolation happens in the child processes it spawns:
 
@@ -98,23 +98,23 @@ sandbox.sentry -> nvidia: ioctl allowlist
 
 Note that both "egress" channels in the diagram deliberately keep minimal semantics: path resolution always happens on the Gofer side, so the host kernel never sees the sandbox's directory names; on the networking side the host kernel merely sees frames "appearing on" some veth — its TCP/IP stack, netfilter, and conntrack know nothing of the connections inside the sandbox — not because they were filtered, but because those connections never existed in the host's terms of art to begin with.
 
-### directfs: the default compromise between performance and boundary
+### directfs: Speed vs. Boundary
 
 Routing every single byte through "Sentry → RPC → Gofer → host call → back the same way" is obviously expensive. gVisor therefore enables directfs by default: at startup, Gofer "donates" the file descriptors of each mount point to Sentry, after which Sentry works the file tree directly using FD-based calls such as `openat(2)` and `fchownat(2)`. Safety rests on three guardrails: Sentry's seccomp filter **forces** every host `openat(2)` to carry `O_NOFOLLOW` (symlink resolution is welded shut at the filter's argument-checking layer, echoing Chapter 4's "filter by argument" capability); the usable roots are limited to the mount-point FDs donated by Gofer; and host file descriptors must not leak into the sandbox at startup. Setting `--directfs=false` reverts to the strict mode where "Gofer does everything," trading performance for a smaller Sentry capability surface. This structure — check first, then hand over a handle, and from then on honor only the handle — is the textbook transformation, from mainline two, of ambient authority into capability handles: what Sentry receives is not "the authority to access the host filesystem" but "the capability to access a designated subtree."
 
-## 7.3 The Evolution of Syscall Interception Platforms: ptrace → KVM → Systrap
+## 7.3 ptrace → KVM → Systrap
 
 Everything a user-space kernel does rests on intercepting every syscall. gVisor abstracts this layer into a Platform interface (allocating address spaces, switching execution contexts, mapping memory, intercepting calls), and the three generations of implementations are three writings of that same interface.
 
-### The ptrace era: cheap to have, slow to run
+### The ptrace Era: Cheap but Slow
 
 The first-generation ptrace platform drives stub threads with `PTRACE_SYSEMU`: each time execution reaches a syscall instruction, the host kernel stops; the tracer Sentry wakes up, reads the registers, executes the call on the stub's behalf, and resumes with `PTRACE_SYSEMU` (or `PTRACE_SYSEMU_SINGLESTEP` while single-stepping) — the next syscall will stop again at its entry rather than being released into the host kernel. Its virtue is being **ubiquitous** — it runs anywhere ptrace works (including VMs without nested virtualization, and on ARM). Its vice is that every single syscall pays the full "trap — stop — wake the tracer — resume" round trip, with the scheduler present throughout and context-switch overhead extremely high; signal delivery likewise must be forwarded through ptrace, making latency worse still. The official platform guide's wording on this is unsparing: "the ptrace platform has high context-switch overhead; syscall-intensive applications pay a performance penalty... Systrap is almost always the better choice."
 
-### The KVM platform: borrowing speed from hardware virtualization
+### KVM Platform: Borrowed Speed
 
 The second-generation KVM platform (`--platform=kvm`) makes Sentry play both hypervisor (VMM) and guest: application threads run in Intel VT-x's non-root mode, the `syscall` instruction triggers a VM-Exit, and Sentry itself handles that exit in host user space and completes the call — interception becomes a "free" hardware mechanism, with no need for the host kernel scheduler at every system call. On bare metal this is the fastest path; the costs are, one, it needs `/dev/kvm`, and two, it runs straight back into the deadlock from the top of this chapter: under nested virtualization performance is unpredictable, and, as section 7.0 recounted, many environments do not provide KVM at all. (The hardware extensions themselves are covered in Chapter 8.) Another interesting corollary: under the KVM platform, Sentry's needs from the host kernel converge to a handful of control ioctls driving `/dev/kvm` plus memory-management calls, so its seccomp filter can be tightened to the most extreme degree of the three platforms — **the more sealed the interception path, the smaller Sentry's own host-facing surface**.
 
-### Systrap: seccomp trap + shared memory + self-rewriting trampoline
+### Systrap: seccomp trap + shm
 
 The third-generation Systrap platform — the default since mid-2023 — aims to "be fast inside a VM even without `/dev/kvm`." It assembles three existing weapons into one pipeline:
 
@@ -149,19 +149,19 @@ Systrap uses ptrace to initialize threads, then seccomp and shared memory to run
 | Best fit | Legacy compatibility, being retired | Bare metal, extremely syscall-latency-sensitive workloads | Inside VMs, ARM, general production |
 | Status | Deprecated, pending removal | Optional | Default since mid-2023 |
 
-## 7.4 Advanced Features, Performance Profile, and Security Record
+## 7.4 Features, Profile, Security
 
-### netstack: a complete bypass of the host network stack
+### netstack: Bypass Host Stack
 
 netstack is gVisor's from-scratch Go implementation of the TCP/IP protocol family (TCP/UDP/ICMP, socket semantics, routing, and a usable substitute-subset of netfilter), and it always runs inside the Sentry process; the experimental netgofer sidecar merely proxies its egress channel onto the host (see 7.2). Sentry's networking demand on the host degrades to "exchanging raw Ethernet frames on one pre-opened veth/TAP descriptor," so the host kernel's network subsystem presents an essentially zero constructible surface to code inside the sandbox — an entire layer of Chapter 2's attack-surface stratification, the transport/network layer, has been carried out of the trusted base. The side effects are just as plain: all TCP state machines run in user-space Go code, and high-throughput scenarios pay in CPU and latency; the host's `ss`/conntrack/eBPF network-observability tools are blind to the sandbox's internal connections, so operational observability has to move to the sandbox side or the policy side (egress governance is covered in Chapter 15).
 
-### nvproxy: GPU ioctl proxying and the boundary it states honestly
+### nvproxy: GPU ioctl Proxy
 
 AI-inference sandboxes cannot get around the GPU. gVisor's GPU passthrough proxy (nvproxy) is enabled with `--nvproxy`: Sentry virtualizes three kinds of device nodes inside the sandbox — `/dev/nvidiactl`, `/dev/nvidia-uvm`, and `/dev/nvidia#` — and the application's `ioctl(2)` calls on them, after their arguments are copied into Sentry's address space, are forwarded to the host's NVIDIA kernel-mode driver (KMD) — ioctls are passed through nearly verbatim, with no simulation of driver logic, which is why the official GPU documentation calls the extra overhead on GPU-bound workloads negligible.
 
 The security cost, in exchange, is fine-grained allowlist engineering: the host seccomp filter enumerates the allowed syscall numbers and argument combinations per **driver version** supported by NVPROXY (one ABI per driver version; `runsc nvproxy list-supported-drivers` lists the current window), and any ioctl not on the list is refused by the filter outright. The official documentation unusually puts the boundary in bold: **vulnerabilities in the NVIDIA driver itself are not within nvproxy's protection** — the ioctls are, after all, forwarded verbatim into a kernel module; nor is there DMA-level validation inside the sandbox — what is passed through is the device, not hardware isolation. In other words, nvproxy preserves the shrinkage of the "tenant × host kernel" attack surface while leaving the "tenant × GPU driver" attack surface exactly where it was, **and the driver must still be updated within its security window as usual**. This also explains why nvproxy's support window is so restrained: only a few GPU microarchitecture generations, only certain driver versions, and only `compute`/`utility` capabilities granted by default.
 
-### Snapshot and restore: a multiplexer for Serverless cold starts
+### Snapshot & Restore: Cold Start
 
 Because kernel state is a graph of user-space Go objects in the first place, gVisor makes **Checkpoint/Restore a first-class runtime citizen** (the mechanism is defined in the official Checkpoint/Restore documentation):
 
@@ -172,15 +172,15 @@ runsc create <new container id> && runsc restore --image-path=/var/lib/gvisor/ck
 
 Restore proceeds in the background by default: application execution begins as soon as the kernel state is ready, while the remaining memory pages and file data load asynchronously — whichever pages the application misses are fetched with priority (structurally the same idea as Firecracker's Demand Paging in Chapter 9), which the official documentation describes as driving down "time to first instruction." For large-model-style applications, checkpoint skips all-zero pages by default to cut snapshot size; GPU containers can automate the coordination with `cuda-checkpoint`. Clock semantics are strictly defined (`CLOCK_MONOTONIC` freezes, `CLOCK_BOOTTIME`/`CLOCK_REALTIME` jump forward), and CPU-feature differences are pinned down via the `dev.gvisor.internal.cpufeatures` annotation to guarantee restorability across machine types. For Serverless scenarios this means a process tree that has "installed dependencies, imported the model, warmed the caches" can be frozen into a file and woken in bulk per request on any node in the cluster — the cold start changes from "re-execute the initialization" to "read a snapshot file." gVisor even lets the sandboxed application **trigger a checkpoint on itself** when initialization completes (`/proc/gvisor/checkpoint` accepts writable annotations).
 
-### Performance profile: in one line, "watch the call frequency"
+### Profile: Call Frequency
 
 gVisor publishes no single overall score; the official Systrap blog gives a directional profile with four real workloads (with continuous regression in the repository's `test/benchmarks`): compile-style workloads (massive `open`/`stat`/small-file I/O) suffer both syscall and filesystem overhead and are the profile where gVisor fares worst; ffmpeg-style codec work are nearly all user-space compute and run close to native; TensorFlow CPU training sits in the middle; Redis-style high-frequency network round trips are amplified by syscall latency. The rule of thumb converges to: **CPU-bound runs near native, syscall/IO-bound slows markedly, and network throughput is traded for CPU**. For capacity planning, measure your own workload — never quote the pixel heights of anyone's blog bar chart.
 
-## 7.5 Hands-On Lab: Deploy runsc and See "Who Is Executing Syscalls"
+## 7.5 Lab: runsc, Who Executes
 
 Environment requirements: Ubuntu 24.04, Linux 6.8+ (gVisor's minimum is 5.9), Docker CE; x86_64 or ARM64; the host needs no virtualization support at all. Root is required (for the installation and observation stages).
 
-### Lab 1: Installation and Docker integration
+### Lab 1: Install + Docker
 
 ```bash
 #!/usr/bin/env bash
@@ -212,7 +212,7 @@ The expected output is identical to runc's (including the `Hello from Docker!` l
 
 Production tip: **do not** make runsc the global default runtime; select it per need via `--runtime` or a Kubernetes RuntimeClass (details in Chapter 16).
 
-### Lab 2: Kernel version strings and process topology
+### Lab 2: Kernel Strings, Topology
 
 ```bash
 #!/usr/bin/env bash
@@ -231,7 +231,7 @@ docker top gv-demo          # the PID shown for the container is actually the Se
 pgrep -a 'runsc' | grep -v containerd   # you can see the division-of-labor processes such as sentry and gofer
 ```
 
-### Lab 3: Syscall visibility — the host kernel really sees nothing
+### Lab 3: Syscall Visibility
 
 ```bash
 #!/usr/bin/env bash
@@ -246,7 +246,7 @@ docker rm -f gv-net
 
 Expected output: only `sendto`/`recvfrom`/`read`/`write` on **already existing** descriptors (frame shuffling on the veth device), and **no** `socket()`, no `connect()`, and no name query triggered by a `getaddrinfo` for `example.com` — the domain resolution and the TCP handshake happen entirely inside Sentry's user-space code, and the host kernel has no object in which to record them. (On some platform versions Sentry itself occupies the ptrace subsystem and the attach may fail; in that case switch to `sudo ls -l /proc/$PID/fd` and observe: Sentry holds a single-digit number of descriptors — the Gofer socket, the veth, the log — not a connection list.) Symmetrically, the syscall table that `strace` sees *inside* the sandbox is also a view implemented and fed to it by Sentry; you cannot use it to prove that the host kernel executed anything.
 
-### Lab 4: A `getpid(2)` microbenchmark — turning overhead into a number
+### Lab 4: `getpid(2)` Microbench
 
 ```c
 /* getpid_bench.c —— measure getpid(2) syscall throughput; order-of-magnitude reference only, do not treat as a product benchmark
@@ -290,7 +290,7 @@ done
 
 Expected magnitude: the `runsc` group's calls/s is markedly below the `runc` group's (under runc, `getpid` is one cheap syscall of the host kernel; under runsc it walks the full interception path of section 7.3). The official Systrap blog's comparison shows: under the ptrace platform this kind of single-call round trip is slow enough to be unbearable for applications; Systrap narrows the gap dramatically but is still far from native — **use your own measured values for capacity planning**; this lab exists only so you can measure with your own hands what "each syscall pays one extra boundary crossing" means in numbers.
 
-### Lab 5: checkpoint / restore — let a counter survive a snapshot
+### Lab 5: Checkpoint/Restore
 
 ```bash
 #!/usr/bin/env bash
@@ -308,7 +308,7 @@ docker rm -f gv-ckpt
 
 Expected output (illustrative): the `tick` sequence **increments continuously across the snapshot** (e.g. `tick 4/5/6` followed by `tick 8/9/10`), neither rolling back nor resetting — the variable `i` is restored verbatim as application memory inside the Sentry snapshot; and the remaining duration of `sleep(2)` resumes under the frozen-`CLOCK_MONOTONIC` semantics. This is the minimal prototype of section 7.4's "warm up once, wake anywhere." Raw `runsc checkpoint/restore` additionally allows restoring into a new container; the Docker layer currently requires the same container (see the compatibility subsection of the official documentation).
 
-## 7.6 Incident Postmortem: A Symlink on the "Outside" of the Sandbox — CVE-2024-0132
+## 7.6 CVE-2024-0132: Symlink
 
 **Timeline** (from the NVIDIA security bulletin, GitHub Security Advisory `GHSA-mjjw-553x-87pq`, and the Wiz research article):
 
@@ -324,7 +324,7 @@ Expected output (illustrative): the `tick` sequence **increments continuously ac
 
 **Recent developments**. The user-space kernel's own code volume is, in the end, a new attack surface, and between the second half of 2026 and year's end two independent incidents with different root causes emerged. **The first** concerns Gofer's device-passthrough surface: `CVE-2026-96812` / `GHSA-3chr-j932-q9pc`, recorded in the GitHub Advisory Database on September 25, 2026 — an attacker pre-places a `/dev/cuse` device node in the container image, Gofer passes that character device through to the container, a host device is registered via CUSE and its unrestricted ioctls rewrite the memory of a root-privileged udev helper process, yielding host root; the fix recorded in the GHSA is commit `573a9e73cf844f`. **The second** is a four-defect chained escape published on December 8, 2026 by the Xint team of Theori (researcher Taisic Yun); it does not involve `/dev/cuse` but chains a use-after-free in systrap shared memory (#18072), an unchecked `clone()` return value used as the new stub's PID (#18073), dual ownership of a seccomp listener FD (#18074), and DirectFS's "open first, check type later" leading to reuse of a host block-device FD (#15597); affected versions are `release-20261019.0`–`release-20261109.0`, with fixes landing in `release-20261116.0` (#15597) and `release-20261130.0` (#18072–18074), while a fifth defect report that bypasses #15597 remains in vendor coordination. The two incidents' root causes fall into two classes: the former is the **device-passthrough surface** (Gofer handed the sandbox a character device it should never have), the latter **shared-memory and file-descriptor lifetime assumptions** (UAF, unchecked return value, FD dual ownership and reuse). A complete exploitation-chain teardown belongs to the offense-defense postmortems of Chapter 20; the lesson taken here is only this: **"a smaller attack surface than the kernel" is not "zero attack surface" — only update discipline for Sentry/Gofer held to the same standard as for the host kernel earns the benefits it brings**.
 
-## Architecture Trade-offs and Selection Guidance
+## Trade-offs and Selection Guidance
 
 | Decision factor | runc + seccomp hardening (Ch. 6) | gVisor (this chapter) | Firecracker-style MicroVM (Ch. 9) |
 | --- | --- | --- | --- |

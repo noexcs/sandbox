@@ -6,7 +6,7 @@
 > - 能在 Chromium 的进程模型上指出三道墙各自的执行者、攻击者假设与失效模式：进程沙箱、站点隔离（Site Isolation）、V8 堆沙箱（V8 Sandbox）；
 > - 能为 Computer-Use / Browser Agent 设计一套不把浏览器变成后门的部署方案：一次性 Profile、双层嵌套、调试端点不外露、出站白名单。
 
-## 11.0 开篇：1995 年的那个框架，和三十年后的三道墙
+## 11.0 开篇：1995 年的框架与三道墙
 
 1995 年，Netscape Navigator 2 同时带来了两样东西：`<FRAME>`（框架）和 LiveScript（同年年底改名 JavaScript）。它们共享一个当时看起来完全合理的假设——**页面里的脚本与浏览器、与你的操作系统账号，处在同一个地址空间、同一个用户身份之下**。框架只是排版手段，脚本只是让按钮会动，于是"一个框架里的脚本能做什么"这个问题的答案，实际上等于"运行浏览器的那个人能做什么"：在那个同源策略（Same-Origin Policy, SOP）还没定型的春天里，脚本可以顺着 `file://` 去碰磁盘上的其他文件，可以打开窗口加载任意 URL，再把内容发往任意服务器。SOP 是当年紧急打上的第一块补丁，但它从设计上只管"页面与页面之间"，从来没打算管"页面与浏览器进程之间"。
 
@@ -20,7 +20,7 @@
 
 （呼应第 1 章的隔离光谱：本章同时站在光谱的两个位置——最左端的"同进程隔间"与中段的"同内核多进程"。第 12 章的 V8 Isolate 和第 13 章的 Wasm 是前者的直系后代。）
 
-## 11.1 软件故障隔离：在同一个地址空间里砌墙
+## 11.1 软件故障隔离：同地址空间砌墙
 
 ### 11.1.1 Wahbe 1993：三条重写规则
 
@@ -39,7 +39,7 @@ Wahbe、Lucco、Anderson 与 Graham 在 SOSP 1993 提出的 SFI，针对的是�
 
 Google 的 Native Client（Yee 等，IEEE S&P 2009）是 SFI 在 x86-64 上最大规模的落地：32 字节 bundle；"no store into branch target"（禁止任何 store 写入可执行页，这样即便跳进立即数区也只会落到预置的 trap 指令）；代码段与数据段各自掩码；系统调用只能通过少量 trampoline 入口进入。作为插件运行系统，PNaCl 于 2018 年初从 Chrome 移除（Chromium 公告《Goodbye PNaCl, Hello WebAssembly!》，Chrome Apps/Extensions 例外），NaCl 也于 2020 年退役，但它们的约束被两个后代完整继承：WebAssembly（干脆不给原生指令，从源头消灭指令边界问题，详见第 13 章）与 V8 堆沙箱（把掩码从每条指令挪到一次性编码，见 11.2.4）。
 
-### 11.1.2 硬件开始帮忙：内存保护键、内存标记扩展、指针认证码
+### 11.1.2 硬件帮忙：PKey、MTE、PAC
 
 纯软件 SFI 的开销来自"每次访存多几条指令"。如果硬件愿意在地址翻译或访存流水线里顺手做检查，这部分开销就能从软件搬到硬件。三个方向的强度完全不同，把它们当成同类东西混用是最常见的工程错误。
 
@@ -72,7 +72,7 @@ MPK 的限制同样硬：只有 16 个 key，多租户不可能一租户一键�
 
 ## 11.2 Chromium：把墙砌在三处
 
-### 11.2.1 进程模型：一个 Broker，N 个 Target
+### 11.2.1 进程模型：Broker 与 Target
 
 ```mermaid
 flowchart TB
@@ -125,7 +125,7 @@ Target 进程如何变成"零权限"，Linux 侧的做法最能说明层次（`s
 
 macOS 上对应的是 Seatbelt（SBPL profile），Windows 上是受限令牌（Restricted Token）+ 低完整性级别（Integrity Level）+ 作业对象（Job Object）+ AppContainer，外加 win32k 系统调用锁定，把图形子系统的内核入口也关掉——两套均见第 5 章。本章只强调一点：**这些平台机制在 Chromium 里是可组合的可选层，策略语义全部集中在 Broker，平台差异被封在 `sandbox/policy/` 后面**。
 
-### 11.2.2 站点隔离：把同源策略搬进 MMU
+### 11.2.2 站点隔离：同源策略搬进 MMU
 
 2018 年 1 月的 Spectre 让浏览器安全模型里一条隐含假设破产：**"JavaScript 读不到跨源数据"过去是靠"代码里不会去读"保证的**。推测执行下的瞬态读不受软件检查约束，而当时的桌面 Chrome 一个 renderer 进程里可以并存多个站点（同一标签页里的跨源 `<iframe>`）。只要攻击者能触发一次任意读，同进程里兄弟站点的数据就在同一个地址空间里等他。
 
@@ -160,7 +160,7 @@ interface URLLoaderFactory {
 
 **其二：入站消息一律先做结构校验，策略判定在 Broker 一侧完成。** 消息进入接口实现之前，Mojo 会校验头部与版本、字段大小与对齐、指针与联合的判别式、枚举取值范围、携带的句柄数量；校验失败直接使该接口失效，实现代码因此不会看到未初始化或越界的字段。可达性由白名单控制：renderer 只能经 `BrowserInterfaceBroker.GetInterface(name)` 拿到它那张允许清单里的接口；同源/同站策略由 Browser 与 Network Service 强制，**不是由 renderer 自己判断**。这条分工是它能扛住"renderer 已被完全控制"这一前提的原因，也是第 2 章"困惑的代理人（Confused Deputy）"在浏览器里的解法。
 
-### 11.2.4 V8 堆沙箱：进程内 SFI 的回归
+### 11.2.4 V8 堆沙箱：SFI 的回归
 
 **动机。** V8 是百万行级别的 C++：解释器、三代 JIT（Sparkplug/Maglev/TurboFan）、垃圾回收器、用 Torque/CSA 写的 builtins。一个类型混淆或一次边界检查遗漏就给出 renderer 进程内的任意读写，进而拿到整个进程的控制流与全部 Mojo 发送能力。进程沙箱此刻帮不上忙——它只在"离开进程"那一瞬间起作用。V8 团队把这类风险明确写进文档，并在 2024 年把 V8 堆沙箱纳入 Chrome 漏洞赏金计划（绕过有赏），等于公开承认：它不是完备证明，只是把攻击成本整体推高一档。
 
@@ -198,7 +198,7 @@ flowchart TD
 | 主要代价 | 每次跨墙一次 IPC；进程数与内存 | 进程数上升；跨源能力需显式协商（COOP/COEP） | 每次解引用多一次移位/加基址；1 TiB 地址空间与实现纪律 |
 | 粒度 | 进程（每站点/每插件一个） | 站点（scheme + eTLD+1） | 整个 V8 堆（一个 renderer 一个） |
 
-## 11.3 Computer-Use / Browser Agent：把浏览器交给 Agent 意味着什么
+## 11.3 Computer-Use / Browser Agent
 
 威胁模型必须先换掉。Chromium 这三十年防的是"网页攻击浏览器"；给 Agent 开 Chrome 调试协议（Chrome DevTools Protocol, CDP）/ Playwright 之后，要防的是**"你亲手把一个已登录、能执行任意 JS、能点击、能出网的通用远程代理，交给了一个会被间接提示词注入（Indirect Prompt Injection）驱动的程序"**（第 2 章）。攻击者不再需要任何浏览器漏洞：他只要让页面里出现一段话。
 
@@ -253,7 +253,7 @@ flowchart TD
 
 ## 11.4 动手实验
 
-### Lab 1：一次性会话，并验证进程沙箱确实在（Linux）
+### Lab 1：一次性会话与沙箱验证
 
 环境：Ubuntu 24.04 / Linux 6.8+，x86-64；非特权用户（**不要用 root**：Chromium 在 root 下会直接拒绝启用沙箱并打印 `Running as root without --no-sandbox is not supported`）。准备：`pip install playwright && playwright install chromium`。
 
@@ -369,7 +369,7 @@ if __name__ == "__main__":
 
 读结果的正确方式：`Seccomp_filters` 是内核为该进程挂上的 BPF 过滤器链长度，`--no-sandbox` 之后它是 `0`——意味着那个 renderer 里的任意代码可以直接向内核提交**任何**系统调用，11.2.1 里第 2、3、4 步全部消失（`NoNewPrivs` 也回到 `0`，即 `PR_SET_NO_NEW_PRIVS` 没被设置，提权路径重新打开）。某些发行版上启用时该值为 `2`（zygote 与目标进程各装一层），关键是它不为 `0`。还有一个更容易踩的坑：Playwright 的 `chromiumSandbox` 选项默认为 `false`，`launch()` 会自动注入 `--no-sandbox`——不显式传 `chromiumSandbox=True`，本应 "on" 的会话同样测得 `Seccomp_filters:0`，你测到的"沙箱差异"根本不存在；本 Lab 两处 `launch()` 都已显式开启。顺带一提：Playwright 默认通过调试管道（`--remote-debugging-pipe`）而非 TCP 端口驱动 Chromium，这本身就避免了 9222 暴露；只有你显式传 `--remote-debugging-port` 时才需要担心 11.3 的第 1 条风险。
 
-### Lab 2：观察站点隔离——跨源 iframe 真的在不同进程
+### Lab 2：跨源 iframe 在不同进程
 
 ```bash
 #!/usr/bin/env bash
@@ -418,7 +418,7 @@ kill "$browser_pid" 2>/dev/null || true
 
 预期：开启站点隔离时至少 3 个 renderer（`file://` 文档一个、`example.com` 一个、`wikipedia.org` 一个）；关掉试验后明显减少。除数进程之外，两个更直观的观察入口是 `chrome://task-manager`（勾选 PID 列，点击不同 iframe 所在行看 PID 归属）与 `chrome://process-internals/#dag`（进程分配图，能看到每个 Frame 被指派到哪个 ProcessNode）。在 Linux 上也可以直接 `ps -Ao pid,args | grep '[t]ype=renderer'`，比较各行的 `--renderer-client-id` 与 `--site-per-process`。
 
-### Lab 3：Broker/Target 分离里最硬的那一半——目标进程的最小系统调用面
+### Lab 3：Target 最小 syscall 面
 
 Linux only。非特权可跑：设置 `PR_SET_NO_NEW_PRIVS` 之后就允许安装 BPF 过滤器，无需 root。
 
@@ -509,7 +509,7 @@ int main(void)
 
 这个程序就是 Broker/Target 范式的下半句：**Target 一旦只能 `read`/`write` 已经握有的文件描述符，它想开新文件、联网、`fork` 就只能向另一个进程求助**——所有"要不要"因此被迫集中到一处，这正是 11.2.3 的强类型接口与白名单必须存在的理由。把 `SECCOMP_RET_TRAP` 换成 `SECCOMP_RET_ERRNO | (EPERM & SECCOMP_RET_DATA)`，程序不再崩溃而是调用返回 `EPERM`：这是一个值得亲手对比的失效模式差异——Chromium 对未知调用选择响亮失败，而不是悄悄返回错误码。
 
-## 11.5 案例复盘：知道 port name，就等于拿到了能力
+## 11.5 案例复盘：port name 即能力
 
 **案例**：Stephen Röttger, *Escaping the Chrome Sandbox with RIDL*（Google Project Zero，2020-02-15），以及它的纯软件版本 crbug.com/779314。
 

@@ -14,9 +14,9 @@ Cloudflare Workers' answer is to pull the isolation boundary up from the operati
 
 And so at the far-left end of the isolation spectrum (Isolation Spectrum, see chapter 1) there now stands an engineering marvel: **sub-millisecond tenant switching, thousands of tenants in a single process, per-request billing granularity**. Its Achilles' heel is equally conspicuous: all tenants' code shares one process address space, and what isolates them is neither hardware page tables nor separate kernels but V8 — a body of several million lines of C++ comprising a parser, an interpreter, a JIT compiler, and a garbage collector. Its correctness is the entire reason thousands of tenants never see one another. This chapter lifts the hood of that machine: 12.1 looks at how it isolates and how it is fast; 12.2 at the security debt a shared address space runs up and how it gets paid back line by line; 12.3 at the capability boundaries it was born with. The Lab reproduces "isolated but not secure" by hand in Node.js, and the case retrospective uses the real CVE-2020-6418 to answer one question — when the engine itself has a bug, what is left of an in-process sandbox.
 
-## 12.1 In-Process Multi-Tenant Isolation Architecture
+## 12.1 In-Process Isolation
 
-### 12.1.1 What an Isolate Actually Isolates
+### 12.1.1 What's in an Isolate
 
 V8's object model has two granularities. The coarse one is `v8::Isolate`: **a separate VM instance** — its own young/old generation heaps, its own garbage collector, its own handle system, its own compilation pipeline and code space. Multiple isolates can coexist inside one OS process, and the "isolate" in the name refers to the heap: GC needs no global lock, and heap corruption in one isolate does not naturally bleed through into a legitimate object in another. The fine one is `v8::Context`: one set of global objects plus one set of intrinsics — a realm in the spec's sense; many contexts can live in one isolate, each seeing its own `globalThis` and its own `Object`.
 
@@ -36,7 +36,7 @@ Line up the coordinate system against two close relatives:
 
 This table is the chapter's core tension: **going from the `worker_threads` row to the OS-process row buys an address-space boundary and pays several thousand times more user-mode/kernel-mode round trips per event**. The edge function bets that "the engine has been hammered enough"; the MicroVM bets that "hardware page tables don't have typos".
 
-### 12.1.2 The Four Pillars of Sub-Millisecond Cold Starts
+### 12.1.2 Sub-ms Start Pillars
 
 "A hundred times faster than a container cold start" is not magic; each of the four pillars shaves the same stretch of startup path:
 
@@ -47,7 +47,7 @@ This table is the chapter's core tension: **going from the `worker_threads` row 
 
 Incidentally, the same preemptibility (preemption) will come to the rescue again later: an isolate can be suspended, evicted, or migrated by the host at any moment to another process or another machine — a mobility bought by tenants voluntarily handing over control, and something containers and VMs cannot do anywhere near this cheaply.
 
-### 12.1.3 Permissions Are the Real Boundary: workerd's and Deno's Layered Design
+### 12.1.3 workerd/Deno Perms
 
 Talking only about isolation misses the other half of this family — their design for "what you may do" is as aggressive as their design for "what you cannot see". Start with Cloudflare's published architecture (the official blog post *Mitigating Spectre and Other Security Threats* and the official documentation's "Security model" page describe one and the same design):
 
@@ -94,9 +94,9 @@ sandbox -> out: Cap'n Proto, UDS
 
 One-sentence summary of the layering: **the isolate handles "cannot see", permissions and bindings handle "cannot do", and namespace/seccomp handle "dying badly when you cannot do it and do it anyway".**
 
-## 12.2 The Security Game at Extreme Density
+## 12.2 Security at Extreme Density
 
-### 12.2.1 The Shared Address Space's Fate: an Engine Bug Is an Escape
+### 12.2.1 Engine Bug = Escape
 
 Read the 12.1.1 table backwards and you have the threat model: the isolation boundary is drawn inside the engine, so the Trusted Computing Base (TCB) is drawn inside the engine too — parser, regexp engine, interpreter, both JITs, concurrent GC, all of it lying directly behind the attack surface. One type confusion is enough: forge an object reference → arbitrary read/write → every tenant's heap in the whole process, and every capability handle the host injected. No kernel has your back; an in-process sandbox's power to contain a memory-corruption vulnerability is **strictly zero**.
 
@@ -104,7 +104,7 @@ The two sides of this bet. The good side: V8 is probably the most aggressively f
 
 The platform keeps an elastic muscle in reserve as well: isolates are preemptible, and a suspicious tenant — one that trips resource limits, gets flagged by a detector, or simply behaves oddly — is evicted immediately or moved into a dedicated process. 12.2.2 shows more systematic uses of this.
 
-### 12.2.2 Spectre: the Neighbor Inside the Process Is Reading Your Keys
+### 12.2.2 Spectre Next Door
 
 Spectre-class attacks make the CPU act first and report later, using sensitive data for speculative computation before a branch misprediction is caught; after the rollback the traces — mostly cache state — remain in the microarchitecture and are read out through a timing side channel. For every multi-tenant platform this is a bill, but the in-process isolate is in the worst position of all: cross-tenant data **lives inside the same process virtual address space (each still in its own isolate heap)**, so for an attacker to "reach" a neighbor's bytes it only has to fool the engine's bounds checks — no, it does not even need to, because speculative execution can reach past the bounds check itself to addresses that were already in range. There is no page-table boundary inside a process, and that is what makes a cross-isolate-heap attack possible. Page-table protection, KPTI, microcode patches and the rest of the process/VM-level remedies are useless here, because the neighbor is not across the wall at all. The V8 team's public position is blunt: the engine cannot defend itself against Spectre (the v8.dev Spectre series and arXiv:1902.05178).
 
@@ -131,7 +131,7 @@ o -> r: migrate out -> dedicated\nprocess-level sandbox
 
 In 2021 Cloudflare brought DyPrIs into production based on its assessment of remote-timing attacks; in 2026 academia proposed "Remote-Timer-as-a-Service" (arXiv:2608.17043), re-measuring how far an attacker can lean on third-party services to reduce remote-timing noise, and Cloudflare promptly published a retrospective examining how well its existing lines hold up — both sides of the offense-defense are still updating, and there is no "fixed". Compare the browser in chapter 11: Chrome cannot confiscate high-resolution clocks (the Web-compatibility baggage), so it can only take the other road of Site Isolation + timing quantization (clamped to the hundreds-of-microseconds range) + in-engine barriers; Workers can take the timer off the API surface entirely, because it is a greenfield platform. **Being able to define the API surface is the biggest structural dividend of an in-process sandbox.**
 
-## 12.3 Capability Boundaries: What Runs, and What Does Not
+## 12.3 Capability Boundaries
 
 The boundaries derive directly from the mechanisms; no list needs to be memorized:
 
@@ -145,11 +145,11 @@ The boundaries derive directly from the mechanisms; no list needs to be memorize
 
 **JS ecosystem coverage** is this family's underrated selection dimension and deserves its own paragraph: npm's pure-JS packages (isomorphic utility libraries, frameworks, vendor SDKs) migrate at nearly zero cost, and compatibility layers (such as Workers' `nodejs_compat`) shim a large share of Node-idiomatic APIs; but the moment a dependency tree touches a native addon — not rare among image/video, native cryptography, or syscall bindings — coverage drops from "nearly everything" to "zero", with no middle ground at all. That is a binary-cliff coverage profile; by contrast the Wasm family covers "Rust/C/C++ willing to compile to the target format" well and covers "an off-the-shelf Linux binary" with zero (chapter 13), while the container/VM family is a different kind of zero-cost total coverage. The full comparison table sits in the next section, with its figures aligned to appendix A.
 
-## 12.4 Hands-On: The Three-Rung Ladder of "Isolated but Not Secure"
+## 12.4 Lab: Isolated but Not Secure
 
 Environment: Node.js ≥ 22.13 (`--permission` was promoted there; earlier versions only have `--experimental-permission`). This chapter's output was captured on v26; either macOS or Linux works, and no root is required. The three experiments build isolation strength rung by rung: a `vm` context → a `worker_threads`-owned isolate → `--permission` run-time default-deny.
 
-### 12.4.1 vm: the Context Isolation Is Real, the Security Is Not
+### 12.4.1 vm: Real Isolation
 
 The original wording at the very top of Node's official `vm` module documentation: **"The `node:vm` module is not a security mechanism. Do not use it to run untrusted code."** Below we reproduce why — not to endorse it, but to get the evidence.
 
@@ -199,7 +199,7 @@ $ node lab1_vm_escape.js
 
 Checking the mechanism claim by claim: `[1]` shows the context really does swap out the globals — `process` does not exist inside the sandbox; `[2]` shows that a different door handle is enough — the sandbox passed to `vm.runInNewContext` defaults to a `{}` **created in the host realm**, contextify only adds a mirror on top of it, and global property lookup walks this object's prototype chain into the **host realm**'s `Object.prototype`, so the `Function` obtained via `constructor.constructor(...)` compiles and executes in the host realm, with `process` sitting plainly in scope on its scope chain; `[3]` shows that switching to `Object.create(null)` breaks the chain — note that this seals only **this one** chain; `[4]` puts any host function (in the example just a `console.log`) into the sandbox and the realm boundary becomes transparent again in an instant — a function object carries everything about the realm it was born in. Historically there was an even lazier door: older Node hung the C++ builtin entry point `process.binding()` directly on the object graph (now deprecated, but still callable on v26 where these experiments run; see Node's deprecation list, DEP0111). The conclusion matches the documentation: what `vm` gives you is **execution-context management**, not a sandbox; the escape chain needs no memory corruption, a single property lookup suffices — ten thousand times cheaper than the engine vulnerability in 12.5.
 
-### 12.4.2 One Rung Above vm: worker_threads + an Explicit Message Boundary + an Egress Allowlist (Still Not a Capability Sandbox)
+### 12.4.2 worker_threads Boundary
 
 The posture one rung above `vm` is "no shared heap, only messages", with the egress decision pulled outside the sandbox into the host — but `[C]` below immediately slaps that: this is still only **reducing the attack surface**, and it cannot give **least privilege**.
 
@@ -290,7 +290,7 @@ $ node lab2_worker_host.js
 
 Set against 12.1.3, in `[A]`/`[B]` the message boundary really does block the "property chain" route of 12.4.1: `fetch` is nothing but a message post, the egress ruling happens outside the sandbox, `resourceLimits` and the timeout correspond to the platform's hard CPU/memory caps, and structured clone moves only **values** — it never hands a host function or object in — so the tenant never obtains the **host realm**'s `Object`/`Function` and that constructor chain has nothing to stand on. But `[C]` immediately punctures the "capability sandbox" illusion: tenant code runs in the Worker's own global scope, where there is a `process` of its own — `process.env` is a copy of the host environment (`LAB_SECRET` reads straight out), `process.getBuiltinModule('node:fs')` returns the real `fs`, and the uid and seccomp domain are identical to the host's. The allowlist governs only traffic that goes "requested via host"; the tenant reaches past it with one hand. **That is exactly why Node's official documentation never lists `worker_threads` as a security mechanism: it eliminates realm-level property-chain escapes but cannot provide resource-level least privilege.** To actually host untrusted code you must stack 12.4.3's `--permission` outside it — measured, with it enabled the `fs` call in `[C]` throws `ERR_ACCESS_DENIED` (note that `--permission` does not govern `process.env` either, as it has no env permission token) — or, more thoroughly, go straight to a process/OS boundary. Bugs in libuv and the native layer still share this address-space layer, and starting from `[C]` you do not even need to assume the engine has a bug: one `getBuiltinModule` is enough.
 
-### 12.4.3 One Rung Further: Run-Time Default-Deny
+### 12.4.3 Run-Time Default-Deny
 
 Node has offered a permission model since v18.17/v20 behind `--experimental-permission`, promoted to `--permission` in v22.13/v23.5; on the v26 used for this book the prefixed legacy flag has been removed, so readers on earlier versions (< 22.13) must swap `--permission` for `--experimental-permission` in the examples below. It moves Deno's default-deny semantics into the runtime — the checkpoints sit in the C++/builtin-module layer, not in the JS layer:
 
@@ -305,7 +305,7 @@ everything else still denied: ERR_ACCESS_DENIED -> /etc/hosts
 
 The three rungs are walked: realm isolation (escapable) → isolate + message boundary (blocks the property chain, still shares a process) → run-time permission semantics (default-deny, blocks out-of-scope intent but not memory corruption). **To truly host untrusted code, either switch to a runtime with complete permission semantics and put an OS boundary outside the process, or go straight to namespace/seccomp/gVisor/MicroVM** — Cloudflare's hosting architecture is exactly "the final form of this section + the outer backstop of chapters 3/4", productized.
 
-## 12.5 Case Retrospective: CVE-2020-6418 — "Impossible per the Compiler" Is Not Impossible
+## 12.5 Case: CVE-2020-6418
 
 | When | Event |
 | :--- | :--- |
@@ -327,7 +327,7 @@ The three rungs are walked: realm isolation (escapable) → isolate + message bo
 3. **The last stage of an exploit chain is always a machine-code page.** Nearly every modern V8 exploitation travels the road `fakeobj` → forged TypedArray → rewritten JIT code page; Wasm paved an extra lane on it (chapter 13 looks at the same problem from the format side).
 4. **The release pipeline is a security control.** When CVE-2020-6418 was exploited in the wild, it had already been fixed in supported versions — an unpatched endpoint was the target. For a platform like Workers, "replace the runtime on every machine within 24 hours" ranks alongside "install seccomp".
 
-## Architecture Trade-offs and Selection Advice
+## Trade-offs & Selection
 
 Figures aligned with appendix A, with three columns added along this chapter's throughline:
 

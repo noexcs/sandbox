@@ -7,7 +7,7 @@
 > - 用受限令牌（Restricted Token）、完整性级别（Integrity Level）、Job Object、AppContainer 组合出 Windows 上的等效限制，并指出三者语义上不可通约之处；
 > - 设计一个跨三平台的「平台适配层」，明确哪些抽象能力在哪个平台必须降级，以及降级后还剩什么。
 
-## 5.0 开篇：不可信的 `npm install` 要跑在用户的笔记本上
+## 5.0 开篇：不可信 `npm install`
 
 场景很具体：一个本地 Coding Agent（Claude Code、Codex CLI 这一类）跑在开发者自己的机器上。用户让它「修一下这个构建错误」，于是 Agent 决定执行 `npm install`、`make`、`cargo build`、某个 `postinstall.sh`。这些脚本今天还不可信——仓库可能刚被投递了一个恶意 PR，依赖树里某个包刚被人接管，或者 Agent 自己被 README 里的一句话做了间接提示词注入（Indirect Prompt Injection，见第 2 章）。
 
@@ -23,7 +23,7 @@
 
 ## 5.1 Linux：无特权封装工具剖析
 
-### 5.1.1 bwrap：用用户命名空间换掉的 SUID
+### 5.1.1 bwrap：用户命名空间换 SUID
 
 Bubblewrap（`bwrap`，Flatpak 的底层引擎）解决的是一个老问题：`chroot` 需要 root，`pivot_root(2)` 与 `mount(2)` 需要 `CAP_SYS_ADMIN`，那么非特权用户凭什么能换根？
 
@@ -73,7 +73,7 @@ bwrap \
 - **`--dev /dev` 在无 devtmpfs 的环境（某些容器内）会失败**，退路是 `--dev-bind /dev /dev`，但那会把设备节点透传进去，是明确的能力降级。
 - **发行版开关会直接关掉这套机制。** Ubuntu 24.04 默认 `kernel.apparmor_restrict_unprivileged_userns=1`，只允许有 AppArmor profile 的程序建非特权用户命名空间；Debian 系另有 `kernel.unprivileged_userns_clone` 的历史包袱。本地 Agent 在这类机器上要么随包提供一个 profile，要么在启动自检里明确报「本平台沙箱不可用」并拒绝以不安全方式继续——**静默降级比没有沙箱更糟**。
 
-### 5.1.2 nsjail、Firejail、Sandlock：三种封装哲学
+### 5.1.2 nsjail、Firejail、Sandlock
 
 **nsjail**（Google 开源）走的是「配置驱动的一次性沙箱」路线：一个 `--config x.cfg`（Protocol Buffers 文本格式）里声明挂载表、命名空间、`rlimit`、cgroup 控制器、网络与 seccomp 策略，进程跑完即弃。它的 README 把典型用途写成「用另一个二进制来沙箱化编译/测试步骤（`cc`/`as`）」，公开版本则是 CTF 平台与模糊测试（fuzzing）基础设施的常客——这两类负载和本章的 Agent 高度同构：不可信、短时、要能限资源。代价是策略是一份外部 cfg，网络命名空间要 `net.ipv4.ping_group_range` 之类额外配合，而「按工作区动态生成策略」不如 bwrap 顺手。
 
@@ -106,7 +106,7 @@ sandlock learn --collapse -o build.toml -- npm ci
 
 **结论**：本地 Coding Agent 的默认实现选 bwrap 是工程判断而非情感判断——动态拼装、零配置、纯非特权、Flatpak 十年实战；但必须自带 cgroup 限额与 seccomp 策略，否则只是「视图很干净，syscall 面全裸」。
 
-## 5.2 macOS：Seatbelt、App Sandbox 与那层没有文档的 MAC
+## 5.2 macOS：Seatbelt、App Sandbox
 
 ### 5.2.1 sandbox-exec 与 SBPL
 
@@ -138,7 +138,7 @@ SBPL 是 S 表达式的 S 语言。逐行看一个可用的最小 profile（本�
 
 这条实测结论本身就是本章的一个论点：**profile 是代码，没有文档的代码要靠测试来锁。**
 
-### 5.2.2 底层：TrustedBSD MAC 与 sandboxd
+### 5.2.2 TrustedBSD MAC 与 sandboxd
 
 Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一个策略模块：策略以 `mac_policy_ops` 的形式挂在 vnode、vnode 标签、进程、信号、iokit 等钩子上，检查发生在 VFS 与 IPC 路径内部（而不是靠 ptrace 之类的用户态拦截），因此**它无法被被沙箱进程绕过，也无法被 `LD_PRELOAD` 式的手法绕过——但判定用的是路径与 Mach 服务名这类"名字"，不是能力句柄**。这正是全书主线二的对照案例：Seatbelt 仍然在「按名字判访问」的范式里，而 Landlock 与 WASI 预打开目录（Preopened Directory）已经在「持有句柄才可访问」的范式里（见第 4、13 章）。
 
@@ -150,7 +150,7 @@ Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一�
 - **白名单骨架很难写对。** 改成 `(deny default)` 之后，`/bin/sh` 可能连启动都不成功：需要 `process-exec`、`process-fork`、`sysctl-read`、若干 `mach-lookup`、`ipc-posix-shm`、`file-map-*`，还要放行 dyld 共享缓存所在路径（现代 macOS 上它在 `/System/Volumes/Preboot/Cryptexes/OS/…` 下，只放开 `/System/Library` 会撞墙）。这正是本地 Agent 普遍选「默认放行 + 精确 deny」的原因——**安全强度换在了可用性上，必须在别处补（网络收口 + 人工确认写操作）。**
 - **没有资源原语。** Seatbelt 不管内存、CPU、进程数。能用的只有 `setrlimit(2)` 系列（`RLIMIT_AS`、`RLIMIT_NPROC`、`RLIMIT_CPU`），它是**每进程**的，不跨进程树聚合，一个 fork 出几十个短命子进程的构建照样能把机器拖死。
 
-### 5.2.3 App Sandbox、TCC、Endpoint Security、Virtualization.framework 的分工
+### 5.2.3 App Sandbox/TCC/Endpoint/VZ
 
 **App Sandbox + Entitlements** 是给「打包上架的 GUI 应用」准备的：`com.apple.security.app-sandbox` 打开沙箱，`com.apple.security.network.client`、`com.apple.security.files.user-selected.read-only`、`com.apple.security.temporary-exception.files.home-relative-path.read-only` 这些能力位（entitlement）在签名里声明，由 `amfid`/内核校验签名后翻译成一份 Seatbelt profile。它对本章场景没有直接用处：你无法用它给一条任意 shell 命令套壳，它的粒度也是「应用」而不是「一次执行」。**但它的能力位思想值得抄**：把「这次执行需要什么」写成一份签名/固定来源的声明，而不是散落在字符串拼接里。
 
@@ -177,7 +177,7 @@ Seatbelt 是内核 TrustedBSD MAC（Mandatory Access Control）框架上的一�
 
 ## 5.3 Windows：身份、完整性与进程树
 
-### 5.3.1 完整性级别：唯一像 MAC 的那一层
+### 5.3.1 完整性级别：最像 MAC 的一层
 
 完整性级别是 Windows 上最接近强制访问控制的东西（Vista 起），实现为一个特殊 SID 前缀 `S-1-16-<rid>` 上的标签，对象侧在安全描述符里放一条完整性级别的 ACE，并用 `SE_GROUP_POLICY_READ_UP`/`WRITE_UP`/`EXECUTE_UP` 收紧方向。默认语义是**低完整性可以读高的，但不能写高的**（UIPI，用户界面特权隔离把同一套规则用到跨进程窗口消息上）。
 
@@ -277,7 +277,7 @@ int main(void) {
 
 Job Object 的能力清单要按语义读：`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` 是最优雅的熔断开关——主进程句柄一关，整棵树消失，不存在孤儿；`JOB_OBJECT_LIMIT_ACTIVE_PROCESS` 限并发进程数（挡 fork 炸弹）；`ProcessMemoryLimit`/`JobMemoryLimit` 限内存；`ProcessTimeLimit` 限**总 CPU 时间**，`UIProcessLimits` 只给工作集上下限——也就是说 Job Object **不能像 `CPUQuota=200%` 那样限住占用率**，这是它与 cgroups v2 的真实差距。此外 `kLockdown` 档还会禁 `SystemParametersInfo()` 的系统级修改、禁创建/切换桌面、禁剪贴板、禁消息广播、禁全局钩子、禁访问外部进程的 USER 句柄、禁全局原子表。独立桌面（alternate desktop）解决另一件事：窗口消息不受安全检查约束，同桌面即同一安全上下文（"shatter attack" 的根源），跨桌面发消息不被允许——Chromium 因此专门建一个永不可见的第三方桌面。
 
-### 5.3.3 AppContainer / LPAC：Windows 上的默认拒绝
+### 5.3.3 AppContainer/LPAC：默认拒绝
 
 受限令牌是「把你的身份变窄」，AppContainer 是「把对象默认关在门外」——这才是 Windows 上唯一能表达「不给就别想读」的形态。机制：`CreateAppContainerProfile()`/`DeriveAppContainerSidFromAppContainerName()` 把容器名（转小写）做 SHA-256，再编码成一个 AppContainer SID——形如 `S-1-15-2-` 后接 8 个由该名字哈希派生的子授权值，**不是**「机器哈希 / 用户哈希 / 名字哈希」三段拼接，同一个名字在同一 Windows 版本上恒定映射到同一个 SID。对象的 DACL 里要显式出现 `ALL APPLICATION PACKAGES`（`S-1-15-2-1`）或该容器的具体 SID 才谈得上访问；细粒度权限用**能力 SID**（capability SID）表达，`DeriveCapabilitySidsFromName()` 把 `internetClient`、`picturesLibrary`、`runFullTrust` 这类名字展开成 `S-1-15-3-*` 命名空间下的 SID（与 AppContainer SID 的 `S-1-15-2-*` 不是一族，例如 `internetClient` = `S-1-15-3-1`）。内核还会对低箱（Low Box）令牌施加额外的对象namespace隔离与句柄限制。**最有用的一个副作用**：网络检查只在低箱令牌上生效，且没有 `INTERNET_CLIENT` 能力就没有出站——Chromium 的做法正是把现有受限令牌加上低箱属性、一个能力都不给，纯粹为了拿掉网络。
 
@@ -297,7 +297,7 @@ Windows Sandbox 是「轻量 Hyper-V + 动态基础镜像」的一次性桌面�
 
 对本地 Agent 的意义与限制同样清楚：门槛是 Windows 10/11 Pro、Enterprise 或 Education（Home 不支持）、AMD64、BIOS 开虚拟化并启用 Hyper-V 相关功能、4 GB 以上内存；**没有持久化**——每次冷启动都是干净系统，构建缓存与 `node_modules` 全部从零开始；`MappedFolders` 一旦开启就是把宿主机目录以可写方式递进 Guest，映射了家目录等于什么都没沙箱。工程判断：Windows Sandbox 适合「一次性执行一个来路不明的安装包/二进制」，不适合「在真实工作区里连续迭代构建」。
 
-## 5.4 跨平台统一抽象层：能力、映射与降级
+## 5.4 统一抽象层：能力、映射与降级
 
 抽象层的价值不在于「抹平差异」（抹不平），而在于**把差异显式化成类型**：让调用方在写代码时就得决定「这个能力拿不到时，我是拒绝执行还是警告后继续」。一份可落地的接口：
 
@@ -561,7 +561,7 @@ export HOME=/tmp/sbxtest/home; cd /tmp/sbxtest/proj
 | 4 | `echo hi > built.txt` | 成功 | 成功 |
 | 5 | `cc -c src/main.c -o main.o` | 成功 | 成功 |
 | 6 | `echo hi > /dev/null` | 成功 | 成功 |
-| 7 | `echo x | tee /etc/hosts` | `Read-only file system` | （需 `-w`）`Operation not permitted` |
+| 7 | `echo x \| tee /etc/hosts` | `Read-only file system` | （需 `-w`）`Operation not permitted` |
 | 8 | `-n` 后 `curl -m 3 http://example.com` | 失败（无网络命名空间路由） | `rc=6`（DNS 即被拒） |
 | 9 | `-p 8080` 后 `curl http://127.0.0.1:8080/`（需先 `nc -l 127.0.0.1 8080`） | 需自建代理，详见第 15 章 | `rc=0` |
 
@@ -598,9 +598,9 @@ built.txt
 
 三个观察：**（a）** 断言 1 的 `ENOENT` vs `EPERM` 就是 5.2.2 的语义差异，测试要分别断言，不能只断言「失败」；**(b)** 断言 5（编译）是沙箱最容易挂掉的一条——`-w` 严格模式在 macOS 上会把 `cc` 写到 `/var/folders/…` 的临时文件也拒掉，因为 libSystem 的 `confstr(_CS_DARWIN_USER_TEMP_DIR)` 不理会 `TMPDIR` 环境变量，临时目录收口不能只靠环境变量；**(c)** 断言 9 在 Linux 上要真正落地，就必须把 `--share-net` 换成用户态网络栈或宿主机侧代理，这是第 15 章的主题。
 
-## 5.6 事故复盘：能写的路径就是执行入口
+## 5.6 复盘：可写路径就是执行入口
 
-### 案例一：XCSSET——把恶意代码写进构建脚本（2020 起，公开）
+### 案例一：XCSSET——构建脚本投毒
 
 **时间线**：2020 年 6–7 月 Trend Micro 披露 XCSSET，随后 Microsoft、Trend Micro 在 2021 与 2025 的跟踪报告里记录了它适配 macOS 11/Apple Silicon、更换注入方式、增加混淆与持久化手段的多个变种。
 
@@ -610,7 +610,7 @@ built.txt
 
 **与本地 Agent 的同构关系**：Coding Agent 干的正是同一件事——它会读 `package.json`、改 `project.pbxproj`、写 `Makefile`、动 `.git/hooks/`、编辑 CI 配置。于是本章的沙箱出现了一个纯机制无法关闭的漏洞：Agent 在沙箱内写入的 `postinstall.sh`，下一次会由**用户的 shell（无沙箱）**执行。这是持久化形式的沙箱逃逸——不是绕过策略，而是让策略在下一个时刻失效。工程上只有两条缓解：把「构建入口类文件」（`package.json` 的 scripts、`project.pbxproj`、`*.xcscheme`、`Makefile`、`.git/hooks/*`、CI 工作流、`setup.py`/`pyproject.toml` 的入口、`Pods` 集成脚本）列入 **diff 必须人工确认** 清单（写权限允许，但变更要显示、要批准）；或者对这类路径直接落进 `deny_write_extra`。这条约束也解释了 5.4 里为什么 `deny_write_extra` 要与 `workspace` 并列存在——工作区可写不等于工作区内所有路径等价。
 
-### 案例二：Seatbelt 的 profile 逻辑缺陷——CVE-2020-9772（macOS Catalina 10.15.4，2020-03-24）
+### 案例二：Seatbelt CVE-2020-9772
 
 Apple 在 10.15.4 的安全内容里对该条目的原文描述是：组件 **Accounts**，影响「一个沙箱进程可能得以绕过沙箱限制（A sandboxed process may be able to circumvent sandbox restrictions）」，原因是「一个逻辑问题（A logic issue was addressed with improved restrictions）」，致谢对象是 UC Berkeley 的 Allison Husain。同一时期该方向上的系统化研究（如 WPES 2019 的 *State of the Sandbox*，DOI 10.1145/3338498.3358654；以及 2021 年前后围绕沙箱绕过与 TCC 绕过的公开工作）给出的结论一致：macOS 上的沙箱绕过很少来自内核内存破坏，更多来自**策略逻辑本身**——过宽的 `mach-lookup`、可被非沙箱助手进程代跑的请求（困惑的代理人，Confused Deputy）、以及 profile 作者没有想到的路径。
 

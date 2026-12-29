@@ -7,7 +7,7 @@
 > 3. 对比 ptrace、KVM、Systrap 三种系统调用拦截平台的机制、硬件前提与性能代价，解释默认平台迁移的原因。
 > 4. 评估 gVisor 在 GPU 透传、快照恢复与真实性能画像下的工程适用边界，并能独立完成 runsc 部署与 syscall 可见性对比实验。
 
-## 7.0 开篇：没有 KVM 的公有云，如何托住不可信代码
+## 7.0 开篇：无 KVM 跑不可信代码
 
 设想你是一家 Serverless 平台的内核团队负责人。租户提交任意代码——Python 脚本、编译产物、Agent 生成的未审计程序——平台必须在一批共享的通用虚拟机上把它们与彼此、与宿主机隔离开。你的选项看起来只有两个，而两个都不令人满意。
 
@@ -94,7 +94,7 @@ flowchart TB
 
 每读一个字节都要走「Sentry → RPC → Gofer → 宿主机调用 → 原路返回」显然昂贵。gVisor 因此默认启用了 directfs：Gofer 在启动时把各挂载点的文件描述符「捐赠」给 Sentry，此后 Sentry 用 `openat(2)`、`fchownat(2)` 这类基于 FD 的调用直接操作文件树。安全性靠三条护栏兜底：Sentry 的 seccomp 过滤器**强制**所有宿主机 `openat(2)` 携带 `O_NOFOLLOW`（符号链接解析被焊死在过滤器参数检查层，呼应第 4 章「按参数过滤」的能力）；能用的根仅限 Gofer 捐赠出的挂载点 FD；宿主机文件描述符不得在启动时泄漏进沙箱。以 `--directfs=false` 可退回「Gofer 代劳一切」的严格模式，用性能换更小的 Sentry 能力面。这个「先检查、后移交句柄，此后只认句柄」的结构，正是主线二里从环境权限到能力句柄的教科书式转换：Sentry 拿到的不是「访问宿主机文件系统的权力」，而是「对指定子树的访问能力」。
 
-## 7.3 系统调用拦截平台演进：ptrace → KVM → Systrap
+## 7.3 拦截平台：ptrace→KVM→Systrap
 
 用户态内核的一切建立在「截获每条系统调用」上。gVisor 把这层抽象成 Platform 接口（分配地址空间、切换执行上下文、映射内存、拦截调用），三代实现正是同一接口的三种写法。
 
@@ -106,7 +106,7 @@ flowchart TB
 
 第二代 KVM 平台（`--platform=kvm`）让 Sentry 同时扮演虚拟机监视器（VMM）与客户机：应用线程运行在 Intel VT-x 的非根模式（non-root）里，`syscall` 指令触发 VM-Exit，Sentry 自己在宿主机用户态处理这个退出并完成调用——拦截变成了「免费的」硬件机制，不需要宿主机内核调度器介入每一次系统调用。裸金属上这是最快的路径；代价一是要 `/dev/kvm`，二是回到本章开头的死结：嵌套虚拟化下性能不可预测，而且正如 7.0 节所述，很多环境压根不提供 KVM。（硬件扩展本身的机制在第 8 章展开。）另一个有意思的推论：KVM 平台下 Sentry 对宿主机的调用需求基本收敛为驱动 `/dev/kvm` 的少量控制 ioctl 加内存管理调用，其 seccomp 过滤器可以收紧到三代平台里最极端的程度——**拦截路径越封闭，Sentry 自己的宿主机面也越小**。
 
-### Systrap：seccomp 陷阱 + 共享内存 + 自改写跳板
+### Systrap：seccomp 陷阱+内存+跳板
 
 第三代 Systrap 平台是如今（2023 年中起）的默认平台，目标是「在虚拟机里、没有 `/dev/kvm` 也能快」。它把三件已有武器拼成一条流水线：
 
@@ -147,13 +147,13 @@ Systrap 用 ptrace 初始化线程、用 seccomp 与共享内存跑热路径，�
 
 netstack 是 gVisor 用 Go 从头实现的 TCP/IP 协议族（TCP/UDP/ICMP、socket 语义、路由与 netfilter 的常用替身子集），始终跑在 Sentry 进程内，实验性的 netgofer 边车只代理其向宿主机开口的出网通道（见 7.2）。Sentry 对宿主机的网络需求退化为「在一条预开的 veth/TAP 描述符上收发裸以太网帧」，宿主机内核的网络子系统因此暴露出近似于零的、可被沙箱内代码构造的面——第 2 章攻击面分层里的「传输层/网络层」一整层被从信任基里搬走了。副作用同样明显：所有 TCP 状态机跑在用户态 Go 代码里，高吞吐场景要付 CPU 与延迟的代价；宿主机上的 `ss`/conntrack/eBPF 网络可观测工具对沙箱内部连接视而不见，运维观测必须换到沙箱侧或策略侧（出站治理详见第 15 章）。
 
-### nvproxy：GPU ioctl 代理与它诚实地说出的边界
+### nvproxy：GPU ioctl 代理与边界
 
 AI 推理沙箱绕不开 GPU。gVisor 的 GPU 透传代理（nvproxy）以 `--nvproxy` 开启：Sentry 在沙箱内虚拟出 `/dev/nvidiactl`、`/dev/nvidia-uvm`、`/dev/nvidia#` 三类设备节点，应用对它们的 `ioctl(2)` 经参数拷贝进 Sentry 地址空间后，被转发给宿主机 NVIDIA 内核模式驱动（KMD）——ioctl 近乎直通，不做驱动逻辑模拟，所以官方 GPU 文档称 GPU 密集型负载的额外开销可忽略（negligible）。
 
 安全的代价则是精细的白名单工程：宿主机 seccomp 过滤器按 NVPROXY 支持的**驱动版本**枚举允许的系统调用号与参数组合（每个驱动版本一套 ABI，`runsc nvproxy list-supported-drivers` 可查当前窗口），未列入的 ioctl 直接被过滤器拒绝。官方文档罕见地用加粗写明了边界：**NVIDIA 驱动本身的漏洞不在 nvproxy 的保护范围内**——ioctl 毕竟被原样转发进了内核模块；沙箱内也不会获得 DMA 层面的校验，被透传的是设备而不是硬件隔离。换句话说，nvproxy 把「租户 × 宿主机内核」的攻击面收缩保住了，「租户 × GPU 驱动」的攻击面原样留在原地，**驱动必须照常在安全窗口内更新**。这也解释了 nvproxy 支持窗口为何如此克制：仅若干代 GPU 微架构、若干驱动版本、仅 `compute`/`utility` 能力默认放行。
 
-### 快照与恢复：Serverless 冷启动的复用器
+### 快照与恢复：Serverless 冷启动复用
 
 因为内核状态本来就是一份用户态 Go 对象图，gVisor 把**快照 / 恢复（Checkpoint/Restore）做成了运行时一等公民**（机制见官方 Checkpoint/Restore 文档）：
 
@@ -168,7 +168,7 @@ restore 默认后台进行：内核状态一就绪应用就开始执行，剩余
 
 gVisor 不发布单一总分，官方 Systrap 博客用四个真实负载给出了方向性画像（仓库内 `test/benchmarks` 持续回归）：编译类负载（海量 `open`/`stat`/小文件读写）受系统调用与文件系统双重开销，是 gVisor 最吃亏的画像；ffmpeg 式编解码几乎全在用户态计算，接近原生；TensorFlow CPU 训练居中；Redis 这类高频网络往返被系统调用延迟放大。定式可以收束为：**CPU 密集接近原生，系统调用/IO 密集显著变慢，网络吞吐换 CPU**。做容量规划时应当用自家负载实测，而不是引用任何博客柱状图的像素高度。
 
-## 7.5 动手实验：部署 runsc，看清「谁在执行系统调用」
+## 7.5 实验：部署 runsc 看清谁在执行
 
 环境要求：Ubuntu 24.04、Linux 6.8+（gVisor 最低要求 5.9）、Docker CE；x86_64 或 ARM64；宿主机无需任何虚拟化支持。需要 root（安装与观测阶段）。
 
@@ -223,7 +223,7 @@ docker top gv-demo          # 容器 PID 对应的其实是 Sentry 进程
 pgrep -a 'runsc' | grep -v containerd   # 可见 sentry 与 gofer 等分工进程
 ```
 
-### Lab 3：系统调用可见性——宿主机内核真的什么都没看见
+### Lab 3：宿主机看不见系统调用
 
 ```bash
 #!/usr/bin/env bash
@@ -238,7 +238,7 @@ docker rm -f gv-net
 
 预期输出：只有对**已存在**描述符的 `sendto`/`recvfrom`/`read`/`write`（veth 设备上的帧搬运），而**没有任何** `socket()`、`connect()`，也没有指向 `example.com` 的 `getaddrinfo` 触发的查询——域名解析与 TCP 握手整个发生在 Sentry 用户态代码里，宿主机内核没有能记录它们的对象。（个别平台版本下 Sentry 自身占用 ptrace 子系统，attach 可能失败；此时改用 `sudo ls -l /proc/$PID/fd` 观察：Sentry 手里只有个位数的描述符——Gofer socket、veth、日志——而不是连接列表。）对称地，沙箱内 `strace` 看到的那张调用表，也是 Sentry 实现并喂给它的视图；你无法用它证明宿主机内核执行过任何东西。
 
-### Lab 4：`getpid(2)` 微基准——把开销变成数字
+### Lab 4：`getpid` 微基准——开销变数字
 
 ```c
 /* getpid_bench.c —— 测 getpid(2) 系统调用吞吐，量级参考，勿当产品基准
@@ -281,7 +281,7 @@ done
 
 预期量级：`runsc` 组的 calls/s 明显低于 `runc` 组（runc 里 `getpid` 就是宿主机内核的一条廉价系统调用；runsc 里它要完整走一遍 7.3 节的截获路径）。官方 Systrap 博客的对照显示：ptrace 平台下这种单调用往返慢到应用无法忍受，Systrap 显著收窄差距但仍远逊原生——**请用本机实测值做容量测算**，本实验只为让你亲手量出「每条系统调用多付一次跨界」这件事。
 
-### Lab 5：checkpoint / restore——让计数器活过快照
+### Lab 5：checkpoint/restore 活过快照
 
 ```bash
 #!/usr/bin/env bash
@@ -299,7 +299,7 @@ docker rm -f gv-ckpt
 
 预期输出（示意）：`tick` 序列**跨过快照连续递增**（如 `tick 4/5/6` 后接 `tick 8/9/10`），既不回卷也不重置——变量 `i` 作为 Sentry 快照里的应用内存被原样恢复；`sleep(2)` 的剩余时长也按 `CLOCK_MONOTONIC` 冻结语义续跑。这正是 7.4 节「预热一次、处处唤醒」的最小原型。裸 `runsc checkpoint/restore` 还允许恢复到新容器，Docker 层暂要求同容器（见官方文档兼容性小节）。
 
-## 7.6 事故复盘：一个「沙箱外面」的符号链接——CVE-2024-0132
+## 7.6 复盘：CVE-2024-0132 符号链接
 
 **时间线**（据 NVIDIA 安全公告、GitHub Security Advisory `GHSA-mjjw-553x-87pq` 与 Wiz 研究文章）：
 
